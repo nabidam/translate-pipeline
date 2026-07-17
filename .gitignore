@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+logs/
+translate_batches/
+translate_chunks/
+final_translations.csv
+preprocessed_translations.csv
+preprocess_report_*.json
+translate_fails.jsonl
+translate_rate_limit.jsonl
+.pytest_cache/

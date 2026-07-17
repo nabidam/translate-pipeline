@@ -1,0 +1,118 @@
+version: "0.1"
+
+input:
+  fail_key: "__TRANSLATION_FAILED__"
+  require_valid_id: false
+  default_domain: "unknown"
+
+output:
+  directory: "."
+  prefix: "preprocessed_translations"
+  report_prefix: "preprocess_report"
+  timestamp_format: "%Y%m%d_%H%M%S"
+
+logging:
+  progress:
+    enabled: true
+    every_rows: 10000
+    refresh_per_second: 4
+    transient: false
+    include_top_rejection_reasons: true
+    top_rejection_reasons: 5
+
+normalization:
+  unicode:
+    enabled: true
+    form: "NFKC"
+    normalize_persian_chars: true
+    normalize_invisible_chars: true
+  whitespace:
+    enabled: true
+    collapse_inline_spaces: true
+    max_blank_lines: 1
+    strip_lines: true
+
+filters:
+  required_fields:
+    enabled: true
+
+  artifact_filter:
+    enabled: true
+    max_url_count: 2
+    max_email_count: 1
+    # A DOI retained verbatim in Persian appears once in each side of the pair.
+    max_doi_count: 2
+    max_digit_ratio: 0.45
+    reject_reference_like: true
+    reject_affiliation_like: true
+    reject_table_like: true
+    reject_mostly_markup: true
+    affiliation_keywords:
+      - department
+      - university
+      - institute
+      - school
+      - college
+      - hospital
+      - laboratory
+      - centre
+      - center
+      - faculty
+    boilerplate_terms:
+      - abstract
+      - introduction
+      - conclusion
+      - references
+      - bibliography
+      - acknowledgements
+      - acknowledgement
+      - keywords
+
+  language_validation:
+    enabled: true
+    min_en_latin_ratio: 0.30
+    min_fa_arabic_ratio: 0.25
+    reject_probable_swaps: true
+    short_text_min_en_latin_ratio: 0.20
+    short_text_min_fa_arabic_ratio: 0.20
+
+  length_filter:
+    enabled: true
+    min_en_chars: 1
+    min_fa_chars: 1
+    max_en_chars: 8000
+    max_fa_chars: 10000
+
+  short_text_policy:
+    enabled: true
+    max_en_words: 3
+    max_fa_words: 5
+    reject_numeric_only: true
+    reject_punctuation_only: true
+    reject_boilerplate_only: true
+    # Title-case academic headings (e.g. "Results") are not person names.
+    reject_person_name_like: false
+    require_min_alpha_ratio: 0.50
+
+  repetition_filter:
+    enabled: true
+    max_repeated_char_run: 8
+    max_duplicate_line_ratio: 0.50
+    max_ngram_repetition_ratio: 0.35
+    ngram_size: 4
+    min_tokens_for_ngram_check: 12
+
+  pair_consistency:
+    enabled: true
+    min_fa_en_char_ratio: 0.20
+    max_fa_en_char_ratio: 4.00
+    short_text_min_fa_en_char_ratio: 0.05
+    short_text_max_fa_en_char_ratio: 8.00
+    # Fidelity prompt preserves Latin scientific identifiers and author metadata.
+    max_source_copy_ratio: 1.00
+
+deduplication:
+  enabled: true
+  by_id: true
+  by_exact_pair: true
+  by_normalized_pair: true

@@ -1,0 +1,136 @@
+"""Incremental export and preprocessing for newly committed translations."""
+
+import copy
+import csv
+import logging
+import os
+import tempfile
+import threading
+from collections import Counter
+
+import preprocess_translations as preprocess_module
+
+
+logger = logging.getLogger("translation_postprocess")
+
+FIELDS = ["id", "en", "fa", "domain"]
+
+
+class TranslationPostprocessor:
+    """Append one committed batch to the configured raw and cleaned datasets.
+
+    The preprocessing implementation is deliberately reused as-is.  A temporary
+    batch CSV is its input; accepted rows are then appended to the fixed output.
+    """
+
+    def __init__(self, translate_cfg, db=None):
+        cfg = translate_cfg.get("postprocess", {})
+        self.enabled = cfg.get("enabled", True)
+        self.export_path = cfg.get("export_path", "final_translations.csv")
+        self.preprocessed_path = cfg.get(
+            "preprocessed_path", "preprocessed_translations.csv"
+        )
+        self.preprocess_config = cfg.get(
+            "preprocess_config", "preprocess_translations.yaml"
+        )
+        self.db = db
+        self._lock = threading.Lock()
+
+    def process(self, records):
+        """Export records and append the existing cleaner's accepted output."""
+        if not self.enabled or not records:
+            return
+
+        with self._lock:
+            self._append_rows(self.export_path, records)
+            logger.info(
+                "Postprocess export summary | exported=%d | output=%s",
+                len(records),
+                self.export_path,
+            )
+
+            with tempfile.TemporaryDirectory(prefix="s2orc-postprocess-") as directory:
+                input_path = os.path.join(directory, "new_translations.csv")
+                self._write_rows(input_path, records)
+
+                preprocess_cfg = copy.deepcopy(
+                    preprocess_module.load_config(self.preprocess_config)
+                )
+                preprocess_cfg.setdefault("output", {})
+                preprocess_cfg["output"].update(
+                    {
+                        "directory": directory,
+                        "prefix": "cleaned",
+                        "report_prefix": "preprocess_report",
+                    }
+                )
+                preprocess_cfg.setdefault("logging", {}).setdefault("progress", {})[
+                    "enabled"
+                ] = False
+
+                output_path, _report_path, report = preprocess_module.preprocess(
+                    input_path, preprocess_cfg
+                )
+                accepted_rows = self._read_rows(output_path)
+                self._append_rows(self.preprocessed_path, accepted_rows)
+
+            self._record_metrics(records, accepted_rows)
+
+            summary = report["summary"]
+            logger.info(
+                "Postprocess preprocess summary | input=%d | accepted=%d | rejected=%d "
+                "| output=%s",
+                summary["input_rows"],
+                summary["accepted"],
+                summary["rejected"],
+                self.preprocessed_path,
+            )
+
+    @staticmethod
+    def _read_rows(path):
+        with open(path, "r", newline="", encoding="utf-8") as source:
+            return list(csv.DictReader(source))
+
+    @staticmethod
+    def _write_rows(path, rows):
+        with open(path, "w", newline="", encoding="utf-8") as output:
+            writer = csv.DictWriter(output, fieldnames=FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def _append_rows(self, path, rows):
+        if not rows:
+            return
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        needs_header = not os.path.exists(path) or os.path.getsize(path) == 0
+        with open(path, "a", newline="", encoding="utf-8") as output:
+            writer = csv.DictWriter(output, fieldnames=FIELDS)
+            if needs_header:
+                writer.writeheader()
+            writer.writerows(rows)
+
+    def _record_metrics(self, exported_rows, clean_rows):
+        """Update dashboard aggregates after both CSV writes have succeeded."""
+        if self.db is None:
+            return
+
+        from models import DatasetMetric
+
+        increments = {
+            "exported": Counter((row.get("domain") or "unknown") for row in exported_rows),
+            "clean": Counter((row.get("domain") or "unknown") for row in clean_rows),
+        }
+        with self.db.get_session() as session:
+            for dataset, counts in increments.items():
+                counts["__all__"] = sum(counts.values())
+                for domain, increment in counts.items():
+                    metric = session.get(DatasetMetric, (dataset, domain))
+                    if metric is None:
+                        session.add(
+                            DatasetMetric(dataset=dataset, domain=domain, count=increment)
+                        )
+                    else:
+                        metric.count += increment
+            session.commit()

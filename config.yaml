@@ -1,0 +1,87 @@
+source:
+  input_root: /home/dev/projects/forgpt/codes/2026/files/s2orc/thesis
+  # A PDF whose average extracted characters per page falls below this is
+  # quarantined as scanned/no-text-layer (no OCR in this pipeline).
+  min_chars_per_page: 100
+  # Explicit directory-name -> taxonomy-domain map. Directories not listed
+  # here are skipped with a log line. Domains must match domains.json
+  # top-level keys exactly (domain_clean_limits and the export use them).
+  domain_dirs:
+    mathematics: Mathematics
+    physics: Physics
+    materials_science: "Materials Science"
+    computer_science: "Computer Science"
+    earth_environmental: "Earth and Environmental Sciences"
+    mechanical_engineering: "Mechanical Engineering"
+    electrical_engineering: "Electrical and Electronic Engineering"
+    aerospace_engineering: "Aerospace Engineering"
+    energy_engineering: "Energy Engineering"
+    interdisciplinary: "Interdisciplinary Domains"
+
+translate:
+  llm:
+    base_url: "https://api.openai.com/v1"
+    model: gpt-4o-mini
+    timeout: 120
+    max_retries: 3
+    api_key_envs:
+      - OPENAI_API_KEY_1
+      - OPENAI_API_KEY_2
+    # api_key_env: OPENAI_API_KEY   # backward-compat: used only if api_key_envs absent
+    # proxy: "http://172.17.128.1:2080"  # optional outbound proxy for all accounts
+    # proxy_env: HTTPS_PROXY             # or name an env var holding the proxy URL
+    # Keys listed here are blocked from submitting new batches but remain
+    # active for polling existing in-flight batches.
+    disabled_keys: []
+  batches_dir: translate_batches
+  chunks_dir: translate_chunks # chunk cache: pre-split text per document (JSONL)
+  split_workers: 8 # process pool for pysbd sentence splitting
+  max_chars: 4000
+  chunks_per_batch_file: 5000
+  # Optional soft caps by exact main-domain tag. Omitted domains are unlimited.
+  domain_clean_limits:
+    Mathematics: 250000
+    Physics: 400000
+    "Materials Science": 300000
+    "Computer Science": 300000
+    "Earth and Environmental Sciences": 250000
+    "Mechanical Engineering": 350000
+    "Electrical and Electronic Engineering": 350000
+    "Aerospace Engineering": 150000
+    "Energy Engineering": 150000
+    "Interdisciplinary Domains": 200000
+  max_concurrent_batches: 10
+  poll_workers: 10 # concurrent threads for polling batches
+  submit_workers: 10 # concurrent threads for submitting batches
+  poll_interval_minutes: 10 # max poll interval (used as backoff cap)
+  min_poll_seconds: 30 # fastest poll interval when batches are active
+  max_chunk_retries: 3
+  approval:
+    llm:
+      enabled: false # semantic approval call; may be disabled independently of source_gate
+      config: llm_a # which llm_* section below to use for chunk approval
+    batch_size: 50 # chunks fetched+evaluated per inner batch (threadpool width feed)
+    max_per_cycle: 5000 # drain up to this many chunks per main-loop cycle before yielding
+    workers: 12 # concurrent LLM calls
+    source_gate:
+      enabled: true # deterministic EN-only pre-filter before the approval LLM call
+      config: preprocess_translations.yaml # thresholds shared with the preprocess pass
+  fail_key: "__TRANSLATION_FAILED__"
+  fails_report: translate_fails.jsonl
+  rate_limit_report: translate_rate_limit.jsonl
+  log_path: translate_dataset.log
+  postprocess:
+    enabled: true
+    export_path: final_translations.csv
+    preprocessed_path: preprocessed_translations.csv
+    preprocess_config: preprocess_translations.yaml
+
+# Optional LLM section for semantic approval (only used when
+# translate.approval.llm.enabled is true).
+llm_a:
+  provider: openai
+  base_url: "https://api.openai.com/v1"
+  api_key_env: OPENAI_API_KEY_1
+  model: gpt-4o-mini
+  timeout: 120
+  max_retries: 3

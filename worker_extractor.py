@@ -1,0 +1,232 @@
+import os
+import json
+import threading
+import logging
+from datetime import datetime
+from db_manager import DBManager
+from models import Chunk, ChunkStatus, APIBatch, BatchStatus
+from domain_limits import DomainLimitPolicy
+from translate_batch import build_batch_line
+from translate_accounts import Accounts
+from translate_batch import with_api_retry
+from chunk_cache import load_chunk_texts, cache_path
+
+logger = logging.getLogger("worker_extractor")
+
+
+class ExtractorWorker:
+    def __init__(
+        self, db: DBManager, cfg: dict, accounts: Accounts, system_prompt: str
+    ):
+        self.db = db
+        self.cfg = cfg
+        self.accounts = accounts
+        self.system_prompt = system_prompt
+        self.domain_limits = DomainLimitPolicy(db, cfg)
+        self.lock = threading.Lock()
+
+    def run_submission_cycle(self, today):
+        """Pulls pending chunks, extracts English text, builds a batch, and submits it."""
+        logger.debug(f"Starting submission cycle for {today}")
+
+        # Check active batches limit before doing anything else.
+        with self.db.get_session() as session:
+            active_count = (
+                session.query(APIBatch)
+                .filter(
+                    APIBatch.status.in_(
+                        [
+                            BatchStatus.VALIDATING,
+                            BatchStatus.IN_PROGRESS,
+                            BatchStatus.FINALIZING,
+                        ]
+                    )
+                )
+                .count()
+            )
+
+            max_concurrent = self.cfg.get("max_concurrent_batches", 50)
+            logger.debug(f"Active batches: {active_count}/{max_concurrent}")
+            if active_count >= max_concurrent:
+                logger.info(
+                    f"Max concurrent batches reached ({active_count}/{max_concurrent}). Yielding."
+                )
+                return 0
+
+        # 1. Atomically lock pending chunks
+        blocked_domains = self.domain_limits.blocked_domains()
+        if blocked_domains:
+            logger.info(
+                "Submission skipping capped domains: %s", sorted(blocked_domains)
+            )
+        chunks = self.db.lock_pending_chunks(
+            limit=self.cfg["chunks_per_batch_file"],
+            excluded_domains=blocked_domains,
+        )
+        if not chunks:
+            return 0
+
+        logger.info(f"Locked {len(chunks)} chunks for submission.")
+
+        # 2. Load each document's chunk-text cache ONCE (not once per chunk).
+        chunks_dir = self.cfg.get("chunks_dir", "translate_chunks")
+        doc_ids = {c.document_id for c in chunks}
+        text_cache = {
+            doc_id: load_chunk_texts(cache_path(chunks_dir, doc_id))
+            for doc_id in doc_ids
+        }
+
+        batch_filename = f"db_batch_{datetime.now().strftime('%Y%m%d%H%M%S')}.jsonl"
+        batch_path = os.path.join(self.cfg["batches_dir"], batch_filename)
+        logger.debug(f"Building batch file: {batch_path}")
+
+        valid_chunks = []
+        failed_chunk_ids = []
+        failed_count = 0
+
+        try:
+            with open(batch_path, "w", encoding="utf-8") as f:
+                for chunk in chunks:
+                    # Pull English text from the preloaded in-memory cache
+                    doc_texts = text_cache.get(chunk.document_id, {})
+                    chunk_list = doc_texts.get(chunk.corpus_id)
+                    en_text = None
+                    if chunk_list and 0 <= chunk.chunk_idx < len(chunk_list):
+                        en_text = chunk_list[chunk.chunk_idx]
+
+                    if not en_text:
+                        logger.warning(
+                            f"Missing EN text for {chunk.corpus_id}:{chunk.chunk_idx}. Marking failed."
+                        )
+                        failed_chunk_ids.append(chunk.id)
+                        failed_count += 1
+                        continue
+
+                    line_data = build_batch_line(
+                        chunk.corpus_id,
+                        chunk.chunk_idx,
+                        en_text,
+                        self.cfg["llm"]["model"],
+                        self.system_prompt,
+                    )
+
+                    if isinstance(line_data, dict):
+                        line_str = json.dumps(line_data, ensure_ascii=False)
+                    else:
+                        line_str = line_data
+                    f.write(line_str + "\n")
+
+                    valid_chunks.append(chunk)
+
+            if not valid_chunks:
+                logger.warning("No valid chunks to submit after cache resolution.")
+                os.remove(batch_path)
+                self._safely_fail_chunks_in_db(failed_chunk_ids)
+                return 0
+
+            logger.debug(
+                f"Batch file ready: {len(valid_chunks)} valid chunks, {failed_count} failed"
+            )
+
+            # 3. Submit to OpenAI
+            env = self._get_available_account(today)
+            if not env:
+                raise Exception("All OpenAI accounts exhausted.")
+
+            logger.info(f"Uploading batch file to OpenAI via account '{env}'...")
+            client = self.accounts.clients[env]
+            with open(batch_path, "rb") as f:
+                input_file = with_api_retry(
+                    lambda fh=f: client.files.create(file=fh, purpose="batch"),
+                    "files.create payload upload",
+                )
+            logger.debug(f"File uploaded, input_file_id={input_file.id}")
+
+            batch_job = with_api_retry(
+                lambda: client.batches.create(
+                    input_file_id=input_file.id,
+                    endpoint="/v1/chat/completions",
+                    completion_window="24h",
+                ),
+                "batches.create submission",
+            )
+            logger.info(
+                f"Batch job created: id={batch_job.id}, status={batch_job.status}"
+            )
+
+            # 4. Commit successful submission to DB
+            with self.db.get_session() as session:
+                new_batch = APIBatch(
+                    api_batch_id=batch_job.id,
+                    env_key=env,
+                    status=BatchStatus(batch_job.status),
+                    input_file_id=input_file.id,
+                )
+                session.add(new_batch)
+                session.flush()
+
+                chunk_ids = [c.id for c in valid_chunks]
+                session.query(Chunk).filter(Chunk.id.in_(chunk_ids)).update(
+                    {Chunk.status: ChunkStatus.SUBMITTED, Chunk.batch_id: new_batch.id},
+                    synchronize_session=False,
+                )
+
+                # Commit the cache misses at the exact same time
+                if failed_chunk_ids:
+                    session.query(Chunk).filter(Chunk.id.in_(failed_chunk_ids)).update(
+                        {
+                            Chunk.status: ChunkStatus.FAILED,
+                            Chunk.fa_text: self.cfg["fail_key"],
+                        },
+                        synchronize_session=False,
+                    )
+
+                session.commit()
+
+            logger.info(f"Successfully submitted batch {batch_job.id} via {env}")
+            return len(valid_chunks)
+
+        except Exception as e:
+            logger.error(
+                f"Submission failed, rolling back {len(valid_chunks)} chunks: {e}"
+            )
+            self._rollback_chunks(valid_chunks)
+            if os.path.exists(batch_path):
+                os.remove(batch_path)
+                logger.debug(f"Cleaned up batch file: {batch_path}")
+            return 0
+
+    def _safely_fail_chunks_in_db(self, failed_chunk_ids):
+        if not failed_chunk_ids:
+            return
+        with self.db.get_session() as session:
+            session.query(Chunk).filter(Chunk.id.in_(failed_chunk_ids)).update(
+                {Chunk.status: ChunkStatus.FAILED, Chunk.fa_text: self.cfg["fail_key"]},
+                synchronize_session=False,
+            )
+            session.commit()
+
+    def _rollback_chunks(self, chunks):
+        """Frees chunks back to PENDING if API submission fails."""
+        if not chunks:
+            return
+
+        logger.debug(f"Rolling back {len(chunks)} chunks to PENDING status")
+        with self.db.get_session() as session:
+            chunk_ids = [c.id for c in chunks]
+            session.query(Chunk).filter(Chunk.id.in_(chunk_ids)).update(
+                {Chunk.status: ChunkStatus.PENDING}, synchronize_session=False
+            )
+            session.commit()
+
+    def _get_available_account(self, today):
+        """Thread-safe request for the next available API account."""
+        with self.lock:
+            available = list(self.accounts.pool.available(today))
+            disabled_keys = self.cfg.get("llm", {}).get("disabled_keys", []) or []
+            valid_accounts = [env for env in available if env not in disabled_keys]
+
+            if not valid_accounts:
+                logger.warning("No available API accounts for today")
+
+            return valid_accounts[0] if valid_accounts else None

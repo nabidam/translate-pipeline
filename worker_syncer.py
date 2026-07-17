@@ -1,0 +1,383 @@
+import json
+import logging
+import openai
+from sqlalchemy import text
+from db_manager import DBManager
+from models import Chunk, ChunkStatus, APIBatch, BatchStatus, Document, DocumentStatus
+from translate_accounts import Accounts
+from translate_batch import parse_output_line, parse_custom_id
+from translation_postprocess import TranslationPostprocessor
+import concurrent.futures
+from translate_batch import with_api_retry
+from chunk_cache import cache_path, load_chunk_texts
+
+logger = logging.getLogger("worker_syncer")
+
+
+class SyncerWorker:
+    """Polls in-flight OpenAI batches and commits their results.
+
+    Unlike v1 there is no parquet write-back: PostgreSQL is the durable store.
+    Translated chunks stay in the chunks table forever (fa_text), the
+    postprocessor appends them to the raw/clean CSVs incrementally, and
+    `mark_completed_documents` flips a document to COMPLETED once every one of
+    its chunks is terminal.
+    """
+
+    def __init__(self, db: DBManager, cfg: dict, accounts: Accounts):
+        self.db = db
+        self.cfg = cfg
+        self.accounts = accounts
+        self.postprocessor = TranslationPostprocessor(cfg, db)
+
+    def poll_active_batches(self):
+        """Finds in-flight batches in DB and polls OpenAI using concurrent threads."""
+        with self.db.get_session() as session:
+            active_batches = (
+                session.query(APIBatch)
+                .filter(
+                    APIBatch.status.in_(
+                        [
+                            BatchStatus.IN_PROGRESS,
+                            BatchStatus.VALIDATING,
+                            BatchStatus.FINALIZING,
+                        ]
+                    )
+                )
+                .all()
+            )
+            batch_data = [(b.id, b.api_batch_id, b.env_key) for b in active_batches]
+
+        if not batch_data:
+            return
+
+        logger.debug(f"Found {len(batch_data)} active batch(es) to poll")
+
+        workers = self.cfg.get("poll_workers", 5)
+        completed_count = 0
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(
+                    self._poll_single_batch_thread, db_id, api_id, env_key
+                ): api_id
+                for db_id, api_id, env_key in batch_data
+            }
+
+            for future in concurrent.futures.as_completed(futures):
+                api_id = futures[future]
+                try:
+                    future.result()
+                    completed_count += 1
+                except Exception as e:
+                    logger.error(f"Thread critically failed for {api_id}: {e}")
+
+        if completed_count > 0:
+            logger.info(
+                f"Finished polling cycle: {completed_count}/{len(batch_data)} active batches processed."
+            )
+
+    def _poll_single_batch_thread(self, db_batch_id, api_batch_id, env_key):
+        """Isolated thread: handles its own DB session and API retries safely."""
+        with self.db.get_session() as session:
+            try:
+                batch = session.get(APIBatch, db_batch_id)
+                logger.debug(
+                    f"Polling batch {batch.api_batch_id} (env={batch.env_key}, current_status={batch.status})"
+                )
+
+                if env_key in self.accounts.clients:
+                    client = self.accounts.clients[env_key]
+                else:
+                    logger.warning(f"Key {env_key} missing! Using fallback key.")
+                    client = self.accounts.client_for(env_key)
+
+                job = with_api_retry(
+                    lambda: client.batches.retrieve(api_batch_id),
+                    f"retrieve batch {api_batch_id}",
+                )
+
+                old_status = batch.status
+                try:
+                    batch.status = BatchStatus(job.status)
+                except ValueError:
+                    logger.warning(
+                        f"Unknown status '{job.status}'. Defaulting to IN_PROGRESS."
+                    )
+                    batch.status = BatchStatus.IN_PROGRESS
+
+                batch.output_file_id = job.output_file_id
+                batch.error_file_id = job.error_file_id
+
+                if old_status != batch.status:
+                    logger.info(
+                        f"Batch {batch.api_batch_id} status changed: {old_status} -> {batch.status}"
+                    )
+
+                export_records = []
+                if batch.status == BatchStatus.COMPLETED:
+                    export_records = self._download_and_apply_results(
+                        session, client, batch
+                    )
+                    session.flush()
+                    self._revert_orphaned_chunks(session, batch)
+                elif batch.status in [
+                    BatchStatus.FAILED,
+                    BatchStatus.EXPIRED,
+                    BatchStatus.CANCELLED,
+                ]:
+                    logger.error(f"Batch {api_batch_id} terminally failed on OpenAI.")
+                    self._mark_batch_failed(session, batch)
+
+                session.commit()
+                if batch.status == BatchStatus.COMPLETED:
+                    try:
+                        self.postprocessor.process(export_records)
+                    except Exception:
+                        # The translation result is already durable. Keep polling
+                        # even when a local dataset handoff needs attention.
+                        logger.exception(
+                            "Postprocess failed after saving batch %s; translations remain in DB",
+                            batch.api_batch_id,
+                        )
+                return batch.status
+
+            except openai.APIStatusError as e:
+                # Fatal API errors: dead key, mismatched org, out of quota.
+                is_fatal = (
+                    e.status_code in [401, 403, 404]
+                    or "insufficient_quota" in str(e).lower()
+                )
+
+                if is_fatal:
+                    session.rollback()
+                    logger.error(
+                        f"Fatal API error {e.status_code} for batch {api_batch_id}. Failing locally to unblock queue."
+                    )
+                    batch = session.get(APIBatch, db_batch_id)
+                    batch.status = BatchStatus.FAILED
+                    self._mark_batch_failed(session, batch)
+                    session.commit()
+                    return BatchStatus.FAILED
+                else:
+                    session.rollback()
+                    logger.error(
+                        f"OpenAI API status error for batch {api_batch_id}: {e}"
+                    )
+                    raise e
+
+            except Exception as e:
+                session.rollback()  # Prevents DB poisoning on crash
+                logger.error(f"Thread failed to poll batch {api_batch_id}: {e}")
+                raise e
+
+    def _download_and_apply_results(self, session, client, batch):
+        """Downloads translations and updates DB chunks to DONE or PENDING (retry)."""
+
+        # Fetch all chunks for this batch in exactly ONE query.
+        batch_chunks = session.query(Chunk).filter_by(batch_id=batch.id).all()
+        chunk_map = {(str(c.document_id), int(c.chunk_idx)): c for c in batch_chunks}
+
+        max_retries = self.cfg.get("max_chunk_retries", 3)
+        resolved_count = 0
+
+        # 1. Process successful outputs
+        if batch.output_file_id:
+            logger.info(
+                f"Downloading results for batch {batch.api_batch_id} (output_file_id={batch.output_file_id})"
+            )
+            content = with_api_retry(
+                lambda: client.files.content(batch.output_file_id).text,
+                f"download results {batch.api_batch_id}",
+            )
+            for line in content.splitlines():
+                if not line.strip():
+                    continue
+
+                try:  # one bad line must not roll back the batch
+                    corpus_id, idx, fa = parse_output_line(
+                        line, self.cfg.get("fail_key", "__TRANSLATION_FAILED__")
+                    )
+
+                    chunk = chunk_map.get((str(corpus_id), int(idx)))
+                    if not chunk:
+                        continue
+
+                    if fa is None or fa == self.cfg.get("fail_key"):
+                        chunk.attempts += 1
+                        if chunk.attempts > max_retries:
+                            chunk.status = ChunkStatus.FAILED
+                            chunk.fa_text = fa
+                        else:
+                            chunk.status = ChunkStatus.PENDING
+                            chunk.batch_id = None
+                    else:
+                        chunk.status = ChunkStatus.DONE
+                        chunk.fa_text = fa
+                        resolved_count += 1
+
+                except Exception as e:
+                    logger.error(
+                        f"Failed to parse output line for {batch.api_batch_id}: {e}"
+                    )
+
+        # 2. Process error file
+        if batch.error_file_id:
+            logger.warning(f"Batch {batch.api_batch_id} has error file, downloading...")
+            error_content = with_api_retry(
+                lambda: client.files.content(batch.error_file_id).text,
+                f"download error file {batch.api_batch_id}",
+            )
+
+            for line in error_content.splitlines():
+                if not line.strip():
+                    continue
+
+                try:
+                    err_data = json.loads(line)
+                    custom_id = err_data.get("custom_id")
+                    if not custom_id:
+                        continue
+
+                    corpus_id, idx = parse_custom_id(custom_id)
+                    chunk = chunk_map.get((str(corpus_id), int(idx)))
+                    if not chunk:
+                        continue
+
+                    chunk.attempts += 1
+                    if chunk.attempts > max_retries:
+                        chunk.status = ChunkStatus.FAILED
+                        chunk.fa_text = self.cfg.get(
+                            "fail_key", "__TRANSLATION_FAILED__"
+                        )
+                    else:
+                        chunk.status = ChunkStatus.PENDING
+                        chunk.batch_id = None
+
+                except Exception as e:
+                    logger.error(
+                        f"Failed to parse error line for {batch.api_batch_id}: {e}"
+                    )
+
+        logger.info(
+            f"Applied {resolved_count} successful translations for batch {batch.api_batch_id}"
+        )
+        try:
+            return self._export_records_for_done_chunks(session, batch_chunks)
+        except Exception:
+            # CSV handoff metadata must never make a successfully downloaded
+            # translation batch fail its database transaction.
+            logger.exception(
+                "Could not prepare postprocess records for batch %s",
+                batch.api_batch_id,
+            )
+            return []
+
+    def _export_records_for_done_chunks(self, session, chunks):
+        """Build exporter-schema rows for newly DONE chunks in this batch."""
+        done_chunks = [chunk for chunk in chunks if chunk.status == ChunkStatus.DONE]
+        if not done_chunks:
+            return []
+
+        chunks_dir = self.cfg.get("chunks_dir", "translate_chunks")
+        chunks_by_doc = {}
+        for chunk in done_chunks:
+            chunks_by_doc.setdefault(chunk.document_id, []).append(chunk)
+
+        doc_map = {
+            d.id: d
+            for d in session.query(Document)
+            .filter(Document.id.in_(chunks_by_doc))
+            .all()
+        }
+
+        records = []
+        for doc_id, doc_chunks in chunks_by_doc.items():
+            texts = load_chunk_texts(cache_path(chunks_dir, doc_id))
+            chunk_texts = texts.get(str(doc_id))
+            doc = doc_map.get(doc_id)
+            domain = doc.domain if doc else "unknown"
+
+            for chunk in doc_chunks:
+                en_text = (
+                    chunk_texts[chunk.chunk_idx]
+                    if chunk_texts and chunk.chunk_idx < len(chunk_texts)
+                    else None
+                )
+                if not en_text or not chunk.fa_text:
+                    logger.warning(
+                        "Skipping postprocess export for %s:%s: missing source or translation",
+                        doc_id,
+                        chunk.chunk_idx,
+                    )
+                    continue
+                records.append(
+                    {
+                        "id": f"{doc_id}:{chunk.chunk_idx}",
+                        "en": en_text,
+                        "fa": chunk.fa_text,
+                        "domain": domain,
+                    }
+                )
+        return records
+
+    def _mark_batch_failed(self, session, batch):
+        """Reverts chunks to PENDING if a batch fails entirely on OpenAI's end."""
+        chunks = session.query(Chunk).filter_by(batch_id=batch.id).all()
+        logger.info(
+            f"Marking batch {batch.api_batch_id} as failed, reverting {len(chunks)} chunk(s)"
+        )
+        for chunk in chunks:
+            chunk.attempts += 1
+            if chunk.attempts > self.cfg.get("max_chunk_retries", 3):
+                chunk.status = ChunkStatus.FAILED
+                chunk.fa_text = self.cfg["fail_key"]
+            else:
+                chunk.status = ChunkStatus.PENDING
+                chunk.batch_id = None
+
+    def mark_completed_documents(self):
+        """Flip ACTIVE documents whose chunks are all terminal to COMPLETED.
+
+        Terminal means: translated (done), permanently failed, or rejected by
+        approval (approved IS FALSE). Chunks and their fa_text stay in the DB —
+        PostgreSQL is the durable output store.
+        """
+        with self.db.get_session() as session:
+            sql = text(
+                """
+                UPDATE documents SET status = 'COMPLETED'
+                WHERE status = 'ACTIVE'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM chunks
+                    WHERE chunks.document_id = documents.id
+                      AND chunks.status::text IN ('PENDING', 'SUBMITTING', 'SUBMITTED')
+                      AND chunks.approved IS NOT FALSE
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM chunks WHERE chunks.document_id = documents.id
+                  )
+                """
+            )
+            n = session.execute(sql).rowcount
+            session.commit()
+        if n:
+            logger.info(f"Marked {n} document(s) as completed")
+
+    def _revert_orphaned_chunks(self, session, batch):
+        """Safety net: reverts chunks that OpenAI silently dropped back to PENDING."""
+        orphans = (
+            session.query(Chunk)
+            .filter_by(batch_id=batch.id, status=ChunkStatus.SUBMITTED)
+            .all()
+        )
+        if not orphans:
+            return
+
+        logger.warning(
+            f"Reverting {len(orphans)} orphaned chunks from batch {batch.api_batch_id}"
+        )
+        for chunk in orphans:
+            chunk.attempts += 1
+            chunk.status = ChunkStatus.PENDING
+            chunk.batch_id = None

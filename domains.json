@@ -1,0 +1,253 @@
+{
+  "Mathematics": [
+    "Algebra",
+    "Geometry",
+    "Topology",
+    "Number Theory",
+    "Logic and Foundations",
+    "Differential Equations",
+    "Dynamical Systems",
+    "Applied Mathematics",
+    "Numerical Analysis",
+    "Optimization",
+    "Statistics",
+    "Probability Theory",
+    "Mathematical Physics",
+    "Computational Mathematics"
+  ],
+  "Physics": {
+    "Foundations": [
+      "Classical Mechanics",
+      "Electromagnetism",
+      "Thermodynamics",
+      "Statistical Physics"
+    ],
+    "Quantum Sciences": [
+      "Quantum Mechanics",
+      "Quantum Information",
+      "Atomic Physics",
+      "Molecular Physics",
+      "Optical Physics"
+    ],
+    "Matter": [
+      "Condensed Matter Physics",
+      "Soft Matter Physics",
+      "Materials Physics"
+    ],
+    "High Energy Physics": [
+      "Particle Physics",
+      "Nuclear Physics"
+    ],
+    "Astrophysics and Cosmology": [
+      "Astrophysics",
+      "Cosmology",
+      "Relativity and Gravitation"
+    ],
+    "Complex and Biological Systems": [
+      "Plasma Physics",
+      "Nonlinear Dynamics",
+      "Chaos Theory",
+      "Complex Systems",
+      "Biophysics"
+    ]
+  },
+  "Materials Science": {
+    "Structural Materials": [
+      "Metals and Alloys",
+      "Ceramics",
+      "Polymers",
+      "Composites"
+    ],
+    "Advanced Materials": [
+      "Nanomaterials",
+      "Biomaterials",
+      "Smart Materials",
+      "Functional Materials"
+    ],
+    "Electronic and Functional Materials": [
+      "Semiconductors",
+      "Electronic Materials",
+      "Photonic Materials",
+      "Magnetic Materials"
+    ],
+    "Characterization and Analysis": [
+      "Materials Characterization",
+      "Crystallography",
+      "Surface Science"
+    ],
+    "Processing and Manufacturing": [
+      "Materials Synthesis",
+      "Additive Manufacturing",
+      "Materials Processing"
+    ]
+  },
+  "Computer Science": [
+    "Artificial Intelligence",
+    "Machine Learning",
+    "Deep Learning",
+    "Computer Vision",
+    "Natural Language Processing",
+    "Robotics",
+    "Scientific Computing",
+    "High-Performance Computing",
+    "Data Mining",
+    "Information Retrieval",
+    "Distributed Systems",
+    "Databases",
+    "Computer Networks",
+    "Cybersecurity"
+  ],
+  "Earth and Environmental Sciences": {
+    "Geology": [
+      "Geology",
+      "Mineralogy",
+      "Petrology",
+      "Structural Geology"
+    ],
+    "Geophysics": [
+      "Geophysics",
+      "Seismology",
+      "Volcanology"
+    ],
+    "Water Sciences": [
+      "Hydrology",
+      "Hydrogeology"
+    ],
+    "Atmospheric Sciences": [
+      "Meteorology",
+      "Atmospheric Science",
+      "Climate Science"
+    ],
+    "Ocean Sciences": [
+      "Oceanography",
+      "Marine Science"
+    ],
+    "Environmental Sciences": [
+      "Environmental Science",
+      "Sustainability",
+      "Conservation Science"
+    ],
+    "Resources and Mining": [
+      "Energy Resources",
+      "Mining Engineering"
+    ]
+  },
+  "Mechanical Engineering": {
+    "Mechanics": [
+      "Solid Mechanics",
+      "Fluid Mechanics",
+      "Computational Mechanics",
+      "Fracture Mechanics"
+    ],
+    "Thermal Engineering": [
+      "Heat Transfer",
+      "Thermal Engineering",
+      "HVAC"
+    ],
+    "Systems and Control": [
+      "Dynamics",
+      "Control Engineering",
+      "Mechatronics"
+    ],
+    "Manufacturing Engineering": [
+      "Manufacturing Engineering",
+      "Additive Manufacturing",
+      "Industrial Engineering"
+    ],
+    "Machine Engineering": [
+      "Tribology",
+      "Machine Design"
+    ],
+    "Automation and Robotics": [
+      "Robotics",
+      "Automation"
+    ]
+  },
+  "Electrical and Electronic Engineering": {
+    "Electronics": [
+      "Electronics",
+      "Microelectronics",
+      "Nanoelectronics",
+      "Semiconductor Devices"
+    ],
+    "Circuits and Systems": [
+      "Circuit Design",
+      "VLSI Design",
+      "FPGA Systems"
+    ],
+    "Signal Processing": [
+      "Signal Processing",
+      "Image Processing",
+      "Speech Processing"
+    ],
+    "Communications": [
+      "Telecommunications",
+      "Wireless Communications",
+      "Optical Communications"
+    ],
+    "Embedded and Control Systems": [
+      "Embedded Systems",
+      "Control Systems",
+      "Instrumentation"
+    ],
+    "Power Engineering": [
+      "Power Electronics",
+      "Electric Machines",
+      "Smart Grids"
+    ]
+  },
+  "Aerospace Engineering": [
+    "Aerodynamics",
+    "Flight Dynamics",
+    "Propulsion",
+    "Aerospace Structures",
+    "Avionics",
+    "Guidance and Navigation",
+    "Spacecraft Engineering",
+    "Space Systems"
+  ],
+  "Energy Engineering": {
+    "Energy Generation": [
+      "Renewable Energy",
+      "Solar Energy",
+      "Wind Energy",
+      "Hydropower",
+      "Geothermal Energy",
+      "Nuclear Energy"
+    ],
+    "Energy Storage": [
+      "Batteries",
+      "Fuel Cells",
+      "Energy Storage"
+    ],
+    "Energy Systems": [
+      "Power Systems",
+      "Smart Grids",
+      "Energy Economics"
+    ],
+    "Energy Utilization": [
+      "Combustion",
+      "Energy Efficiency"
+    ]
+  },
+  "Interdisciplinary Domains": [
+    "Computational Physics",
+    "Computational Materials Science",
+    "Computational Mechanics",
+    "Computational Geoscience",
+    "Computational Fluid Dynamics (CFD)",
+    "Scientific Computing",
+    "Systems Engineering",
+    "Complex Systems",
+    "Nanotechnology",
+    "Quantum Technologies",
+    "Photonics",
+    "Micro/Nano Systems (MEMS/NEMS)",
+    "Bioengineering",
+    "Biomedical Engineering",
+    "Materials Informatics",
+    "Physics-Informed AI",
+    "AI for Science",
+    "Digital Twins"
+  ]
+}
