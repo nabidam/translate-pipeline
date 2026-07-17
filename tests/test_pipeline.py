@@ -150,3 +150,68 @@ def test_scanned_pdf_quarantined(worker, tmp_path):
         assert d.status == DocumentStatus.QUARANTINED
         assert "no_text_layer" in d.quarantine_reason
         assert session.query(Chunk).count() == 0
+
+
+def _bad_request(code, message):
+    import httpx
+    import openai
+
+    resp = httpx.Response(
+        400,
+        request=httpx.Request("POST", "https://api.openai.com/v1/batches"),
+        json={"error": {"code": code, "message": message, "type": "invalid_request_error"}},
+    )
+    return openai.BadRequestError(message, response=resp, body=resp.json()["error"])
+
+
+def test_billing_hard_limit_is_account_exhausting():
+    from translate_batch import is_daily_limit_error
+
+    exc = _bad_request("billing_hard_limit_reached", "Billing hard limit has been reached")
+    assert exc.code == "billing_hard_limit_reached"
+    assert is_daily_limit_error(exc)
+    # Ordinary 400s still are not account-exhausting.
+    assert not is_daily_limit_error(_bad_request("invalid_value", "bad model name"))
+
+
+def test_extractor_marks_account_exhausted_on_billing_error(worker, monkeypatch):
+    """Submission hitting a billing hard limit must exhaust the key and roll back."""
+    import datetime
+    from worker_extractor import ExtractorWorker
+    from translate_accounts import Accounts, AccountPool
+
+    w, db, _source_cfg = worker
+    today = datetime.date(2026, 7, 17)
+
+    accounts = Accounts({"KEY_A": object(), "KEY_B": object()}, AccountPool(["KEY_A", "KEY_B"]))
+    cfg = {
+        "chunks_per_batch_file": 10,
+        "batches_dir": str(w.chunks_dir),  # any writable dir
+        "chunks_dir": w.chunks_dir,
+        "llm": {"model": "gpt-4o-mini"},
+        "fail_key": "__TRANSLATION_FAILED__",
+    }
+    ex = ExtractorWorker(db, cfg, accounts, "prompt")
+
+    # One locked chunk with cache text, then force the upload step to fail
+    # with the billing error.
+    import types as _types
+
+    chunk = _types.SimpleNamespace(id=1, document_id=1, chunk_idx=0, corpus_id="1")
+    monkeypatch.setattr(ex.db, "lock_pending_chunks", lambda **kw: [chunk], raising=False)
+    monkeypatch.setattr(
+        "worker_extractor.load_chunk_texts", lambda p: {"1": ["Some English text."]}
+    )
+    rolled_back = []
+    monkeypatch.setattr(ex, "_rollback_chunks", lambda chunks: rolled_back.extend(chunks))
+
+    def boom(fn, label, **kw):
+        raise _bad_request(
+            "billing_hard_limit_reached", "Billing hard limit has been reached"
+        )
+
+    monkeypatch.setattr("worker_extractor.with_api_retry", boom)
+
+    assert ex.run_submission_cycle(today) == 0
+    assert accounts.pool.available(today) == ["KEY_B"]  # KEY_A exhausted
+    assert rolled_back == [chunk]

@@ -118,12 +118,26 @@ logger = logging.getLogger("api_retry")
 
 
 def is_daily_limit_error(exc):
+    """True for errors that exhaust an *account* (not just this request).
+
+    These must not be retried (the account stays exhausted for the day) and
+    the caller should rotate to the next key. Covers 429 rate limits, batch
+    queue/token limits, and 400 `billing_hard_limit_reached` ("Billing hard
+    limit has been reached").
+    """
     if isinstance(exc, openai.RateLimitError):
         return True
     if isinstance(exc, openai.BadRequestError):
         text = f"{getattr(exc, 'code', '')} {getattr(exc, 'message', '')}".lower()
         return any(
-            s in text for s in ("token_limit_exceeded", "enqueued", "queue limit")
+            s in text
+            for s in (
+                "token_limit_exceeded",
+                "enqueued",
+                "queue limit",
+                "billing_hard_limit_reached",
+                "billing hard limit",
+            )
         )
     return False
 

@@ -3,12 +3,13 @@ import json
 import threading
 import logging
 from datetime import datetime
+import openai
 from db_manager import DBManager
 from models import Chunk, ChunkStatus, APIBatch, BatchStatus
 from domain_limits import DomainLimitPolicy
 from translate_batch import build_batch_line
 from translate_accounts import Accounts
-from translate_batch import with_api_retry
+from translate_batch import with_api_retry, is_daily_limit_error
 from chunk_cache import load_chunk_texts, cache_path
 
 logger = logging.getLogger("worker_extractor")
@@ -83,6 +84,7 @@ class ExtractorWorker:
         valid_chunks = []
         failed_chunk_ids = []
         failed_count = 0
+        env = None
 
         try:
             with open(batch_path, "w", encoding="utf-8") as f:
@@ -187,6 +189,21 @@ class ExtractorWorker:
             return len(valid_chunks)
 
         except Exception as e:
+            # Account-exhausting errors (429 rate limit, batch queue/token
+            # limit, billing hard limit) burn the whole key for the day, not
+            # just this request: mark it exhausted so the next cycle rotates to
+            # the next key instead of hammering this one, and so the daemon's
+            # all_exhausted midnight sleep can trigger once every key is out.
+            if (
+                env
+                and isinstance(e, (openai.RateLimitError, openai.BadRequestError))
+                and is_daily_limit_error(e)
+            ):
+                self.accounts.pool.mark_exhausted(env, today)
+                logger.error(
+                    f"Account '{env}' exhausted for {today} "
+                    f"(rate/queue/billing limit): {e}"
+                )
             logger.error(
                 f"Submission failed, rolling back {len(valid_chunks)} chunks: {e}"
             )
