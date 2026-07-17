@@ -119,13 +119,21 @@ pass. Keep the two pipelines agreeing by editing only this file.
 
 ### Mathematics and LaTex training pairs
 
-Equation-bearing prose is retained for translation fine-tuning. Structured TeX
-spans (`$...$`, `\(...\)`, `\[...\]`, and common display environments) are
-immutable: the target must contain the exact same spans in the same order.
+Equation-bearing prose is retained for translation fine-tuning. `pylatexenc`'s
+LaTeX parser identifies structured TeX spans (`$...$`, `\(...\)`, `\[...\]`,
+and common display environments); the target must contain the exact same raw
+spans in the same order. Each cleaned row records `math_parse_status`,
+`math_span_count`, and `math_match_status` for auditing.
 Formula-only samples are rejected before translation, saving an API request;
 they do not teach prose translation. The pipeline deliberately does **not**
-infer or repair broken PDF/OCR notation. Keep readable surrounding prose and
-discard formula-only or corrupted chunks instead.
+infer or repair broken PDF/OCR notation. Parser failures are marked
+`untrusted`, retained only when the surrounding prose passes ordinary quality
+filters, and should be sampled during audit.
+
+The cleaned CSV schema includes the three math-audit columns. After upgrading,
+rebuild `preprocessed_translations.csv` from the database export before starting
+the daemon; the incremental writer refuses to append metadata rows to the old
+four-column file.
 
 When generating synthetic translations, protect each recognized math span with
 a placeholder, translate only the prose, then restore the original span before

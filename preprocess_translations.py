@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 
 import yaml
+from pylatexenc.latexwalker import LatexEnvironmentNode, LatexMathNode, LatexWalker, LatexWalkerParseError
 from rich.console import Console
 from rich.progress import (
     BarColumn,
@@ -24,6 +25,8 @@ from rich.table import Table
 
 CURRENT_VERSION = "0.1"
 CANONICAL_COLUMNS = ("id", "en", "fa", "domain")
+MATH_METADATA_COLUMNS = ("math_parse_status", "math_span_count", "math_match_status")
+OUTPUT_COLUMNS = CANONICAL_COLUMNS + MATH_METADATA_COLUMNS
 CONSOLE = Console()
 
 ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
@@ -194,9 +197,66 @@ def word_count(text):
     return len(re.findall(r"\b\w+\b", text or "", re.UNICODE))
 
 
+MATH_ENVIRONMENTS = {
+    "equation", "equation*", "align", "align*", "gather", "gather*", "multline", "multline*"
+}
+
+
+def _parsed_math_nodes(nodes):
+    for node in nodes:
+        if isinstance(node, LatexMathNode) or (
+            isinstance(node, LatexEnvironmentNode) and node.environmentname in MATH_ENVIRONMENTS
+        ):
+            yield node
+        node_list = getattr(node, "nodelist", None)
+        if node_list:
+            yield from _parsed_math_nodes(node_list)
+
+
+def parse_math_spans(text):
+    """Return parser-validated TeX spans, or conservative untrusted fallback."""
+    text = text or ""
+    # This only decides whether a parser invocation is necessary. It never
+    # establishes a valid span: validation and extraction remain parser-first.
+    fallback = tuple(match.group(0) for match in MATH_SPAN_RE.finditer(text))
+    if not fallback:
+        return (), "none"
+    parsed = []
+    for candidate in fallback:
+        try:
+            nodes, _, _ = LatexWalker(candidate, tolerant_parsing=False).get_latex_nodes()
+        except LatexWalkerParseError:
+            return fallback, "untrusted"
+        math_nodes = tuple(_parsed_math_nodes(nodes))
+        if len(math_nodes) != 1 or math_nodes[0].pos != 0 or math_nodes[0].len != len(candidate):
+            return fallback, "untrusted"
+        parsed.append(candidate)
+    return tuple(parsed), "parsed"
+
+
+def math_metadata(en_text, fa_text):
+    en_spans, en_status = parse_math_spans(en_text)
+    fa_spans, fa_status = parse_math_spans(fa_text)
+    if "untrusted" in (en_status, fa_status):
+        parse_status, match_status = "untrusted", "untrusted"
+    elif not en_spans and not fa_spans:
+        parse_status, match_status = "none", "not_applicable"
+    else:
+        parse_status = "parsed"
+        match_status = "matched" if en_spans == fa_spans else "changed"
+    return {
+        "math_parse_status": parse_status,
+        "math_span_count": len(en_spans),
+        "math_match_status": match_status,
+        "_en_math_spans": en_spans,
+        "_fa_math_spans": fa_spans,
+    }
+
+
 def math_spans(text):
-    """Return structured TeX spans that must survive translation unchanged."""
-    return tuple(match.group(0) for match in MATH_SPAN_RE.finditer(text or ""))
+    """Compatibility helper returning only parser-validated TeX spans."""
+    spans, status = parse_math_spans(text)
+    return spans if status == "parsed" else ()
 
 
 def prose_word_count(text):
@@ -234,7 +294,9 @@ def canonicalize_row(row, cfg):
     domain = normalize_text(row.get("domain", ""), cfg) or cfg_get(
         cfg, "input.default_domain", "unknown"
     )
-    return {"id": row_id, "en": en_text, "fa": fa_text, "domain": domain}
+    result = {"id": row_id, "en": en_text, "fa": fa_text, "domain": domain}
+    result.update(math_metadata(en_text, fa_text))
+    return result
 
 
 def reject_required(row, cfg):
@@ -449,8 +511,8 @@ def reject_math_policy(row, cfg):
     if not is_enabled(cfg, "filters.math_policy"):
         return None
 
-    en_spans = math_spans(row["en"])
-    fa_spans = math_spans(row["fa"])
+    en_spans = row["_en_math_spans"]
+    fa_spans = row["_fa_math_spans"]
     min_prose_words = int(cfg_get(cfg, "filters.math_policy.min_prose_words", 3))
 
     if cfg_get(cfg, "filters.math_policy.reject_math_only", True):
@@ -461,8 +523,9 @@ def reject_math_policy(row, cfg):
 
     if (
         cfg_get(cfg, "filters.math_policy.require_exact_math_spans", True)
+        and row["math_parse_status"] == "parsed"
         and en_spans
-        and en_spans != fa_spans
+        and row["math_match_status"] != "matched"
     ):
         return "math_spans_changed"
 
@@ -735,7 +798,7 @@ def preprocess(input_path, cfg):
                 )
 
             with open(csv_path, "w", newline="", encoding="utf-8") as dst:
-                writer = csv.DictWriter(dst, fieldnames=CANONICAL_COLUMNS)
+                writer = csv.DictWriter(dst, fieldnames=OUTPUT_COLUMNS)
                 writer.writeheader()
 
                 for raw_row in reader:
@@ -757,7 +820,7 @@ def preprocess(input_path, cfg):
                     if reason:
                         reject(stats, row, reason)
                     else:
-                        writer.writerow({col: row[col] for col in CANONICAL_COLUMNS})
+                        writer.writerow({col: row[col] for col in OUTPUT_COLUMNS})
                         update_stats_for_accepted(stats, row)
                         mark_seen(row, cfg, seen)
 

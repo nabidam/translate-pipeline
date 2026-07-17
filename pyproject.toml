@@ -13,6 +13,7 @@ dependencies = [
     "pysbd>=0.3.4",
     "pymupdf>=1.24",
     "rich>=13.0",
+    "pylatexenc==2.10",
 ]
 
 [dependency-groups]

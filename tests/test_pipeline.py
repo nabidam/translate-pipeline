@@ -1,6 +1,8 @@
 import os
 import sys
 import types
+import copy
+import csv
 
 import pytest
 from sqlalchemy import create_engine
@@ -266,6 +268,9 @@ def test_math_policy_keeps_prose_and_exact_tex():
         cfg,
     )
     assert pp.reject_math_policy(row, cfg) is None
+    assert row["math_parse_status"] == "parsed"
+    assert row["math_span_count"] == 1
+    assert row["math_match_status"] == "matched"
 
 
 def test_math_policy_rejects_formula_only_and_changed_tex():
@@ -286,6 +291,49 @@ def test_math_policy_rejects_formula_only_and_changed_tex():
     assert pp.reject_math_policy(formula_only, cfg) == "math_only"
     assert pp.reject_math_policy(changed, cfg) == "math_spans_changed"
     assert source_gate_reason(formula_only["en"], cfg) == "math_only"
+
+
+def test_math_parser_marks_invalid_tex_as_untrusted_without_repairing_it():
+    spans, status = pp.parse_math_spans(r"The result is \(x + \frac{1}{\)")
+    assert spans == (r"\(x + \frac{1}{\)",)
+    assert status == "untrusted"
+
+
+def test_postprocessor_refuses_to_append_math_metadata_to_legacy_clean_csv(tmp_path):
+    from translation_postprocess import TranslationPostprocessor
+
+    path = tmp_path / "preprocessed.csv"
+    path.write_text("id,en,fa,domain\n", encoding="utf-8")
+    postprocessor = TranslationPostprocessor({"postprocess": {}})
+    with pytest.raises(ValueError, match="Rebuild this CSV"):
+        postprocessor._append_rows(
+            str(path),
+            [{"id": "1:0", "en": "a", "fa": "ب", "domain": "Physics"}],
+            pp.OUTPUT_COLUMNS,
+        )
+
+
+def test_preprocess_writes_math_audit_columns(tmp_path):
+    source = tmp_path / "translations.csv"
+    source.write_text(
+        "id,en,fa,domain\n"
+        "1:0,The result is \\(x = 1\\) today.,نتیجه امروز \\(x = 1\\) است.,Physics\n",
+        encoding="utf-8",
+    )
+    cfg = copy.deepcopy(pp.load_config("preprocess_translations.yaml"))
+    cfg["output"] = {
+        "directory": str(tmp_path),
+        "prefix": "cleaned",
+        "report_prefix": "report",
+        "timestamp_format": "%Y%m%d%H%M%S",
+    }
+    cfg["logging"]["progress"]["enabled"] = False
+    output_path, _, _ = pp.preprocess(str(source), cfg)
+    with open(output_path, newline="", encoding="utf-8") as cleaned:
+        rows = list(csv.DictReader(cleaned))
+    assert rows[0]["math_parse_status"] == "parsed"
+    assert rows[0]["math_span_count"] == "1"
+    assert rows[0]["math_match_status"] == "matched"
 
 
 def test_pending_duplicate_waits_for_inflight_source_hash():

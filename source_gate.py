@@ -62,7 +62,8 @@ def source_gate_reason(en, cfg):
     if pp.is_enabled(cfg, "filters.math_policy") and pp.cfg_get(
         cfg, "filters.math_policy.reject_math_only", True
     ):
-        if pp.math_spans(en) and pp.prose_word_count(en) < int(
+        spans, parse_status = pp.parse_math_spans(en)
+        if parse_status == "parsed" and spans and pp.prose_word_count(en) < int(
             pp.cfg_get(cfg, "filters.math_policy.min_prose_words", 3)
         ):
             return "math_only"

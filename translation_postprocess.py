@@ -13,7 +13,7 @@ import preprocess_translations as preprocess_module
 
 logger = logging.getLogger("translation_postprocess")
 
-FIELDS = ["id", "en", "fa", "domain"]
+RAW_FIELDS = ["id", "en", "fa", "domain"]
 
 
 class TranslationPostprocessor:
@@ -42,7 +42,7 @@ class TranslationPostprocessor:
             return
 
         with self._lock:
-            self._append_rows(self.export_path, records)
+            self._append_rows(self.export_path, records, RAW_FIELDS)
             logger.info(
                 "Postprocess export summary | exported=%d | output=%s",
                 len(records),
@@ -72,7 +72,9 @@ class TranslationPostprocessor:
                     input_path, preprocess_cfg
                 )
                 accepted_rows = self._read_rows(output_path)
-                self._append_rows(self.preprocessed_path, accepted_rows)
+                self._append_rows(
+                    self.preprocessed_path, accepted_rows, preprocess_module.OUTPUT_COLUMNS
+                )
 
             self._record_metrics(records, accepted_rows)
 
@@ -94,19 +96,27 @@ class TranslationPostprocessor:
     @staticmethod
     def _write_rows(path, rows):
         with open(path, "w", newline="", encoding="utf-8") as output:
-            writer = csv.DictWriter(output, fieldnames=FIELDS)
+            writer = csv.DictWriter(output, fieldnames=RAW_FIELDS)
             writer.writeheader()
             writer.writerows(rows)
 
-    def _append_rows(self, path, rows):
+    def _append_rows(self, path, rows, fieldnames):
         if not rows:
             return
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
         needs_header = not os.path.exists(path) or os.path.getsize(path) == 0
+        if not needs_header:
+            with open(path, "r", newline="", encoding="utf-8") as existing:
+                existing_header = next(csv.reader(existing), [])
+            if existing_header != list(fieldnames):
+                raise ValueError(
+                    f"Cannot append to {path}: expected header {list(fieldnames)}, "
+                    f"found {existing_header}. Rebuild this CSV before restarting the daemon."
+                )
         with open(path, "a", newline="", encoding="utf-8") as output:
-            writer = csv.DictWriter(output, fieldnames=FIELDS)
+            writer = csv.DictWriter(output, fieldnames=fieldnames)
             if needs_header:
                 writer.writeheader()
             writer.writerows(rows)
