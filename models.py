@@ -88,6 +88,9 @@ class Chunk(Base):
     approved = Column(Boolean, nullable=True, default=None, index=True)
     attempts = Column(Integer, default=0)
     fa_text = Column(String, nullable=True)
+    # Normalized English hash. Chunks with the same value share one API
+    # translation; waiting duplicates receive the canonical completed result.
+    source_hash = Column(String(64), nullable=True, index=True)
     batch_id = Column(Integer, ForeignKey("api_batches.id"), nullable=True)
 
     document = relationship("Document", back_populates="chunks")

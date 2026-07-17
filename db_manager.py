@@ -1,5 +1,5 @@
 from sqlalchemy import create_engine, select, update, func, or_
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import aliased, sessionmaker
 from models import Base, Chunk, ChunkStatus
 import logging
 
@@ -82,6 +82,23 @@ class DBManager:
                 Chunk.approved == True,
                 Chunk.attempts == 0,
             ]
+            active_duplicate = aliased(Chunk)
+            active_duplicate_exists = (
+                select(active_duplicate.id)
+                .where(
+                    active_duplicate.source_hash == Chunk.source_hash,
+                    active_duplicate.id != Chunk.id,
+                    active_duplicate.status.in_(
+                        [ChunkStatus.SUBMITTING, ChunkStatus.SUBMITTED]
+                    ),
+                )
+                .exists()
+            )
+            # A duplicate source waits for the in-flight canonical request.
+            # NULL hashes are retained for pre-migration rows.
+            fresh_conditions.append(
+                or_(Chunk.source_hash.is_(None), ~active_duplicate_exists)
+            )
             if domain_filter is not None:
                 fresh_conditions.append(domain_filter)
             stmt_fresh = (
@@ -102,6 +119,7 @@ class DBManager:
                     Chunk.status == ChunkStatus.PENDING,
                     Chunk.approved == True,
                     Chunk.attempts > 0,
+                    or_(Chunk.source_hash.is_(None), ~active_duplicate_exists),
                 ]
                 if domain_filter is not None:
                     retry_conditions.append(domain_filter)

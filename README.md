@@ -119,6 +119,17 @@ pass. Keep the two pipelines agreeing by editing only this file.
 
 ## Running
 
+Before first running a checkout upgraded to source-level deduplication, migrate
+and backfill the existing database. New installations need no extra step:
+
+```bash
+uv run python migrate_source_hash.py
+```
+
+The daemon translates one canonical normalized-English source at a time.
+Identical approved chunks wait for that request, receive its completed Persian
+text, and are exported normally without another API request.
+
 ```bash
 uv run python main.py            # full daemon: ingest + approve + submit + poll
 uv run python main.py --once     # single inline cycle, then exit (smoke test)

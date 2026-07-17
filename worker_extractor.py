@@ -11,6 +11,8 @@ from translate_batch import build_batch_line
 from translate_accounts import Accounts
 from translate_batch import with_api_retry, is_daily_limit_error
 from chunk_cache import load_chunk_texts, cache_path
+from source_gate import en_dedup_hash
+from translation_postprocess import TranslationPostprocessor
 
 logger = logging.getLogger("worker_extractor")
 
@@ -24,6 +26,7 @@ class ExtractorWorker:
         self.accounts = accounts
         self.system_prompt = system_prompt
         self.domain_limits = DomainLimitPolicy(db, cfg)
+        self.postprocessor = TranslationPostprocessor(cfg, db)
         self.lock = threading.Lock()
 
     def run_submission_cycle(self, today):
@@ -77,6 +80,64 @@ class ExtractorWorker:
             for doc_id in doc_ids
         }
 
+        # Resolve source text once so we can use a completed identical source
+        # immediately and submit only one canonical request per hash.
+        source_by_chunk_id = {}
+        for chunk in chunks:
+            chunk_list = text_cache.get(chunk.document_id, {}).get(chunk.corpus_id)
+            if chunk_list and 0 <= chunk.chunk_idx < len(chunk_list):
+                source_by_chunk_id[chunk.id] = chunk_list[chunk.chunk_idx]
+
+        hashes = {en_dedup_hash(text) for text in source_by_chunk_id.values()}
+        completed_by_hash = {}
+        if hashes:
+            with self.db.get_session() as session:
+                for source_hash, fa_text in session.query(Chunk.source_hash, Chunk.fa_text).filter(
+                    Chunk.status == ChunkStatus.DONE,
+                    Chunk.source_hash.in_(hashes),
+                    Chunk.fa_text.is_not(None),
+                    Chunk.fa_text != self.cfg["fail_key"],
+                ):
+                    completed_by_hash.setdefault(source_hash, fa_text)
+
+        cached_records = []
+        cached_ids = []
+        waiting_ids = []
+        canonical_hashes = set()
+        for chunk in chunks:
+            en_text = source_by_chunk_id.get(chunk.id)
+            if not en_text:
+                continue
+            source_hash = en_dedup_hash(en_text)
+            cached_translation = completed_by_hash.get(source_hash)
+            if cached_translation:
+                cached_ids.append(chunk.id)
+                cached_records.append(
+                    {
+                        "id": f"{chunk.document_id}:{chunk.chunk_idx}",
+                        "en": en_text,
+                        "fa": cached_translation,
+                        "domain": chunk.domain,
+                    }
+                )
+            elif source_hash in canonical_hashes:
+                waiting_ids.append(chunk.id)
+            else:
+                canonical_hashes.add(source_hash)
+
+        if cached_ids:
+            with self.db.get_session() as session:
+                for chunk in session.query(Chunk).filter(Chunk.id.in_(cached_ids)):
+                    chunk.status = ChunkStatus.DONE
+                    chunk.fa_text = completed_by_hash[en_dedup_hash(source_by_chunk_id[chunk.id])]
+                    chunk.source_hash = en_dedup_hash(source_by_chunk_id[chunk.id])
+                session.commit()
+            self.postprocessor.process(cached_records)
+
+        chunks = [chunk for chunk in chunks if chunk.id not in set(cached_ids)]
+        if not chunks:
+            return len(cached_records)
+
         batch_filename = f"db_batch_{datetime.now().strftime('%Y%m%d%H%M%S')}.jsonl"
         batch_path = os.path.join(self.cfg["batches_dir"], batch_filename)
         logger.debug(f"Building batch file: {batch_path}")
@@ -89,12 +150,7 @@ class ExtractorWorker:
         try:
             with open(batch_path, "w", encoding="utf-8") as f:
                 for chunk in chunks:
-                    # Pull English text from the preloaded in-memory cache
-                    doc_texts = text_cache.get(chunk.document_id, {})
-                    chunk_list = doc_texts.get(chunk.corpus_id)
-                    en_text = None
-                    if chunk_list and 0 <= chunk.chunk_idx < len(chunk_list):
-                        en_text = chunk_list[chunk.chunk_idx]
+                    en_text = source_by_chunk_id.get(chunk.id)
 
                     if not en_text:
                         logger.warning(
@@ -102,6 +158,9 @@ class ExtractorWorker:
                         )
                         failed_chunk_ids.append(chunk.id)
                         failed_count += 1
+                        continue
+
+                    if chunk.id in waiting_ids:
                         continue
 
                     line_data = build_batch_line(
@@ -172,6 +231,22 @@ class ExtractorWorker:
                     {Chunk.status: ChunkStatus.SUBMITTED, Chunk.batch_id: new_batch.id},
                     synchronize_session=False,
                 )
+                if waiting_ids:
+                    # These rows remain approved but wait for SyncerWorker to
+                    # copy the canonical translation when it is available.
+                    session.query(Chunk).filter(Chunk.id.in_(waiting_ids)).update(
+                        {Chunk.status: ChunkStatus.PENDING}, synchronize_session=False
+                    )
+                for chunk in valid_chunks:
+                    session.query(Chunk).filter(Chunk.id == chunk.id).update(
+                        {Chunk.source_hash: en_dedup_hash(source_by_chunk_id[chunk.id])},
+                        synchronize_session=False,
+                    )
+                for chunk_id in waiting_ids:
+                    session.query(Chunk).filter(Chunk.id == chunk_id).update(
+                        {Chunk.source_hash: en_dedup_hash(source_by_chunk_id[chunk_id])},
+                        synchronize_session=False,
+                    )
 
                 # Commit the cache misses at the exact same time
                 if failed_chunk_ids:
@@ -207,7 +282,7 @@ class ExtractorWorker:
             logger.error(
                 f"Submission failed, rolling back {len(valid_chunks)} chunks: {e}"
             )
-            self._rollback_chunks(valid_chunks)
+            self._rollback_chunks(valid_chunks + [c for c in chunks if c.id in waiting_ids])
             if os.path.exists(batch_path):
                 os.remove(batch_path)
                 logger.debug(f"Cleaned up batch file: {batch_path}")

@@ -8,11 +8,13 @@ from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from models import Base, Chunk, ChunkStatus, Document, DocumentStatus
+from models import APIBatch, Base, BatchStatus, Chunk, ChunkStatus, Document, DocumentStatus
 from translate_batch import build_custom_id, parse_custom_id, build_batch_line
 from translate_text import split_into_chunks
 from chunk_cache import cache_path, load_chunk_texts
 from pdf_ingester import PdfIngesterWorker, extract_pdf_text, sha256_file
+import preprocess_translations as pp
+from source_gate import en_dedup_hash
 
 SAMPLE_PDF = (
     "/home/dev/projects/forgpt/codes/2026/files/s2orc/thesis/physics/1342.pdf"
@@ -215,3 +217,123 @@ def test_extractor_marks_account_exhausted_on_billing_error(worker, monkeypatch)
     assert ex.run_submission_cycle(today) == 0
     assert accounts.pool.available(today) == ["KEY_B"]  # KEY_A exhausted
     assert rolled_back == [chunk]
+
+
+def test_markup_filter_keeps_tex_and_math_comparisons():
+    cfg = pp.load_config("preprocess_translations.yaml")
+    row = pp.canonicalize_row(
+        {
+            "id": "1:0",
+            "en": "For x < 8 and x <111>, use \\frac{a}{b} and \\frac{c}{d}.",
+            "fa": "برای x < ۸ و x <۱۱۱، از کسرها استفاده کنید.",
+            "domain": "Physics",
+        },
+        cfg,
+    )
+    assert pp.reject_artifacts(row, cfg) is None
+
+
+def test_source_dedup_hash_is_fixed_length_and_normalized():
+    assert len(en_dedup_hash("long source " * 100)) == 64
+    assert en_dedup_hash("Hello   World") == en_dedup_hash(" hello world ")
+
+
+def test_duplicate_line_filter_ignores_formula_fragments():
+    cfg = pp.load_config("preprocess_translations.yaml")
+    formula_lines = "\n".join(["x", "x", "y", "y", "z", "z"])
+    row = pp.canonicalize_row(
+        {
+            "id": "1:0",
+            "en": f"The equation is introduced below.\n{formula_lines}",
+            "fa": f"معادله در زیر معرفی می‌شود.\n{formula_lines}",
+            "domain": "Physics",
+        },
+        cfg,
+    )
+    assert pp.reject_repetition(row, cfg) is None
+
+
+def test_pending_duplicate_waits_for_inflight_source_hash():
+    db = FakeDB()
+    with db.get_session() as session:
+        document = Document(rel_path="physics/a.pdf", sha256="a", domain="Physics")
+        session.add(document)
+        session.flush()
+        session.add_all(
+            [
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=0,
+                    domain="Physics",
+                    source_hash="same-source",
+                    approved=True,
+                    status=ChunkStatus.SUBMITTED,
+                ),
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=1,
+                    domain="Physics",
+                    source_hash="same-source",
+                    approved=True,
+                    status=ChunkStatus.PENDING,
+                ),
+            ]
+        )
+        session.commit()
+
+    from db_manager import DBManager
+
+    assert DBManager.lock_pending_chunks(db, limit=10) == []
+
+
+def test_syncer_fans_out_canonical_translation_to_waiting_duplicate(monkeypatch):
+    from worker_syncer import SyncerWorker
+
+    db = FakeDB()
+    with db.get_session() as session:
+        document = Document(rel_path="physics/a.pdf", sha256="a", domain="Physics")
+        session.add(document)
+        session.flush()
+        batch = APIBatch(api_batch_id="api-batch", env_key="KEY", status=BatchStatus.COMPLETED)
+        session.add(batch)
+        session.flush()
+        canonical = Chunk(
+            document_id=document.id,
+            chunk_idx=0,
+            domain="Physics",
+            source_hash="same-source",
+            approved=True,
+            status=ChunkStatus.SUBMITTED,
+            batch_id=batch.id,
+        )
+        waiting = Chunk(
+            document_id=document.id,
+            chunk_idx=1,
+            domain="Physics",
+            source_hash="same-source",
+            approved=True,
+            status=ChunkStatus.PENDING,
+        )
+        session.add_all([canonical, waiting])
+        session.commit()
+        batch_id = batch.id
+
+    worker = SyncerWorker(db, {"fail_key": "__TRANSLATION_FAILED__"}, accounts=None)
+    monkeypatch.setattr(worker, "_export_records_for_done_chunks", lambda *_: [])
+    output = {
+        "custom_id": "1:0",
+        "response": {"body": {"choices": [{"message": {"content": '{"fa":"ترجمه"}'}}]}},
+    }
+    client = types.SimpleNamespace(
+        files=types.SimpleNamespace(content=lambda _file_id: types.SimpleNamespace(text=__import__("json").dumps(output)))
+    )
+    with db.get_session() as session:
+        batch = session.get(APIBatch, batch_id)
+        batch.output_file_id = "output"
+        worker._download_and_apply_results(session, client, batch)
+        session.commit()
+
+    with db.get_session() as session:
+        chunks = session.query(Chunk).order_by(Chunk.chunk_idx).all()
+        assert [chunk.status for chunk in chunks] == [ChunkStatus.DONE, ChunkStatus.DONE]
+        assert [chunk.fa_text for chunk in chunks] == ["ترجمه", "ترجمه"]

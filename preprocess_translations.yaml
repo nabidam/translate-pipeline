@@ -97,7 +97,11 @@ filters:
   repetition_filter:
     enabled: true
     max_repeated_char_run: 8
-    max_duplicate_line_ratio: 0.50
+    # PDF equations often place symbols on separate lines. Only repeated prose
+    # lines participate in this test, and nearly all eligible lines must repeat.
+    max_duplicate_line_ratio: 0.85
+    min_duplicate_line_words: 3
+    min_duplicate_line_chars: 12
     max_ngram_repetition_ratio: 0.35
     ngram_size: 4
     min_tokens_for_ngram_check: 12

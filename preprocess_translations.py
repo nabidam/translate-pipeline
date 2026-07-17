@@ -37,7 +37,12 @@ INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
 PUNCT_ONLY_RE = re.compile(r"^[\W_]+$", re.UNICODE)
 REPEATED_CHAR_RE_TEMPLATE = r"(.)\1{{{min_run},}}"
 TABLE_SEPARATORS_RE = re.compile(r"(\|.*\|)|(\t{2,})|(\s{3,}\S+\s{3,})")
-MARKUP_RE = re.compile(r"<[^>]+>|\\[a-zA-Z]+[{\\]|[{}`]{2,}")
+# Match actual HTML/XML tags only. The earlier broad ``<[^>]+>`` pattern
+# treated mathematical comparisons such as ``< 8 ... <111>`` as one tag, and
+# the TeX branch rejected otherwise useful academic equations.
+MARKUP_RE = re.compile(
+    r"</?[A-Za-z][A-Za-z0-9:_-]*(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s<>]+))?)*\s*/?>"
+)
 PERSON_NAME_RE = re.compile(r"^[A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]+){0,2}$")
 
 PERSIAN_CHAR_MAP = str.maketrans(
@@ -364,8 +369,15 @@ def reject_short_text(row, cfg):
     return None
 
 
-def duplicate_line_ratio(text):
-    lines = [normalize_for_hash(line) for line in text.splitlines() if line.strip()]
+def duplicate_line_ratio(text, min_words=0, min_chars=0):
+    """Measure repeated prose lines, excluding short formula/layout fragments."""
+    lines = [
+        normalize_for_hash(line)
+        for line in text.splitlines()
+        if line.strip()
+        and word_count(line) >= min_words
+        and len(normalize_for_hash(line)) >= min_chars
+    ]
     if len(lines) < 2:
         return 0.0
     counts = Counter(lines)
@@ -393,7 +405,12 @@ def reject_repetition(row, cfg):
         return "repeated_character_run"
 
     max_line_ratio = float(cfg_get(cfg, "filters.repetition_filter.max_duplicate_line_ratio", 0.50))
-    if max(duplicate_line_ratio(row["en"]), duplicate_line_ratio(row["fa"])) > max_line_ratio:
+    min_words = int(cfg_get(cfg, "filters.repetition_filter.min_duplicate_line_words", 3))
+    min_chars = int(cfg_get(cfg, "filters.repetition_filter.min_duplicate_line_chars", 12))
+    if max(
+        duplicate_line_ratio(row["en"], min_words, min_chars),
+        duplicate_line_ratio(row["fa"], min_words, min_chars),
+    ) > max_line_ratio:
         return "duplicate_line_repetition"
 
     ngram_size = int(cfg_get(cfg, "filters.repetition_filter.ngram_size", 4))

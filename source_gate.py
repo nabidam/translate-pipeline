@@ -159,4 +159,4 @@ def source_gate_reason(en, cfg):
 
 def en_dedup_hash(en):
     """Normalized hash of the English source for cross-shard dedup."""
-    return pp.normalize_for_hash(en or "")
+    return pp.stable_hash(pp.normalize_for_hash(en or ""))

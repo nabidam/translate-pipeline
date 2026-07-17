@@ -214,6 +214,24 @@ class SyncerWorker:
                     else:
                         chunk.status = ChunkStatus.DONE
                         chunk.fa_text = fa
+                        # Fan out to approved duplicates that waited while this
+                        # canonical source was in flight. They are durable DONE
+                        # rows and are exported in the same postprocess pass.
+                        if chunk.source_hash:
+                            waiting = (
+                                session.query(Chunk)
+                                .filter(
+                                    Chunk.id != chunk.id,
+                                    Chunk.source_hash == chunk.source_hash,
+                                    Chunk.status == ChunkStatus.PENDING,
+                                    Chunk.approved == True,
+                                )
+                                .all()
+                            )
+                            for duplicate in waiting:
+                                duplicate.status = ChunkStatus.DONE
+                                duplicate.fa_text = fa
+                            batch_chunks.extend(waiting)
                         resolved_count += 1
 
                 except Exception as e:

@@ -25,6 +25,7 @@ import pymupdf
 
 from db_manager import DBManager
 from models import Document, DocumentStatus, Chunk, ChunkStatus
+from source_gate import en_dedup_hash
 from translate_text import split_into_chunks
 from chunk_cache import cache_path
 
@@ -213,6 +214,7 @@ class PdfIngesterWorker:
                         domain=domain,
                         status=ChunkStatus.PENDING,
                         attempts=0,
+                        source_hash=en_dedup_hash(chunks[idx]),
                     )
                     for idx in range(len(chunks))
                 ]
