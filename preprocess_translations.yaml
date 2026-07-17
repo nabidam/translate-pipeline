@@ -106,6 +106,15 @@ filters:
     ngram_size: 4
     min_tokens_for_ngram_check: 12
 
+  math_policy:
+    enabled: true
+    # Keep equation-bearing prose, but formula-only samples do not teach
+    # translation and can be served directly by rendering rather than an LLM.
+    reject_math_only: true
+    min_prose_words: 3
+    # Delimited TeX must be copied byte-for-byte into the Persian target.
+    require_exact_math_spans: true
+
   pair_consistency:
     enabled: true
     min_fa_en_char_ratio: 0.20

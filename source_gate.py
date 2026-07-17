@@ -33,6 +33,7 @@ GATE_REASONS = (
     "low_english_latin_signal",
     "ngram_repetition",
     "repeated_character_run",
+    "math_only",
 )
 
 
@@ -57,6 +58,14 @@ def source_gate_reason(en, cfg):
     if en is None:
         return None
     short = en_is_short(en, cfg)
+
+    if pp.is_enabled(cfg, "filters.math_policy") and pp.cfg_get(
+        cfg, "filters.math_policy.reject_math_only", True
+    ):
+        if pp.math_spans(en) and pp.prose_word_count(en) < int(
+            pp.cfg_get(cfg, "filters.math_policy.min_prose_words", 3)
+        ):
+            return "math_only"
 
     # --- artifact filters, source side only ---
     if pp.cfg_get(cfg, "filters.artifact_filter.enabled", True):

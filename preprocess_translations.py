@@ -44,6 +44,16 @@ MARKUP_RE = re.compile(
     r"</?[A-Za-z][A-Za-z0-9:_-]*(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s<>]+))?)*\s*/?>"
 )
 PERSON_NAME_RE = re.compile(r"^[A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]+){0,2}$")
+# Delimited TeX is safe to protect and compare verbatim. Do not infer TeX from
+# noisy PDF-extracted symbols: malformed notation is handled by the existing
+# language/repetition rules instead of being silently rewritten.
+MATH_SPAN_RE = re.compile(
+    r"\\begin\{(?:equation|align|gather|multline)\*?\}[\s\S]*?\\end\{(?:equation|align|gather|multline)\*?\}"
+    r"|\\\[[\s\S]*?\\\]"
+    r"|\\\([\s\S]*?\\\)"
+    r"|\$\$[\s\S]*?\$\$"
+    r"|(?<!\\)\$(?=\S)(?:\\.|[^$\n])+?\$(?!\w)"
+)
 
 PERSIAN_CHAR_MAP = str.maketrans(
     {
@@ -182,6 +192,16 @@ def alpha_ratio(text):
 
 def word_count(text):
     return len(re.findall(r"\b\w+\b", text or "", re.UNICODE))
+
+
+def math_spans(text):
+    """Return structured TeX spans that must survive translation unchanged."""
+    return tuple(match.group(0) for match in MATH_SPAN_RE.finditer(text or ""))
+
+
+def prose_word_count(text):
+    """Count prose after removing only confidently delimited math spans."""
+    return word_count(MATH_SPAN_RE.sub(" ", text or ""))
 
 
 def token_words(text):
@@ -425,6 +445,30 @@ def reject_repetition(row, cfg):
     return None
 
 
+def reject_math_policy(row, cfg):
+    if not is_enabled(cfg, "filters.math_policy"):
+        return None
+
+    en_spans = math_spans(row["en"])
+    fa_spans = math_spans(row["fa"])
+    min_prose_words = int(cfg_get(cfg, "filters.math_policy.min_prose_words", 3))
+
+    if cfg_get(cfg, "filters.math_policy.reject_math_only", True):
+        if (en_spans and prose_word_count(row["en"]) < min_prose_words) or (
+            fa_spans and prose_word_count(row["fa"]) < min_prose_words
+        ):
+            return "math_only"
+
+    if (
+        cfg_get(cfg, "filters.math_policy.require_exact_math_spans", True)
+        and en_spans
+        and en_spans != fa_spans
+    ):
+        return "math_spans_changed"
+
+    return None
+
+
 def source_copy_ratio(en_text, fa_text):
     en_tokens = set(token_words(en_text))
     fa_tokens = set(token_words(fa_text))
@@ -481,6 +525,7 @@ FILTERS = (
     reject_length,
     reject_short_text,
     reject_repetition,
+    reject_math_policy,
     reject_pair_consistency,
 )
 

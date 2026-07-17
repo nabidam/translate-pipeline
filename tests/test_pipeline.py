@@ -15,6 +15,7 @@ from chunk_cache import cache_path, load_chunk_texts
 from pdf_ingester import PdfIngesterWorker, extract_pdf_text, sha256_file
 import preprocess_translations as pp
 from source_gate import en_dedup_hash
+from source_gate import source_gate_reason
 
 SAMPLE_PDF = (
     "/home/dev/projects/forgpt/codes/2026/files/s2orc/thesis/physics/1342.pdf"
@@ -251,6 +252,40 @@ def test_duplicate_line_filter_ignores_formula_fragments():
         cfg,
     )
     assert pp.reject_repetition(row, cfg) is None
+
+
+def test_math_policy_keeps_prose_and_exact_tex():
+    cfg = pp.load_config("preprocess_translations.yaml")
+    row = pp.canonicalize_row(
+        {
+            "id": "1:0",
+            "en": "The measured energy follows \\(E = mc^2\\) in this experiment.",
+            "fa": "انرژی اندازه‌گیری‌شده در این آزمایش از \\(E = mc^2\\) پیروی می‌کند.",
+            "domain": "Physics",
+        },
+        cfg,
+    )
+    assert pp.reject_math_policy(row, cfg) is None
+
+
+def test_math_policy_rejects_formula_only_and_changed_tex():
+    cfg = pp.load_config("preprocess_translations.yaml")
+    formula_only = pp.canonicalize_row(
+        {"id": "1:0", "en": "\\(E = mc^2\\)", "fa": "\\(E = mc^2\\)", "domain": "Physics"},
+        cfg,
+    )
+    changed = pp.canonicalize_row(
+        {
+            "id": "1:1",
+            "en": "The energy remains \\(E = mc^2\\) for this physical system.",
+            "fa": "انرژی برای این سامانه فیزیکی \\(E = mc^3\\) باقی می‌ماند.",
+            "domain": "Physics",
+        },
+        cfg,
+    )
+    assert pp.reject_math_policy(formula_only, cfg) == "math_only"
+    assert pp.reject_math_policy(changed, cfg) == "math_spans_changed"
+    assert source_gate_reason(formula_only["en"], cfg) == "math_only"
 
 
 def test_pending_duplicate_waits_for_inflight_source_hash():

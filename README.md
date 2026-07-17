@@ -117,6 +117,21 @@ the approval cap logic, and the exported `domain` column all use them.
 used both by the pre-translation source gate and the post-translation cleaning
 pass. Keep the two pipelines agreeing by editing only this file.
 
+### Mathematics and LaTex training pairs
+
+Equation-bearing prose is retained for translation fine-tuning. Structured TeX
+spans (`$...$`, `\(...\)`, `\[...\]`, and common display environments) are
+immutable: the target must contain the exact same spans in the same order.
+Formula-only samples are rejected before translation, saving an API request;
+they do not teach prose translation. The pipeline deliberately does **not**
+infer or repair broken PDF/OCR notation. Keep readable surrounding prose and
+discard formula-only or corrupted chunks instead.
+
+When generating synthetic translations, protect each recognized math span with
+a placeholder, translate only the prose, then restore the original span before
+writing the final training pair. Store the restored TeX—not placeholders—in the
+fine-tuning dataset.
+
 ## Running
 
 Before first running a checkout upgraded to source-level deduplication, migrate
