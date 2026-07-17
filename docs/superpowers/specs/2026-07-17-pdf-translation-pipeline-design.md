@@ -72,7 +72,10 @@ Refactor the s2orc v1 translation pipeline to replace parquet-shard input with d
 
 ### Verbatim-Ported Modules
 
-`translate_batch.py`, `translate_accounts.py`, `translate_text.py`, `source_gate.py`, `preprocess_translations.py`, `translation_postprocess.py`, `chunk_cache.py`, `preprocess_translations.yaml`, `domains.json`
+`translate_batch.py`, `translate_accounts.py`, `translate_text.py`, `source_gate.py`, `preprocess_translations.py`, `translation_postprocess.py`, `preprocess_translations.yaml`, `domains.json`
+
+(`chunk_cache.py` is ported with one change: `cache_path` takes a document id
+and returns `doc_{id}.chunks.jsonl` instead of deriving from a parquet name.)
 
 ## CONFIG
 
@@ -86,7 +89,7 @@ Refactor the s2orc v1 translation pipeline to replace parquet-shard input with d
 ```yaml
 source:
   input_root: "/path/to/thesis"
-  min_chars_per_page: 50
+  min_chars_per_page: 100
   domain_dirs:
     physics: Physics
     # ... (10 top-level domains)
@@ -97,7 +100,7 @@ source:
 ## DATA SAFETY
 
 - Postgres is source of truth
-- Batch input/output JSONL retained indefinitely
+- Batch input JSONL retained indefinitely; batch results are committed straight to Postgres (re-exportable at any time)
 - SUBMITTING recovery at startup
 - Failed submissions roll chunks back to PENDING
 - Postprocess failure never fails DB commit
