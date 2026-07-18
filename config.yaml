@@ -1,5 +1,5 @@
 source:
-  input_root: /home/dev/projects/forgpt/codes/2026/files/s2orc/thesis
+  input_root: /mnt/e/Translator/projects/abaspour_test/quick_pipeline/thesis
   # A PDF whose average extracted characters per page falls below this is
   # quarantined as scanned/no-text-layer (no OCR in this pipeline).
   min_chars_per_page: 100
@@ -51,9 +51,9 @@ translate:
     "Aerospace Engineering": 60000
     "Energy Engineering": 60000
     "Interdisciplinary Domains": 75000
-  max_concurrent_batches: 10
-  poll_workers: 10 # concurrent threads for polling batches
-  submit_workers: 10 # concurrent threads for submitting batches
+  max_concurrent_batches: 5
+  poll_workers: 5 # concurrent threads for polling batches
+  submit_workers: 5 # concurrent threads for submitting batches
   poll_interval_minutes: 10 # max poll interval (used as backoff cap)
   min_poll_seconds: 30 # fastest poll interval when batches are active
   max_chunk_retries: 3
