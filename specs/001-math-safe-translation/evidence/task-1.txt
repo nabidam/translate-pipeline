@@ -4,11 +4,17 @@ No repository verify script exists in this expedited cycle. Focused acceptance
 and the relevant available machine checks were run instead.
 
 Command:
-uv run pytest -q tests/test_math_protection.py
+uv run pytest -q tests/test_math_protection.py --hypothesis-seed=1
+uv run pytest -q tests/test_math_protection.py --hypothesis-seed=8675309
+uv run pytest -q tests/test_math_protection.py --hypothesis-seed=4294967295
 
 Output:
-........                                                                 [100%]
-8 passed in 0.28s
+.........                                                                [100%]
+9 passed in 0.17s
+.........                                                                [100%]
+9 passed in 0.16s
+.........                                                                [100%]
+9 passed in 0.16s
 
 Command:
 .venv/bin/python -m compileall -q math_protection.py tests/test_math_protection.py && git diff --check

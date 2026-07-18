@@ -28,6 +28,10 @@ def _restore(result: MaskResult) -> str:
     return restored
 
 
+def _raw_bytes(value: str) -> bytes:
+    return value.encode("utf-8", errors="surrogatepass")
+
+
 def test_mask_contract_has_closed_plain_and_protected_shapes():
     plain = mask("Price is $5 and the result follows.")
     assert tuple(field.name for field in fields(plain)) == (
@@ -172,7 +176,7 @@ def test_manifest_json_is_canonical_exact_and_deterministic():
     encoded = manifest.to_json()
     assert encoded == json.dumps(
         manifest.to_dict(),
-        ensure_ascii=False,
+        ensure_ascii=True,
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -182,6 +186,17 @@ def test_manifest_json_is_canonical_exact_and_deterministic():
     ).hexdigest()
     span = manifest.spans[0]
     assert raw[span.start : span.end] == span.raw
+
+
+def test_lone_surrogate_is_preserved_and_manifest_json_remains_valid_utf8():
+    raw = "\\(0\\)\ud800"
+    first = mask(raw)
+    second = mask(raw)
+    assert first == second
+    assert first.manifest is not None
+    assert _raw_bytes(_restore(first)) == _raw_bytes(raw)
+    assert first.masked_text.endswith("\ud800")
+    first.manifest.to_json().encode("utf-8")
 
 
 @settings(max_examples=80, deadline=None)
@@ -202,7 +217,7 @@ def test_generated_unicode_masking_is_exact_and_deterministic(
     second = mask(raw)
     assert first == second
     assert first.manifest is not None
-    assert _restore(first).encode("utf-8") == raw.encode("utf-8")
+    assert _raw_bytes(_restore(first)) == _raw_bytes(raw)
     assert all(
         span.placeholder not in raw for span in first.manifest.spans
     )

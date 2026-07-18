@@ -61,7 +61,7 @@ class ManifestV1:
         """Serialize using the canonical Manifest v1 JSON encoding."""
         return json.dumps(
             self.to_dict(),
-            ensure_ascii=False,
+            ensure_ascii=True,
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -107,7 +107,10 @@ _NAMESPACE_SEED = "qp-math-v1\0"
 
 
 def _sha256(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+    # PDF extraction can surface lone UTF-16 surrogates in an otherwise valid
+    # Python string. Treat them as opaque bytes rather than normalizing or
+    # dropping source data; JSON serialization escapes them separately.
+    return hashlib.sha256(value.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def _is_numeric_single_dollar(candidate: str) -> bool:
