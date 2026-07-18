@@ -700,6 +700,9 @@ layer = "contract"
 
 ## Task 13 — Add the bounded read-only cache audit and limitation docs
 
+**Done:** `6689b18` — evidence:
+`specs/001-math-safe-translation/evidence/task-13.txt`
+
 **Objective:** Complete S3 with bounded streaming cache reads, deterministic
 count-first output, fail-closed input handling, and explicit documentation of
 the recognized-literal-TeX boundary.

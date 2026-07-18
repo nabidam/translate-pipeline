@@ -1,0 +1,20 @@
+Task 13 verification — 2026-07-18
+
+Command:
+uv run pytest -q tests/test_math_dryrun.py tests/test_operator_output.py
+
+Output:
+.............                                                            [100%]
+13 passed in 0.17s
+
+Acceptance behavior:
+uv run python math_protection_dryrun.py --chunks-dir translate_chunks --limit 1
+
+Output:
+invocation event=dryrun.cache-audit.v1 mode=cache-audit chunks_dir=/home/dev/projects/quick_pipeline/translate_chunks contract_version=1 guarantees=no_writes,no_network requested=1
+discovery requested=1 examined=1 files_discovered=2 files_readable=1
+protection status=plain total=1
+parse status=none total=1
+protected_spans total=0
+round_trip passed=1 failed=0
+result status=PASS exit_status=0
