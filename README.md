@@ -338,6 +338,14 @@ WHERE status IN ('VALIDATING','IN_PROGRESS','FINALIZING');
 
 -- Cleaned rows per domain (what domain_clean_limits compares against)
 SELECT domain, count FROM dataset_metrics WHERE dataset = 'clean';
+
+-- Send approved-but-untranslated pending chunks through approval again on the
+-- next daemon tick. This deliberately excludes SUBMITTING/SUBMITTED work.
+UPDATE chunks
+SET approved = NULL
+WHERE status = 'PENDING'
+  AND approved IS TRUE
+  AND fa_text IS NULL;
 ```
 
 ## Data safety model
