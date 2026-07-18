@@ -539,6 +539,9 @@ layer = "contract"
 
 ## Task 10 — Align source gating and prompts
 
+**Done:** `2443308` — evidence:
+`specs/001-math-safe-translation/evidence/task-10.txt`
+
 **Objective:** Reuse the protection core for deterministic formula-only policy
 and update approval/translation prompts so meaningful prose proceeds while
 protected formulas remain opaque.

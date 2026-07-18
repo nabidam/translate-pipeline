@@ -1,0 +1,17 @@
+Task 10 verification — 2026-07-18
+
+Command:
+uv run ruff check source_gate.py worker_approver.py tests/test_source_math_gate.py && uv run pytest -q && git diff --check
+
+Live output (tail):
+All checks passed!
+........................................................................ [ 65%]
+......................................                                   [100%]
+110 passed in 3.08s
+
+Focused behavior exercised:
+- enabled source gating rejects confidently delimited malformed formula-only TeX;
+- equation-bearing prose passes the deterministic gate;
+- a positive approval-model result cannot bypass formula-only rejection;
+- protected prompts preserve opaque placeholders without requesting raw formula recovery;
+- disabled prompts retain the legacy protected_math instruction.
