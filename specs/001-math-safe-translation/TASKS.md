@@ -643,6 +643,9 @@ layer = "contract"
 
 ## Task 12 — Implement the built-in read-only self-test mode
 
+**Done:** `7bce5a8` — evidence:
+`specs/001-math-safe-translation/evidence/task-12.txt`
+
 **Objective:** Add the local S2 mode with non-empty representative fixtures,
 deterministic grouped reporting, fail-closed exit behavior, and hard
 write/network/import isolation.

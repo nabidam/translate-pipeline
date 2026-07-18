@@ -1,0 +1,25 @@
+Task 12 verification evidence
+
+Command:
+uv run pytest -q && uv run python math_protection_dryrun.py --self-test && git diff --check
+
+Captured output:
+........................................................................ [ 60%]
+...............................................                          [100%]
+119 passed in 2.91s
+invocation event=dryrun.self-test.v1 mode=self-test contract_version=1 guarantees=no_writes,no_network
+fixtures total=22
+protection status=plain total=1
+protection status=protected total=21
+parse status=delimited_untrusted total=1
+parse status=none total=1
+parse status=parsed total=20
+validation reason=accepted total=14
+validation reason=placeholder_altered total=1
+validation reason=placeholder_duplicate total=1
+validation reason=placeholder_missing total=1
+validation reason=placeholder_reordered total=1
+validation reason=placeholder_unknown total=1
+validation reason=target_tex_invented total=1
+round_trip passed=14 failed=0
+result status=PASS exit_status=0
