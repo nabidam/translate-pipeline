@@ -372,6 +372,9 @@ layer = "contract"
 
 ## Task 7 — Restore an accepted result after restart
 
+**Done:** `71d5692` — evidence:
+`specs/001-math-safe-translation/evidence/task-7.txt`
+
 **Objective:** Finish the walking skeleton by correlating a completed line,
 loading the persisted manifest in a fresh syncer, validating/restoring it, and
 atomically persisting accepted request and `DONE` chunk state.
