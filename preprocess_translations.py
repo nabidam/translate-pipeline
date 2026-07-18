@@ -797,7 +797,9 @@ def preprocess(input_path, cfg):
                     f"Detected columns: {reader.fieldnames}"
                 )
 
-            with open(csv_path, "w", newline="", encoding="utf-8") as dst:
+            # Excel recognizes UTF-8 reliably only when the file starts with a
+            # BOM; readers use utf-8-sig and remain compatible with plain UTF-8.
+            with open(csv_path, "w", newline="", encoding="utf-8-sig") as dst:
                 writer = csv.DictWriter(dst, fieldnames=OUTPUT_COLUMNS)
                 writer.writeheader()
 

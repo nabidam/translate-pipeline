@@ -90,7 +90,7 @@ class TranslationPostprocessor:
 
     @staticmethod
     def _read_rows(path):
-        with open(path, "r", newline="", encoding="utf-8") as source:
+        with open(path, "r", newline="", encoding="utf-8-sig") as source:
             return list(csv.DictReader(source))
 
     @staticmethod
@@ -108,14 +108,17 @@ class TranslationPostprocessor:
             os.makedirs(parent, exist_ok=True)
         needs_header = not os.path.exists(path) or os.path.getsize(path) == 0
         if not needs_header:
-            with open(path, "r", newline="", encoding="utf-8") as existing:
+            with open(path, "r", newline="", encoding="utf-8-sig") as existing:
                 existing_header = next(csv.reader(existing), [])
             if existing_header != list(fieldnames):
                 raise ValueError(
                     f"Cannot append to {path}: expected header {list(fieldnames)}, "
                     f"found {existing_header}. Rebuild this CSV before restarting the daemon."
                 )
-        with open(path, "a", newline="", encoding="utf-8") as output:
+        # Never write a BOM in the middle of an append-only CSV. It is emitted
+        # only when creating the file so Windows Excel detects UTF-8 correctly.
+        encoding = "utf-8-sig" if needs_header else "utf-8"
+        with open(path, "a", newline="", encoding=encoding) as output:
             writer = csv.DictWriter(output, fieldnames=fieldnames)
             if needs_header:
                 writer.writeheader()

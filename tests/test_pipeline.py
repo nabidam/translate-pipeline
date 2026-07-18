@@ -334,6 +334,7 @@ def test_preprocess_writes_math_audit_columns(tmp_path):
     assert rows[0]["math_parse_status"] == "parsed"
     assert rows[0]["math_span_count"] == "1"
     assert rows[0]["math_match_status"] == "matched"
+    assert (tmp_path / os.path.basename(output_path)).read_bytes().startswith(b"\xef\xbb\xbf")
 
 
 def test_pending_duplicate_waits_for_inflight_source_hash():

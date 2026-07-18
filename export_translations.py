@@ -96,7 +96,8 @@ def main():
         "docs": set(),
     }
 
-    with open(args.output_path, "w", newline="", encoding="utf-8") as f:
+    # A UTF-8 BOM lets Windows Excel open Persian text correctly by double-click.
+    with open(args.output_path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
         writer.writerow(["id", "en", "fa", "domain"])
         export(writer, db, chunks_dir, fail_key, stats)

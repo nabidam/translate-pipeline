@@ -153,6 +153,11 @@ The daemon translates one canonical normalized-English source at a time.
 Identical approved chunks wait for that request, receive its completed Persian
 text, and are exported normally without another API request.
 
+User-facing CSV exports are UTF-8 with BOM so Windows Excel recognizes Persian
+text correctly when opening files directly. Existing CSVs need to be rebuilt;
+alternatively import them in Excel using **Data → From Text/CSV** and select
+**UTF-8 (65001)**.
+
 ```bash
 uv run python main.py            # full daemon: ingest + approve + submit + poll
 uv run python main.py --once     # single inline cycle, then exit (smoke test)
