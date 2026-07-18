@@ -484,6 +484,9 @@ layer = "contract"
 
 ## Task 9 — Enforce legacy and source-hash reuse safety
 
+**Done:** `411ee6a` — evidence:
+`specs/001-math-safe-translation/evidence/task-9.txt`
+
 **Objective:** Treat manifest-less results and cached translations as untrusted,
 validate each against current raw source, and allow only exact safe completion
 or fan-out.
