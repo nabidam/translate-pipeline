@@ -178,6 +178,25 @@ calls. The grouped report ends in `PASS` only when every masking, validation,
 and exact mask-to-restore round trip succeeds; any `FAIL` has a nonzero exit
 status and includes bounded fixture identifiers and stable reason keys.
 
+### Read-only chunk-cache audit
+
+Audit a bounded sample of retained source chunks without starting the daemon,
+opening a database connection, changing cache files, or making network calls:
+
+```bash
+uv run python math_protection_dryrun.py --chunks-dir translate_chunks --limit 1000
+```
+
+`--limit` is required and must be positive. The report gives requested and
+examined counts, grouped protection/parse outcomes, protected-span and exact
+round-trip totals, and only bounded cache identifiers for failures. It exits
+nonzero for inaccessible or malformed cache input, no examined chunks, or any
+round-trip mismatch.
+
+Math protection covers only recognized literal TeX in extracted chunk text. It
+cannot reconstruct rendered equations from a compiled PDF, and it does not
+guarantee safety for equations that the literal-TeX recognizer cannot identify.
+
 Before first running a checkout upgraded to source-level deduplication, migrate
 and backfill the existing database. New installations need no extra step:
 

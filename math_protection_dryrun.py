@@ -8,6 +8,8 @@ provider, HTTP, dotenv, or filesystem-write dependency.
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -26,6 +28,7 @@ from operator_output import format_report_line
 CONTRACT_VERSION = 1
 FAILURE_SAMPLE_LIMIT = 20
 SELF_TEST_EVENT = "dryrun.self-test.v1"
+CACHE_AUDIT_EVENT = "dryrun.cache-audit.v1"
 
 
 @dataclass(frozen=True)
@@ -246,6 +249,104 @@ def run_self_test(fixtures: Sequence[SelfTestFixture] | None = None) -> tuple[in
     return exit_status, tuple(lines)
 
 
+def _cache_failure(record_id: str, stage: str, reason: str) -> str:
+    return format_report_line("failure", record_id=record_id, stage=stage, reason=reason)
+
+
+def run_cache_audit(chunks_dir: str | Path, limit: int) -> tuple[int, tuple[str, ...]]:
+    """Read at most ``limit`` cached chunks and verify exact local round trips.
+
+    The application loader is intentionally permissive. This diagnostic parses
+    cache entries itself so malformed required input is visible and fails closed.
+    """
+    directory = Path(chunks_dir)
+    failures: list[str] = []
+    mode_counts: Counter[str] = Counter()
+    status_counts: Counter[str] = Counter()
+    examined = protected_spans = round_trip_passed = round_trip_failed = 0
+    files_discovered = files_readable = 0
+    cache_files: tuple[Path, ...] = ()
+
+    if limit <= 0:
+        failures.append(_cache_failure("arguments", "arguments", "invalid_limit"))
+    elif not directory.is_dir():
+        failures.append(_cache_failure("directory", "discovery", "inaccessible_path"))
+    else:
+        cache_files = tuple(sorted(directory.glob("doc_*.chunks.jsonl")))
+        files_discovered = len(cache_files)
+
+    for cache_file in cache_files:
+        if examined >= limit:
+            break
+        try:
+            with cache_file.open(encoding="utf-8") as cache:
+                for line_number, line in enumerate(cache, start=1):
+                    if examined >= limit:
+                        break
+                    try:
+                        entry = json.loads(line)
+                        corpus_id, chunks = entry["corpus_id"], entry["chunks"]
+                        if not isinstance(corpus_id, str) or not isinstance(chunks, list):
+                            raise ValueError
+                    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                        failures.append(_cache_failure(
+                            f"{cache_file.name}:{line_number}", "parse", "malformed_cache_record",
+                        ))
+                        continue
+                    for chunk_index, source in enumerate(chunks):
+                        if examined >= limit:
+                            break
+                        record_id = f"{corpus_id}:{chunk_index}"
+                        if not isinstance(source, str):
+                            failures.append(_cache_failure(record_id, "parse", "malformed_chunk_text"))
+                            continue
+                        examined += 1
+                        try:
+                            result = mask(source)
+                            mode_counts[result.mode.value] += 1
+                            status = result.manifest.parse_status if result.manifest else ParseStatus.NONE
+                            status_counts[status.value] += 1
+                            if result.manifest is None:
+                                restored = result.masked_text
+                            else:
+                                protected_spans += len(result.manifest.spans)
+                                restored = restore(result.masked_text, result.manifest)
+                            if restored == source:
+                                round_trip_passed += 1
+                            else:
+                                round_trip_failed += 1
+                                failures.append(_cache_failure(record_id, "restore", "round_trip_mismatch"))
+                        except Exception as error:
+                            round_trip_failed += 1
+                            failures.append(_cache_failure(record_id, "internal", type(error).__name__))
+        except OSError:
+            failures.append(_cache_failure(cache_file.name, "read", "unreadable_file"))
+            continue
+        files_readable += 1
+
+    if examined == 0 and not any("reason=inaccessible_path" in item for item in failures):
+        failures.append(_cache_failure("cache", "discovery", "no_records"))
+    lines = [
+        format_report_line(
+            "invocation", event=CACHE_AUDIT_EVENT, mode="cache-audit",
+            chunks_dir=str(directory.resolve()), requested=limit,
+            contract_version=CONTRACT_VERSION, guarantees="no_writes,no_network",
+        ),
+        format_report_line(
+            "discovery", files_discovered=files_discovered, files_readable=files_readable,
+            requested=limit, examined=examined,
+        ),
+    ]
+    lines.extend(format_report_line("protection", status=status, total=mode_counts[status]) for status in sorted(mode_counts))
+    lines.extend(format_report_line("parse", status=status, total=status_counts[status]) for status in sorted(status_counts))
+    lines.append(format_report_line("protected_spans", total=protected_spans))
+    lines.append(format_report_line("round_trip", passed=round_trip_passed, failed=round_trip_failed))
+    lines.extend(failures[:FAILURE_SAMPLE_LIMIT])
+    exit_status = 0 if not failures and examined > 0 else 1
+    lines.append(format_report_line("result", status="PASS" if exit_status == 0 else "FAIL", exit_status=exit_status))
+    return exit_status, tuple(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Read-only math-protection diagnostics")
     modes = parser.add_mutually_exclusive_group(required=True)
@@ -264,8 +365,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         exit_status, lines = run_self_test()
         print("\n".join(lines))
         return exit_status
-    print(format_report_line("result", status="FAIL", reason="cache_audit_unavailable", exit_status=1))
-    return 1
+    if args.limit is None:
+        parser.error("--chunks-dir requires --limit")
+    exit_status, lines = run_cache_audit(args.chunks_dir, args.limit)
+    print("\n".join(lines))
+    return exit_status
 
 
 if __name__ == "__main__":
