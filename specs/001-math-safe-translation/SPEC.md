@@ -33,6 +33,11 @@ An approved chunk containing prose and literal TeX is masked → its request and
 - Update translation and approval/source-gate prompts and formula-only detection.
 - For already-submitted batches without manifests, require exact raw-span validation; retry failures through the new protected path.
 - Expose structured validation reasons and document the compiled-PDF limitation.
+- Provide a read-only `math_protection_dryrun.py` command that exercises masking, validation, and restoration without database writes, file mutation, or API submission.
+
+## Delivery policy
+
+Delivery speed is a priority, but the working pipeline compatibility contract cannot be weakened. This cycle explicitly waives the Brana demo gate and any manual walkthrough or live-provider canary. Completion instead requires one final automated regression run plus successful read-only dry runs over built-in fixtures and a bounded sample of existing chunk-cache data. Dry-run failures block completion.
 
 ## Acceptance criteria
 
@@ -45,6 +50,16 @@ An approved chunk containing prose and literal TeX is masked → its request and
 - Crash/restart between submission and synchronization does not lose restoration data.
 - Disabled protection preserves the current request/result lifecycle; enabled protection does not change non-math chunks or their output contract.
 - Existing pipeline regression tests pass alongside new unit, property, integration, retry, and restart tests.
+- The final verification commands complete successfully:
+
+```bash
+uv run pytest -q
+uv run python math_protection_dryrun.py --self-test
+uv run python math_protection_dryrun.py --chunks-dir translate_chunks --limit 1000
+git diff --check
+```
+
+- Both dry-run modes are fail-closed, perform no writes or network calls, report counts by parse/validation status, and return nonzero if any mask→restore round trip differs from the raw source.
 
 ## Ranked backlog
 
