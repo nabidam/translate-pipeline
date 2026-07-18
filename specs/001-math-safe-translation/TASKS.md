@@ -586,6 +586,9 @@ layer = "integration"
 
 ## Task 11 — Emit safe operator state and disposition records
 
+**Done:** `68c7773` — evidence:
+`specs/001-math-safe-translation/evidence/task-11.txt`
+
 **Objective:** Centralize semantic output tokens and add concise startup,
 success, rejection, retry, and terminal records without sensitive content or
 color-only meaning.

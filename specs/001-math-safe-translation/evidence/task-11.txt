@@ -1,0 +1,9 @@
+Task 11 verification evidence
+
+Command:
+uv run pytest -q && git diff --check
+
+Captured output:
+........................................................................ [ 63%]
+..........................................                               [100%]
+114 passed in 2.88s
