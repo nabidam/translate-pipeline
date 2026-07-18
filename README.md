@@ -164,6 +164,20 @@ uv run python reapprove_rejected_chunks.py --apply
 
 ## Running
 
+### Local math-protection self-test
+
+Run the built-in contract check before enabling math-safe translation or after
+updating its dependencies:
+
+```bash
+uv run python math_protection_dryrun.py --self-test
+```
+
+It uses only representative in-memory fixtures and makes no writes or network
+calls. The grouped report ends in `PASS` only when every masking, validation,
+and exact mask-to-restore round trip succeeds; any `FAIL` has a nonzero exit
+status and includes bounded fixture identifiers and stable reason keys.
+
 Before first running a checkout upgraded to source-level deduplication, migrate
 and backfill the existing database. New installations need no extra step:
 

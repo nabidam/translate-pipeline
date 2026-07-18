@@ -45,6 +45,24 @@ _FIELD_ORDER = (
 )
 _SAFE_FIELDS = frozenset(_FIELD_ORDER)
 
+_REPORT_FIELD_ORDER = (
+    "event",
+    "mode",
+    "contract_version",
+    "guarantees",
+    "status",
+    "reason",
+    "total",
+    "passed",
+    "failed",
+    "fixture_id",
+    "stage",
+    "expected",
+    "observed",
+    "exit_status",
+)
+_SAFE_REPORT_FIELDS = frozenset(_REPORT_FIELD_ORDER)
+
 
 def startup_record(*, enabled: bool, contract_version: int) -> str:
     """Format the effective protection state without configuration contents."""
@@ -89,3 +107,17 @@ def _format_value(value: bool | int | str) -> str:
 def record_fields(record: str) -> Mapping[str, str]:
     """Parse a formatted record for tests and lightweight report adapters."""
     return dict(part.split("=", 1) for part in record.split(" "))
+
+
+def format_report_line(kind: str, /, **fields: int | str) -> str:
+    """Format one safe, deterministic line in a read-only operator report."""
+    if not isinstance(kind, str) or not kind:
+        raise ValueError("report kind must be a nonempty string")
+    unknown = set(fields).difference(_SAFE_REPORT_FIELDS)
+    if unknown:
+        raise ValueError("operator report contains unsupported field")
+    rendered = [kind]
+    for name in _REPORT_FIELD_ORDER:
+        if name in fields:
+            rendered.append(f"{name}={_format_value(fields[name])}")
+    return " ".join(rendered)
