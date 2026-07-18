@@ -288,6 +288,30 @@ uv run python export_translations.py my_export.csv
 
 Prints per-domain counts on completion.
 
+### Repairing stale dataset metrics
+
+`dataset_metrics` is updated only after a completed batch has been safely
+committed and handed off to both CSV exports. If that local handoff fails, the
+translations remain durable but the aggregate counts can become stale. Stop the
+daemon, rebuild the two CSVs if necessary, then preview the exact replacement
+counts:
+
+```bash
+uv run python rebuild_dataset_metrics.py
+```
+
+After reviewing the per-domain report, atomically replace the `exported` and
+`clean` metric rows:
+
+```bash
+uv run python rebuild_dataset_metrics.py --apply
+```
+
+The command uses the configured raw and cleaned CSV paths, is dry-run by
+default, and never increments existing metrics. Use `--exported-path` and
+`--clean-path` to reconcile rebuilt files before moving them into their normal
+locations.
+
 ## Monitoring
 
 Each loop iteration logs a stats line:
