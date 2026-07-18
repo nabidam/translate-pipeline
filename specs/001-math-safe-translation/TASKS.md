@@ -189,6 +189,9 @@ layer = "contract"
 
 ## Task 4 — Implement prepared, submitted, and abandoned repository transitions
 
+**Done:** `98d9d82` — evidence:
+`specs/001-math-safe-translation/evidence/task-4.txt`
+
 **Objective:** Add the durable repository operations that allocate request
 sequence numbers under lock, commit before provider calls, link returned
 batches atomically, and abandon local failures without consuming result
