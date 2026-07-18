@@ -1,0 +1,25 @@
+Task 4 verification evidence
+
+No repository verify script exists in this expedited cycle. Focused repository
+acceptance, fault injection, existing persistence regressions, and the relevant
+machine checks were run instead.
+
+Command:
+uv run pytest -q tests/test_translation_requests.py tests/test_pipeline.py
+
+Output:
+....................................                                     [100%]
+36 passed in 1.76s
+
+The focused cases prove a prepared row is visible from a fresh session before
+the provider callback, a prepared commit failure prevents that callback, local
+submission failure records abandoned and restores PENDING without incrementing
+attempts, request numbers increase, successful linkage updates only the
+canonical chunk, and an injected link commit failure rolls back the batch,
+request, and chunk together.
+
+Command:
+.venv/bin/python -m compileall -q db_manager.py models.py tests/test_translation_requests.py && git diff --check
+
+Output:
+(no output; exit status 0)

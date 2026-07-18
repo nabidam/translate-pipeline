@@ -6,12 +6,13 @@ import pytest
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.schema import CreateTable
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from math_protection import mask
+from db_manager import DBManager
 from migrate_translation_requests import (
     POSTGRES_FUNCTION_DDL,
     POSTGRES_HASH_CONSTRAINTS_DDL,
@@ -28,10 +29,27 @@ from models import (
     DatasetMetric,
     Document,
     ImmutableTranslationRequestError,
+    InvalidTranslationRequestTransitionError,
     TranslationProtectionMode,
     TranslationRequest,
     TranslationRequestStatus,
 )
+
+
+class FailingCommitSession(Session):
+    def commit(self):
+        raise RuntimeError("injected commit failure")
+
+
+def _repository(engine, session_class=Session) -> DBManager:
+    db = DBManager.__new__(DBManager)
+    db.engine = engine
+    db.SessionLocal = sessionmaker(
+        bind=engine,
+        class_=session_class,
+        expire_on_commit=False,
+    )
+    return db
 
 
 def _legacy_schema(engine) -> None:
@@ -79,6 +97,18 @@ def _protected_request(chunk_id: int, request_no: int = 1) -> TranslationRequest
         manifest_json=masked.manifest.to_json(),
         status=TranslationRequestStatus.PREPARED,
     )
+
+
+def _prepared_contract() -> dict[str, object]:
+    masked = mask(r"The result is \(x = 1\).")
+    assert masked.manifest is not None
+    return {
+        "contract_version": 1,
+        "protection_mode": TranslationProtectionMode.PROTECTED,
+        "source_sha256": masked.manifest.source_sha256,
+        "masked_sha256": masked.manifest.masked_sha256,
+        "manifest_json": masked.manifest.to_json(),
+    }
 
 
 def test_base_metadata_contract_and_lifecycle_shape():
@@ -241,6 +271,261 @@ def test_contract_fields_are_immutable_at_portable_orm_boundary():
             match="manifest_json",
         ):
             session.commit()
+
+
+def test_invalid_lifecycle_transition_is_rejected():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine)
+    with SessionFactory() as session:
+        chunk = _add_chunk(session)
+        request = _protected_request(chunk.id)
+        session.add(request)
+        session.commit()
+        batch = APIBatch(
+            api_batch_id="batch-invalid",
+            env_key="KEY",
+            status=BatchStatus.VALIDATING,
+        )
+        session.add(batch)
+        session.flush()
+        request.batch = batch
+        request.status = TranslationRequestStatus.ACCEPTED
+        request.resolved_at = datetime.now(timezone.utc)
+        with pytest.raises(
+            InvalidTranslationRequestTransitionError,
+            match="prepared -> accepted",
+        ):
+            session.commit()
+
+
+def test_translation_request_prepared_is_durable_before_provider_callback():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+
+    request_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    provider_observation = []
+
+    def provider_upload():
+        with db.get_session() as session:
+            request = session.get(TranslationRequest, request_id)
+            provider_observation.append(
+                (request.id, request.status, request.request_no)
+            )
+
+    provider_upload()
+    assert provider_observation == [
+        (request_id, TranslationRequestStatus.PREPARED, 1)
+    ]
+
+
+def test_request_numbers_increase_after_local_abandonment_without_attempts():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+
+    first_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    assert db.abandon_translation_requests([first_id]) == 1
+    with db.get_session() as session:
+        chunk = session.get(Chunk, chunk_id)
+        assert chunk.status == ChunkStatus.PENDING
+        assert chunk.attempts == 0
+        chunk.status = ChunkStatus.SUBMITTING
+        session.commit()
+
+    second_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    with db.get_session() as session:
+        requests = (
+            session.query(TranslationRequest)
+            .filter_by(chunk_id=chunk_id)
+            .order_by(TranslationRequest.request_no)
+            .all()
+        )
+        assert [(request.id, request.request_no, request.status) for request in requests] == [
+            (first_id, 1, TranslationRequestStatus.ABANDONED),
+            (second_id, 2, TranslationRequestStatus.PREPARED),
+        ]
+        assert session.get(Chunk, chunk_id).attempts == 0
+
+
+def test_chunk_cannot_have_two_simultaneous_prepared_requests():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+    db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    with pytest.raises(ValueError, match="already has a prepared"):
+        db.prepare_translation_request(
+            chunk_id=chunk_id,
+            custom_id=f"{chunk_id}:0",
+            **_prepared_contract(),
+        )
+    with db.get_session() as session:
+        assert session.query(TranslationRequest).count() == 1
+
+
+def test_prepared_commit_failure_prevents_provider_callback():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    setup_db = _repository(engine)
+    with setup_db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+    failing_db = _repository(engine, FailingCommitSession)
+    provider_calls = []
+
+    def prepare_then_upload():
+        request_id = failing_db.prepare_translation_request(
+            chunk_id=chunk_id,
+            custom_id=f"{chunk_id}:0",
+            **_prepared_contract(),
+        )
+        provider_calls.append(request_id)
+
+    with pytest.raises(RuntimeError, match="injected commit failure"):
+        prepare_then_upload()
+    assert provider_calls == []
+    with setup_db.get_session() as session:
+        assert session.query(TranslationRequest).count() == 0
+        assert session.get(Chunk, chunk_id).status == ChunkStatus.SUBMITTING
+
+
+def test_local_submission_failure_abandons_and_recovers_chunk():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+    request_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+
+    with pytest.raises(RuntimeError, match="provider unavailable"):
+        try:
+            raise RuntimeError("provider unavailable")
+        except RuntimeError:
+            db.abandon_translation_requests([request_id])
+            raise
+
+    with db.get_session() as session:
+        request = session.get(TranslationRequest, request_id)
+        chunk = session.get(Chunk, chunk_id)
+        assert request.status == TranslationRequestStatus.ABANDONED
+        assert request.batch_id is None
+        assert chunk.status == ChunkStatus.PENDING
+        assert chunk.batch_id is None
+        assert chunk.attempts == 0
+
+
+def test_translation_request_submitted_links_only_canonical_chunk_atomically():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        canonical = _add_chunk(session)
+        waiting = Chunk(
+            document_id=canonical.document_id,
+            chunk_idx=1,
+            domain="Physics",
+            approved=True,
+            status=ChunkStatus.PENDING,
+            attempts=0,
+            source_hash=canonical.source_hash,
+        )
+        session.add(waiting)
+        session.commit()
+        canonical_id = canonical.id
+        waiting_id = waiting.id
+    request_id = db.prepare_translation_request(
+        chunk_id=canonical_id,
+        custom_id=f"{canonical_id}:0",
+        **_prepared_contract(),
+    )
+    batch_id = db.link_translation_requests(
+        [request_id],
+        api_batch_id="provider-batch-1",
+        env_key="KEY",
+        status=BatchStatus.VALIDATING,
+        input_file_id="file-1",
+    )
+
+    with db.get_session() as session:
+        request = session.get(TranslationRequest, request_id)
+        canonical = session.get(Chunk, canonical_id)
+        waiting = session.get(Chunk, waiting_id)
+        assert request.status == TranslationRequestStatus.SUBMITTED
+        assert request.batch_id == batch_id
+        assert request.submitted_at is not None
+        assert canonical.status == ChunkStatus.SUBMITTED
+        assert canonical.batch_id == batch_id
+        assert waiting.status == ChunkStatus.PENDING
+        assert waiting.batch_id is None
+
+
+def test_link_commit_failure_rolls_back_batch_request_and_chunk():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+    request_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    failing_db = _repository(engine, FailingCommitSession)
+    with pytest.raises(RuntimeError, match="injected commit failure"):
+        failing_db.link_translation_requests(
+            [request_id],
+            api_batch_id="provider-batch-failed",
+            env_key="KEY",
+            status=BatchStatus.VALIDATING,
+            input_file_id="file-failed",
+        )
+
+    with db.get_session() as session:
+        request = session.get(TranslationRequest, request_id)
+        chunk = session.get(Chunk, chunk_id)
+        assert request.status == TranslationRequestStatus.PREPARED
+        assert request.batch_id is None
+        assert chunk.status == ChunkStatus.SUBMITTING
+        assert chunk.batch_id is None
+        assert session.query(APIBatch).count() == 0
 
 
 def test_migration_is_idempotent_and_up_down_up_preserves_preexisting_data(

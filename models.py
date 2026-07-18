@@ -16,6 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     inspect,
+    select,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -62,6 +63,10 @@ class TranslationProtectionMode(str, enum.Enum):
 
 class ImmutableTranslationRequestError(ValueError):
     """Raised when immutable request-time contract data is changed."""
+
+
+class InvalidTranslationRequestTransitionError(ValueError):
+    """Raised when a request lifecycle transition is not permitted."""
 
 
 def _enum_values(enum_class):
@@ -282,7 +287,7 @@ _IMMUTABLE_TRANSLATION_REQUEST_FIELDS = (
 
 
 @event.listens_for(TranslationRequest, "before_update")
-def _reject_translation_request_contract_update(_mapper, _connection, target):
+def _validate_translation_request_update(_mapper, _connection, target):
     state = inspect(target)
     changed = [
         field
@@ -293,6 +298,37 @@ def _reject_translation_request_contract_update(_mapper, _connection, target):
         raise ImmutableTranslationRequestError(
             "translation request contract fields are immutable: "
             + ", ".join(changed)
+        )
+    status_history = state.attrs.status.history
+    if not status_history.has_changes():
+        return
+    previous = (
+        status_history.deleted[0]
+        if status_history.deleted
+        else _connection.execute(
+            select(TranslationRequest.status).where(
+                TranslationRequest.id == target.id
+            )
+        ).scalar_one()
+    )
+    current = status_history.added[0] if status_history.added else target.status
+    allowed = {
+        TranslationRequestStatus.PREPARED: {
+            TranslationRequestStatus.SUBMITTED,
+            TranslationRequestStatus.ABANDONED,
+        },
+        TranslationRequestStatus.SUBMITTED: {
+            TranslationRequestStatus.ACCEPTED,
+            TranslationRequestStatus.REJECTED,
+            TranslationRequestStatus.PROVIDER_ERROR,
+        },
+    }
+    if current not in allowed.get(previous, set()):
+        previous_value = getattr(previous, "value", previous)
+        current_value = getattr(current, "value", current)
+        raise InvalidTranslationRequestTransitionError(
+            f"invalid translation request transition: "
+            f"{previous_value} -> {current_value}"
         )
 
 

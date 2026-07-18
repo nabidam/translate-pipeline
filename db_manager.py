@@ -1,6 +1,17 @@
+from datetime import datetime, timezone
+
 from sqlalchemy import create_engine, select, update, func, or_
 from sqlalchemy.orm import aliased, sessionmaker
-from models import Base, Chunk, ChunkStatus
+from models import (
+    APIBatch,
+    Base,
+    BatchStatus,
+    Chunk,
+    ChunkStatus,
+    TranslationProtectionMode,
+    TranslationRequest,
+    TranslationRequestStatus,
+)
 import logging
 
 logger = logging.getLogger("db_manager")
@@ -24,6 +35,170 @@ class DBManager:
     def get_session(self):
         logger.debug("Creating new database session")
         return self.SessionLocal()
+
+    def prepare_translation_request(
+        self,
+        *,
+        chunk_id: int,
+        custom_id: str,
+        contract_version: int,
+        protection_mode: TranslationProtectionMode,
+        source_sha256: str,
+        masked_sha256: str,
+        manifest_json: str | None,
+    ) -> int:
+        """Commit one immutable prepared request while its chunk is locked."""
+        with self.get_session() as session:
+            chunk = session.execute(
+                select(Chunk)
+                .where(Chunk.id == chunk_id)
+                .with_for_update()
+            ).scalar_one()
+            if chunk.status != ChunkStatus.SUBMITTING:
+                raise ValueError(
+                    "translation request requires a SUBMITTING chunk"
+                )
+            latest_request = session.execute(
+                select(TranslationRequest)
+                .where(
+                    TranslationRequest.chunk_id == chunk_id
+                )
+                .order_by(TranslationRequest.request_no.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if (
+                latest_request is not None
+                and latest_request.status == TranslationRequestStatus.PREPARED
+            ):
+                raise ValueError(
+                    "chunk already has a prepared translation request"
+                )
+            request = TranslationRequest(
+                chunk_id=chunk_id,
+                custom_id=custom_id,
+                request_no=(
+                    latest_request.request_no + 1
+                    if latest_request is not None
+                    else 1
+                ),
+                contract_version=contract_version,
+                protection_mode=protection_mode,
+                source_sha256=source_sha256,
+                masked_sha256=masked_sha256,
+                manifest_json=manifest_json,
+                status=TranslationRequestStatus.PREPARED,
+            )
+            session.add(request)
+            session.commit()
+            return request.id
+
+    def link_translation_requests(
+        self,
+        request_ids: list[int],
+        *,
+        api_batch_id: str,
+        env_key: str,
+        status: BatchStatus,
+        input_file_id: str,
+    ) -> int:
+        """Atomically link prepared requests and their canonical chunks."""
+        if not request_ids:
+            raise ValueError("request_ids must not be empty")
+        unique_ids = set(request_ids)
+        if len(unique_ids) != len(request_ids):
+            raise ValueError("request_ids must be unique")
+        with self.get_session() as session:
+            requests = list(
+                session.scalars(
+                    select(TranslationRequest)
+                    .where(TranslationRequest.id.in_(unique_ids))
+                    .with_for_update()
+                )
+            )
+            if len(requests) != len(unique_ids) or any(
+                request.status != TranslationRequestStatus.PREPARED
+                or request.batch_id is not None
+                for request in requests
+            ):
+                raise ValueError("all requests must be unlinked and prepared")
+            chunk_ids = {request.chunk_id for request in requests}
+            chunks = list(
+                session.scalars(
+                    select(Chunk)
+                    .where(Chunk.id.in_(chunk_ids))
+                    .with_for_update()
+                )
+            )
+            if len(chunks) != len(chunk_ids) or any(
+                chunk.status != ChunkStatus.SUBMITTING for chunk in chunks
+            ):
+                raise ValueError(
+                    "all canonical chunks must be SUBMITTING"
+                )
+
+            batch = APIBatch(
+                api_batch_id=api_batch_id,
+                env_key=env_key,
+                status=status,
+                input_file_id=input_file_id,
+            )
+            session.add(batch)
+            session.flush()
+            submitted_at = datetime.now(timezone.utc)
+            for request in requests:
+                request.batch = batch
+                request.status = TranslationRequestStatus.SUBMITTED
+                request.submitted_at = submitted_at
+            for chunk in chunks:
+                chunk.batch = batch
+                chunk.status = ChunkStatus.SUBMITTED
+            session.commit()
+            return batch.id
+
+    def abandon_translation_requests(self, request_ids: list[int]) -> int:
+        """Abandon local failures and return chunks without using attempts."""
+        if not request_ids:
+            return 0
+        unique_ids = set(request_ids)
+        if len(unique_ids) != len(request_ids):
+            raise ValueError("request_ids must be unique")
+        with self.get_session() as session:
+            requests = list(
+                session.scalars(
+                    select(TranslationRequest)
+                    .where(TranslationRequest.id.in_(unique_ids))
+                    .with_for_update()
+                )
+            )
+            if len(requests) != len(unique_ids) or any(
+                request.status != TranslationRequestStatus.PREPARED
+                or request.batch_id is not None
+                for request in requests
+            ):
+                raise ValueError("all requests must be unlinked and prepared")
+            chunk_ids = {request.chunk_id for request in requests}
+            chunks = list(
+                session.scalars(
+                    select(Chunk)
+                    .where(Chunk.id.in_(chunk_ids))
+                    .with_for_update()
+                )
+            )
+            if len(chunks) != len(chunk_ids):
+                raise ValueError("canonical chunk is missing")
+            if any(
+                chunk.status != ChunkStatus.SUBMITTING for chunk in chunks
+            ):
+                raise ValueError(
+                    "all canonical chunks must be SUBMITTING"
+                )
+            for request in requests:
+                request.status = TranslationRequestStatus.ABANDONED
+            for chunk in chunks:
+                chunk.status = ChunkStatus.PENDING
+                chunk.batch_id = None
+            session.commit()
+            return len(requests)
 
     def reset_submitting_chunks(self) -> int:
         """Recover chunks orphaned in SUBMITTING by a crash mid-submission.
