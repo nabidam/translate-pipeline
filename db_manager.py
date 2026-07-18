@@ -234,6 +234,56 @@ class DBManager:
         chunk.fa_text = restored_fa
         return chunk
 
+    def apply_failed_translation_result(
+        self,
+        session,
+        *,
+        request_id: int,
+        request_status: TranslationRequestStatus,
+        reason: str,
+        max_retries: int,
+        fail_key: str,
+    ) -> tuple[Chunk, str]:
+        """Stage one rejected/provider-error result and bounded disposition."""
+        if request_status not in {
+            TranslationRequestStatus.REJECTED,
+            TranslationRequestStatus.PROVIDER_ERROR,
+        }:
+            raise ValueError("request failure status is invalid")
+        request = session.execute(
+            select(TranslationRequest)
+            .where(TranslationRequest.id == request_id)
+            .with_for_update()
+        ).scalar_one()
+        if request.status != TranslationRequestStatus.SUBMITTED:
+            raise ValueError("translation request must be submitted")
+        chunk = session.execute(
+            select(Chunk)
+            .where(Chunk.id == request.chunk_id)
+            .with_for_update()
+        ).scalar_one()
+        if (
+            chunk.status != ChunkStatus.SUBMITTED
+            or chunk.batch_id != request.batch_id
+        ):
+            raise ValueError(
+                "failed translation requires its submitted canonical chunk"
+            )
+        request.status = request_status
+        request.validation_reason = reason
+        request.resolved_at = datetime.now(timezone.utc)
+        chunk.attempts += 1
+        chunk.batch_id = None
+        if chunk.attempts > max_retries:
+            chunk.status = ChunkStatus.FAILED
+            chunk.fa_text = fail_key
+            disposition = "terminal_failed"
+        else:
+            chunk.status = ChunkStatus.PENDING
+            chunk.fa_text = None
+            disposition = "retry_pending"
+        return chunk, disposition
+
     def reset_submitting_chunks(self) -> int:
         """Recover chunks orphaned in SUBMITTING by a crash mid-submission.
 

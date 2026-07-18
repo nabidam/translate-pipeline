@@ -5,6 +5,7 @@ from sqlalchemy import text
 from db_manager import DBManager
 from math_protection import (
     ManifestV1,
+    MathProtectionError,
     ParseStatus,
     SpanConfidence,
     SpanRecord,
@@ -107,6 +108,36 @@ class SyncerWorker:
         self.cfg = cfg
         self.accounts = accounts
         self.postprocessor = TranslationPostprocessor(cfg, db)
+
+    def _apply_request_failure(
+        self,
+        session,
+        batch,
+        request,
+        *,
+        request_status,
+        reason,
+    ):
+        chunk, disposition = self.db.apply_failed_translation_result(
+            session,
+            request_id=request.id,
+            request_status=request_status,
+            reason=reason,
+            max_retries=self.cfg.get("max_chunk_retries", 3),
+            fail_key=self.cfg.get(
+                "fail_key", "__TRANSLATION_FAILED__"
+            ),
+        )
+        logger.warning(
+            "translation_result_failed batch=%s custom_id=%s reason=%s "
+            "attempt=%d disposition=%s",
+            batch.api_batch_id,
+            request.custom_id,
+            reason,
+            chunk.attempts,
+            disposition,
+        )
+        return chunk
 
     def poll_active_batches(self):
         """Finds in-flight batches in DB and polls OpenAI using concurrent threads."""
@@ -255,6 +286,7 @@ class SyncerWorker:
         # Fetch all chunks for this batch in exactly ONE query.
         batch_chunks = session.query(Chunk).filter_by(batch_id=batch.id).all()
         chunk_map = {(str(c.document_id), int(c.chunk_idx)): c for c in batch_chunks}
+        chunk_by_id = {chunk.id: chunk for chunk in batch_chunks}
         batch_requests = (
             session.query(TranslationRequest)
             .filter(TranslationRequest.batch_id == batch.id)
@@ -285,14 +317,6 @@ class SyncerWorker:
                     custom_id = output.get("custom_id")
                     if not isinstance(custom_id, str):
                         continue
-                    corpus_id, idx, fa = parse_output_line(
-                        line, self.cfg.get("fail_key", "__TRANSLATION_FAILED__")
-                    )
-
-                    chunk = chunk_map.get((str(corpus_id), int(idx)))
-                    if not chunk:
-                        continue
-
                     request = request_map.get(custom_id)
                     if batch_requests and (
                         request is None
@@ -300,27 +324,106 @@ class SyncerWorker:
                         != TranslationRequestStatus.SUBMITTED
                     ):
                         continue
+                    corpus_id, idx, fa = parse_output_line(
+                        line, self.cfg.get("fail_key", "__TRANSLATION_FAILED__")
+                    )
+
+                    chunk = (
+                        chunk_by_id.get(request.chunk_id)
+                        if request is not None
+                        else chunk_map.get((str(corpus_id), int(idx)))
+                    )
+                    if not chunk:
+                        continue
+
+                    response = output.get("response")
+                    if request is not None and (
+                        output.get("error") is not None
+                        or not isinstance(response, dict)
+                        or response.get("status_code") != 200
+                    ):
+                        self._apply_request_failure(
+                            session,
+                            batch,
+                            request,
+                            request_status=(
+                                TranslationRequestStatus.PROVIDER_ERROR
+                            ),
+                            reason="provider_error",
+                        )
+                        continue
                     if fa is None or fa == self.cfg.get("fail_key"):
-                        chunk.attempts += 1
-                        if chunk.attempts > max_retries:
-                            chunk.status = ChunkStatus.FAILED
-                            chunk.fa_text = fa
+                        if request is not None:
+                            self._apply_request_failure(
+                                session,
+                                batch,
+                                request,
+                                request_status=(
+                                    TranslationRequestStatus.PROVIDER_ERROR
+                                ),
+                                reason="provider_output_invalid",
+                            )
                         else:
-                            chunk.status = ChunkStatus.PENDING
-                            chunk.batch_id = None
+                            chunk.attempts += 1
+                            if chunk.attempts > max_retries:
+                                chunk.status = ChunkStatus.FAILED
+                                chunk.fa_text = fa
+                            else:
+                                chunk.status = ChunkStatus.PENDING
+                                chunk.batch_id = None
                     else:
                         if (
                             request is not None
                             and request.protection_mode
                             == TranslationProtectionMode.PROTECTED
                         ):
-                            manifest = _load_manifest_v1(
-                                request.manifest_json
-                            )
+                            try:
+                                manifest = _load_manifest_v1(
+                                    request.manifest_json
+                                )
+                            except ValueError as exc:
+                                reason = (
+                                    str(exc)
+                                    if str(exc)
+                                    in {"manifest_missing", "manifest_corrupt"}
+                                    else "manifest_corrupt"
+                                )
+                                self._apply_request_failure(
+                                    session,
+                                    batch,
+                                    request,
+                                    request_status=(
+                                        TranslationRequestStatus.REJECTED
+                                    ),
+                                    reason=reason,
+                                )
+                                continue
                             validation = validate_protected(fa, manifest)
                             if not validation.accepted:
+                                self._apply_request_failure(
+                                    session,
+                                    batch,
+                                    request,
+                                    request_status=(
+                                        TranslationRequestStatus.REJECTED
+                                    ),
+                                    reason=validation.reason
+                                    or "restoration_mismatch",
+                                )
                                 continue
-                            restored_fa = restore(fa, manifest)
+                            try:
+                                restored_fa = restore(fa, manifest)
+                            except MathProtectionError:
+                                self._apply_request_failure(
+                                    session,
+                                    batch,
+                                    request,
+                                    request_status=(
+                                        TranslationRequestStatus.REJECTED
+                                    ),
+                                    reason="restoration_mismatch",
+                                )
+                                continue
                             chunk = self.db.apply_accepted_translation_result(
                                 session,
                                 request_id=request.id,
@@ -385,23 +488,45 @@ class SyncerWorker:
                 try:
                     err_data = json.loads(line)
                     custom_id = err_data.get("custom_id")
-                    if not custom_id:
+                    if not isinstance(custom_id, str):
                         continue
 
+                    request = request_map.get(custom_id)
+                    if batch_requests and (
+                        request is None
+                        or request.status
+                        != TranslationRequestStatus.SUBMITTED
+                    ):
+                        continue
                     corpus_id, idx = parse_custom_id(custom_id)
-                    chunk = chunk_map.get((str(corpus_id), int(idx)))
+                    chunk = (
+                        chunk_by_id.get(request.chunk_id)
+                        if request is not None
+                        else chunk_map.get((str(corpus_id), int(idx)))
+                    )
                     if not chunk:
                         continue
 
-                    chunk.attempts += 1
-                    if chunk.attempts > max_retries:
-                        chunk.status = ChunkStatus.FAILED
-                        chunk.fa_text = self.cfg.get(
-                            "fail_key", "__TRANSLATION_FAILED__"
+                    if request is not None:
+                        self._apply_request_failure(
+                            session,
+                            batch,
+                            request,
+                            request_status=(
+                                TranslationRequestStatus.PROVIDER_ERROR
+                            ),
+                            reason="provider_error",
                         )
                     else:
-                        chunk.status = ChunkStatus.PENDING
-                        chunk.batch_id = None
+                        chunk.attempts += 1
+                        if chunk.attempts > max_retries:
+                            chunk.status = ChunkStatus.FAILED
+                            chunk.fa_text = self.cfg.get(
+                                "fail_key", "__TRANSLATION_FAILED__"
+                            )
+                        else:
+                            chunk.status = ChunkStatus.PENDING
+                            chunk.batch_id = None
 
                 except Exception as e:
                     logger.error(
@@ -473,17 +598,39 @@ class SyncerWorker:
     def _mark_batch_failed(self, session, batch):
         """Reverts chunks to PENDING if a batch fails entirely on OpenAI's end."""
         chunks = session.query(Chunk).filter_by(batch_id=batch.id).all()
+        requests_by_chunk_id = {
+            request.chunk_id: request
+            for request in session.query(TranslationRequest)
+            .filter(
+                TranslationRequest.batch_id == batch.id,
+                TranslationRequest.status
+                == TranslationRequestStatus.SUBMITTED,
+            )
+            .all()
+        }
         logger.info(
             f"Marking batch {batch.api_batch_id} as failed, reverting {len(chunks)} chunk(s)"
         )
         for chunk in chunks:
-            chunk.attempts += 1
-            if chunk.attempts > self.cfg.get("max_chunk_retries", 3):
-                chunk.status = ChunkStatus.FAILED
-                chunk.fa_text = self.cfg["fail_key"]
+            request = requests_by_chunk_id.get(chunk.id)
+            if request is not None:
+                self._apply_request_failure(
+                    session,
+                    batch,
+                    request,
+                    request_status=TranslationRequestStatus.PROVIDER_ERROR,
+                    reason="provider_batch_failed",
+                )
             else:
-                chunk.status = ChunkStatus.PENDING
-                chunk.batch_id = None
+                chunk.attempts += 1
+                if chunk.attempts > self.cfg.get(
+                    "max_chunk_retries", 3
+                ):
+                    chunk.status = ChunkStatus.FAILED
+                    chunk.fa_text = self.cfg["fail_key"]
+                else:
+                    chunk.status = ChunkStatus.PENDING
+                    chunk.batch_id = None
 
     def mark_completed_documents(self):
         """Flip ACTIVE documents whose chunks are all terminal to COMPLETED.
@@ -526,7 +673,30 @@ class SyncerWorker:
         logger.warning(
             f"Reverting {len(orphans)} orphaned chunks from batch {batch.api_batch_id}"
         )
+        requests_by_chunk_id = {
+            request.chunk_id: request
+            for request in session.query(TranslationRequest)
+            .filter(
+                TranslationRequest.batch_id == batch.id,
+                TranslationRequest.status
+                == TranslationRequestStatus.SUBMITTED,
+                TranslationRequest.chunk_id.in_(
+                    [chunk.id for chunk in orphans]
+                ),
+            )
+            .all()
+        }
         for chunk in orphans:
-            chunk.attempts += 1
-            chunk.status = ChunkStatus.PENDING
-            chunk.batch_id = None
+            request = requests_by_chunk_id.get(chunk.id)
+            if request is not None:
+                self._apply_request_failure(
+                    session,
+                    batch,
+                    request,
+                    request_status=TranslationRequestStatus.PROVIDER_ERROR,
+                    reason="provider_output_missing",
+                )
+            else:
+                chunk.attempts += 1
+                chunk.status = ChunkStatus.PENDING
+                chunk.batch_id = None

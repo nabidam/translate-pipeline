@@ -6,7 +6,7 @@ from datetime import date
 
 import openai
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text as sql_text
 from sqlalchemy.orm import Session, sessionmaker
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -721,3 +721,314 @@ def test_acceptance_commit_failure_leaves_request_and_chunk_retryable(
             == TranslationRequestStatus.ACCEPTED
         )
         assert session.get(Chunk, chunk_id).status == ChunkStatus.DONE
+
+
+@pytest.mark.parametrize(
+    "case, expected_reason",
+    [
+        ("manifest_missing", "manifest_missing"),
+        ("manifest_corrupt", "manifest_corrupt"),
+        ("placeholder_unknown", "placeholder_unknown"),
+        ("placeholder_altered", "placeholder_altered"),
+        ("placeholder_missing", "placeholder_missing"),
+        ("placeholder_duplicate", "placeholder_duplicate"),
+        ("placeholder_reordered", "placeholder_reordered"),
+        ("target_tex_invented", "target_tex_invented"),
+        ("restoration_mismatch", "restoration_mismatch"),
+    ],
+)
+def test_every_protected_violation_persists_reason_and_retries_only_chunk(
+    tmp_path, case, expected_reason
+):
+    extractor, db, fake, chunk_id = _submission_journey(
+        tmp_path,
+        r"First \(x\), then \[y\], in explanatory prose.",
+        {"enabled": True, "contract_version": 1},
+    )
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        manifest = json.loads(request.manifest_json)
+        first, second = [
+            span["placeholder"] for span in manifest["spans"]
+        ]
+        if case == "manifest_missing":
+            session.execute(sql_text("PRAGMA ignore_check_constraints = ON"))
+            session.execute(
+                sql_text(
+                    "UPDATE translation_requests SET manifest_json = NULL "
+                    "WHERE id = :request_id"
+                ),
+                {"request_id": request.id},
+            )
+            session.commit()
+        elif case == "manifest_corrupt":
+            session.execute(
+                sql_text(
+                    "UPDATE translation_requests SET manifest_json = '{' "
+                    "WHERE id = :request_id"
+                ),
+                {"request_id": request.id},
+            )
+            session.commit()
+    candidates = {
+        "manifest_missing": first + second,
+        "manifest_corrupt": first + second,
+        "placeholder_unknown": (
+            "__QP_MATH_ffffffffffffffff_9999__" + second
+        ),
+        "placeholder_altered": first.upper() + second,
+        "placeholder_missing": first,
+        "placeholder_duplicate": first + first + second,
+        "placeholder_reordered": second + first,
+        "target_tex_invented": first + second + r"\(z\)",
+        "restoration_mismatch": f"${first}$" + second,
+    }
+    db_batch_id, api_batch_id, env_key = (
+        _complete_persisted_protected_request(
+            db, fake, candidates[case]
+        )
+    )
+    del extractor
+    fresh_syncer = SyncerWorker(
+        db,
+        {
+            "max_chunk_retries": 1,
+            "fail_key": "__TRANSLATION_FAILED__",
+            "postprocess": {"enabled": False},
+        },
+        Accounts.single(fake, env="TEST_KEY"),
+    )
+    fresh_syncer._poll_single_batch_thread(
+        db_batch_id, api_batch_id, env_key
+    )
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        chunk = session.get(Chunk, chunk_id)
+        assert request.status == TranslationRequestStatus.REJECTED
+        assert request.validation_reason == expected_reason
+        assert request.resolved_at is not None
+        assert chunk.status == ChunkStatus.PENDING
+        assert chunk.attempts == 1
+        assert chunk.fa_text is None
+        assert chunk.batch_id is None
+
+
+def _multi_submission_journey(tmp_path, raw_sources):
+    engine = create_engine(f"sqlite:///{tmp_path / 'mixed.db'}")
+    Base.metadata.create_all(engine)
+    db = DBManager.__new__(DBManager)
+    db.engine = engine
+    db.SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    with db.get_session() as session:
+        document = Document(
+            rel_path="physics/mixed.pdf",
+            sha256="b" * 64,
+            domain="Physics",
+        )
+        session.add(document)
+        session.flush()
+        chunks = [
+            Chunk(
+                document_id=document.id,
+                chunk_idx=index,
+                domain="Physics",
+                approved=True,
+                status=ChunkStatus.PENDING,
+                attempts=0,
+            )
+            for index in range(len(raw_sources))
+        ]
+        session.add_all(chunks)
+        session.commit()
+        document_id = document.id
+        chunk_ids = [chunk.id for chunk in chunks]
+    chunks_dir = tmp_path / "chunks"
+    batches_dir = tmp_path / "batches"
+    chunks_dir.mkdir()
+    batches_dir.mkdir()
+    (chunks_dir / f"doc_{document_id}.chunks.jsonl").write_text(
+        json.dumps(
+            {
+                "corpus_id": str(document_id),
+                "chunks": raw_sources,
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cfg = {
+        "chunks_per_batch_file": 10,
+        "batches_dir": str(batches_dir),
+        "chunks_dir": str(chunks_dir),
+        "llm": {"model": "gpt-4o-mini"},
+        "fail_key": "__TRANSLATION_FAILED__",
+        "max_chunk_retries": 1,
+        "postprocess": {"enabled": False},
+        "math_protection": {"enabled": True, "contract_version": 1},
+    }
+    fake = FakeOpenAIMessageBatch()
+    extractor = ExtractorWorker(
+        db,
+        cfg,
+        Accounts.single(fake, env="TEST_KEY"),
+        "preserve every placeholder exactly",
+    )
+    return extractor, db, fake, cfg, chunk_ids
+
+
+def test_mixed_unordered_anomalies_isolate_siblings_and_provider_errors(
+    tmp_path,
+):
+    extractor, db, fake, cfg, chunk_ids = _multi_submission_journey(
+        tmp_path,
+        [
+            r"Valid prose with \(a\).",
+            r"Invalid prose with \(b\).",
+            r"Provider error prose with \(c\).",
+            r"Missing output prose with \(d\).",
+        ],
+    )
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 4
+    with db.get_session() as session:
+        requests = (
+            session.query(TranslationRequest)
+            .order_by(TranslationRequest.chunk_id)
+            .all()
+        )
+        placeholders = {
+            request.custom_id: json.loads(request.manifest_json)["spans"][0][
+                "placeholder"
+            ]
+            for request in requests
+        }
+        batch = session.query(APIBatch).one()
+        db_batch_id, api_batch_id, env_key = (
+            batch.id,
+            batch.api_batch_id,
+            batch.env_key,
+        )
+    valid_id, rejected_id, error_id, missing_id = [
+        request.custom_id for request in requests
+    ]
+    fake.complete(
+        api_batch_id,
+        {
+            valid_id: f"معتبر {placeholders[valid_id]}.",
+            rejected_id: "بدون نشانه.",
+        },
+        error_ids={error_id},
+        missing_ids={missing_id},
+        duplicate_ids={valid_id},
+        reverse=True,
+        include_malformed=True,
+        include_unknown=True,
+    )
+    del extractor
+    SyncerWorker(
+        db, cfg, Accounts.single(fake, env="TEST_KEY")
+    )._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
+
+    with db.get_session() as session:
+        requests = (
+            session.query(TranslationRequest)
+            .order_by(TranslationRequest.chunk_id)
+            .all()
+        )
+        chunks = [session.get(Chunk, chunk_id) for chunk_id in chunk_ids]
+        assert requests[0].status == TranslationRequestStatus.ACCEPTED
+        assert chunks[0].status == ChunkStatus.DONE
+        assert chunks[0].fa_text == r"معتبر \(a\)."
+        assert requests[1].status == TranslationRequestStatus.REJECTED
+        assert requests[1].validation_reason == "placeholder_missing"
+        assert chunks[1].status == ChunkStatus.PENDING
+        assert requests[2].status == TranslationRequestStatus.PROVIDER_ERROR
+        assert requests[2].validation_reason == "provider_error"
+        assert chunks[2].status == ChunkStatus.PENDING
+        assert requests[3].status == TranslationRequestStatus.PROVIDER_ERROR
+        assert requests[3].validation_reason == "provider_output_missing"
+        assert chunks[3].status == ChunkStatus.PENDING
+        assert all(chunk.attempts == 1 for chunk in chunks[1:])
+        assert all(chunk.fa_text is None for chunk in chunks[1:])
+
+
+def test_rejected_retry_becomes_terminal_after_fresh_syncer_restart(
+    tmp_path,
+):
+    extractor, db, fake, chunk_id = _submission_journey(
+        tmp_path,
+        r"The result is \(x = 1\) in this experiment.",
+        {"enabled": True, "contract_version": 1},
+    )
+    extractor.cfg["max_chunk_retries"] = 1
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    first_db_batch_id, first_api_batch_id, first_env_key = (
+        _complete_persisted_protected_request(db, fake, "بدون نشانه.")
+    )
+    SyncerWorker(
+        db, extractor.cfg, Accounts.single(fake, env="TEST_KEY")
+    )._poll_single_batch_thread(
+        first_db_batch_id, first_api_batch_id, first_env_key
+    )
+    with db.get_session() as session:
+        chunk = session.get(Chunk, chunk_id)
+        assert chunk.status == ChunkStatus.PENDING
+        assert chunk.attempts == 1
+
+    retry_extractor = ExtractorWorker(
+        db,
+        extractor.cfg,
+        Accounts.single(fake, env="TEST_KEY"),
+        "preserve every placeholder exactly",
+    )
+    assert retry_extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    with db.get_session() as session:
+        latest_request = (
+            session.query(TranslationRequest)
+            .order_by(TranslationRequest.request_no.desc())
+            .first()
+        )
+        latest_batch = session.get(APIBatch, latest_request.batch_id)
+        second_db_batch_id, second_api_batch_id, second_env_key = (
+            latest_batch.id,
+            latest_batch.api_batch_id,
+            latest_batch.env_key,
+        )
+    fake.complete(
+        second_api_batch_id,
+        {latest_request.custom_id: "هنوز بدون نشانه."},
+    )
+    del extractor
+    del retry_extractor
+    fresh_syncer = SyncerWorker(
+        db,
+        {
+            "max_chunk_retries": 1,
+            "fail_key": "__TRANSLATION_FAILED__",
+            "postprocess": {"enabled": False},
+        },
+        Accounts.single(fake, env="TEST_KEY"),
+    )
+    fresh_syncer._poll_single_batch_thread(
+        second_db_batch_id, second_api_batch_id, second_env_key
+    )
+    with db.get_session() as session:
+        requests = (
+            session.query(TranslationRequest)
+            .order_by(TranslationRequest.request_no)
+            .all()
+        )
+        chunk = session.get(Chunk, chunk_id)
+        assert [request.status for request in requests] == [
+            TranslationRequestStatus.REJECTED,
+            TranslationRequestStatus.REJECTED,
+        ]
+        assert all(
+            request.validation_reason == "placeholder_missing"
+            for request in requests
+        )
+        assert chunk.status == ChunkStatus.FAILED
+        assert chunk.attempts == 2
+        assert chunk.fa_text == "__TRANSLATION_FAILED__"
+        assert "بدون نشانه" not in chunk.fa_text

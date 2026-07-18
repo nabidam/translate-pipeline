@@ -1,0 +1,35 @@
+Task 8 — isolated rejection, provider errors, and bounded retries
+
+Focused reason-matrix and mixed-batch acceptance:
+
+  uv run pytest -q tests/test_math_journey.py
+
+  ......................................                                   [100%]
+  38 passed in 1.62s
+
+Focused journey/provider/repository regressions and scoped checks:
+
+  uv run pytest -q tests/test_math_journey.py tests/test_translation_requests.py tests/test_pipeline.py
+  .venv/bin/python -m compileall -q worker_syncer.py db_manager.py tests/test_math_journey.py tests/test_translation_requests.py
+  git diff --check
+
+  ........................................................................ [ 97%]
+  ..                                                                       [100%]
+  74 passed in 2.43s
+
+Demonstrated behavior:
+
+- Missing/corrupt manifests and all seven candidate placeholder/target-TeX/
+  restoration violations persist the fixed domain reason as REJECTED.
+- Provider error lines and missing correlated output persist stable
+  PROVIDER_ERROR reasons.
+- Reversed output, duplicate lines, unknown IDs, malformed lines, missing lines,
+  and an error file remain isolated while a valid sibling reaches ACCEPTED and
+  DONE.
+- Rejected candidates never enter fa_text; only the correlated chunk increments
+  attempts and moves to PENDING.
+- A second invalid request processed by a fresh syncer crosses the configured
+  retry bound, becomes terminal FAILED, and stores only the established fail
+  sentinel rather than rejected prose.
+- Logs expose batch/custom ID, stable reason, attempt, and retry/terminal
+  disposition without source text, candidate text, manifest, or raw spans.
