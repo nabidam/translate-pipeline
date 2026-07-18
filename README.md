@@ -135,16 +135,18 @@ rebuild `preprocessed_translations.csv` from the database export before starting
 the daemon; the incremental writer refuses to append metadata rows to the old
 four-column file.
 
-When generating synthetic translations, protect each recognized math span with
-a placeholder, translate only the prose, then restore the original span before
-writing the final training pair. Store the restored TeX—not placeholders—in the
-fine-tuning dataset.
+When generating synthetic translations with math protection enabled, protect
+each recognized literal TeX span with a deterministic placeholder, translate
+only the remaining prose, validate the exact placeholder sequence, then restore
+the original bytes before writing the final training pair. Store restored
+TeX—not placeholders—in the fine-tuning dataset. Protected provider payloads
+contain the masked `target` and `math_contract_version: 1`; they never contain
+raw spans or the durable manifest. With protection disabled, the established
+`protected_math` request shape remains in use for compatibility.
 
-The batch request currently sends parsed spans as `protected_math` alongside
-the untouched source text and instructs the translator to copy them exactly;
-the post-translation parser verifies that promise. It does not replace source
-math with placeholders in transit, so malformed PDF/OCR notation remains
-verbatim rather than being reconstructed.
+Only recognized literal TeX is protected. Compiled-PDF rendered equations that
+are not present as literal TeX cannot be reconstructed or guaranteed by this
+feature.
 
 ### Reapproving chunks rejected by an older gate
 
@@ -355,3 +357,18 @@ Tests cover PDF extraction, domain-directory discovery/mapping,
 quarantine of text-less PDFs, idempotent ingestion, chunking bounds, and
 custom-id round-trips. Design spec:
 `docs/superpowers/specs/2026-07-17-pdf-translation-pipeline-design.md`.
+
+### Math-protection acceptance coverage
+
+The focused suite maps the product acceptance criteria to these named checks:
+
+| Criteria | Named coverage |
+|---|---|
+| AC-K1–K3 | `test_mask_contract_has_closed_plain_and_protected_shapes`, `test_repeated_spans_get_unique_placeholders_and_preserve_surroundings`, `test_collision_advances_to_lowest_safe_namespace` |
+| AC-K4–K6 | `test_every_protected_violation_persists_reason_and_retries_only_chunk`, `test_rejected_retry_becomes_terminal_after_fresh_syncer_restart`, `test_fresh_syncer_restores_exact_persisted_manifest_and_accepts_atomically` |
+| AC-K7–K8 | `test_manifestless_legacy_math_is_accepted_only_on_exact_raw_match`, `test_protected_fanout_validates_each_duplicate_current_source` |
+| AC-V1–V3 | `test_startup_record_has_documented_safe_enabled_version_shape`, `test_absent_or_disabled_protection_preserves_legacy_submission`, `test_enabled_non_math_submission_is_plain_and_durable` |
+| AC-V4–V7 | `test_protected_line_masks_raw_tex_and_never_sends_manifest`, `test_enabled_gate_uses_protection_classifier_for_malformed_tex`, `test_manifestless_legacy_math_is_accepted_only_on_exact_raw_match` |
+| AC-V8–V10 | `test_self_test_parser_boundary_has_deterministic_report_and_exit`, `test_cache_audit_bounds_chunks_and_reports_only_safe_identifiers`, `test_plain_operator_record_has_stable_order_and_meaning` |
+| AC-V11 | The literal-TeX/compiled-PDF limitation documented in this README. |
+| AC-V12 | The documented development verification sequence (`pytest`, both read-only dry runs, and `git diff --check`). |

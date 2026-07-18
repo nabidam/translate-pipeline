@@ -74,8 +74,7 @@ def _recorded_protected_line() -> dict:
                     "content": json.dumps(
                         {
                             "target": (
-                                "The value is "
-                                "__QP_MATH_0123456789abcdef_0000__."
+                                "The value is __QP_MATH_0123456789abcdef_0000__."
                             ),
                             "math_contract_version": 1,
                         },
@@ -175,9 +174,7 @@ def test_plain_enabled_and_disabled_lines_keep_their_contracts():
     enabled_plain = build_protected_batch_line(
         "5", 0, "Ordinary prose.", "gpt-4o-mini", "prompt"
     )
-    enabled_payload = json.loads(
-        enabled_plain["body"]["messages"][1]["content"]
-    )
+    enabled_payload = json.loads(enabled_plain["body"]["messages"][1]["content"])
     assert enabled_payload == {"target": "Ordinary prose."}
 
     disabled = build_batch_line(
@@ -187,9 +184,7 @@ def test_plain_enabled_and_disabled_lines_keep_their_contracts():
         "gpt-4o-mini",
         "prompt",
     )
-    disabled_payload = json.loads(
-        disabled["body"]["messages"][1]["content"]
-    )
+    disabled_payload = json.loads(disabled["body"]["messages"][1]["content"])
     assert disabled_payload == {
         "target": r"The result is \(x = 1\).",
         "protected_math": [r"\(x = 1\)"],
@@ -223,9 +218,11 @@ def test_upload_create_poll_and_download_boundaries_match_v1_shapes():
     }
     assert fake.batches.retrieve(batch.id).status == "validating"
 
-    first_placeholder = json.loads(
-        lines[0]["body"]["messages"][1]["content"]
-    )["target"].split("is ", 1)[1].rstrip(".")
+    first_placeholder = (
+        json.loads(lines[0]["body"]["messages"][1]["content"])["target"]
+        .split("is ", 1)[1]
+        .rstrip(".")
+    )
     fake.complete(
         batch.id,
         {"42:7": f"نتیجه {first_placeholder} است."},
@@ -317,9 +314,7 @@ def test_fake_rejects_invalid_upload_purpose():
 )
 def test_fake_rejects_invalid_batch_creation(endpoint, window, reason):
     fake = FakeOpenAIMessageBatch()
-    uploaded = fake.files.create(
-        file=jsonl_file([_protected_line()]), purpose="batch"
-    )
+    uploaded = fake.files.create(file=jsonl_file([_protected_line()]), purpose="batch")
     with pytest.raises(FakeWireContractError, match=reason):
         fake.batches.create(
             input_file_id=uploaded.id,
@@ -330,9 +325,7 @@ def test_fake_rejects_invalid_batch_creation(endpoint, window, reason):
 
 def test_fake_emits_every_documented_batch_status():
     fake = FakeOpenAIMessageBatch()
-    uploaded = fake.files.create(
-        file=jsonl_file([_protected_line()]), purpose="batch"
-    )
+    uploaded = fake.files.create(file=jsonl_file([_protected_line()]), purpose="batch")
     batch = fake.batches.create(
         input_file_id=uploaded.id,
         endpoint="/v1/chat/completions",
@@ -373,9 +366,7 @@ def test_fake_emits_reverse_missing_duplicate_malformed_and_unknown_lines():
         include_malformed=True,
         include_unknown=True,
     )
-    content = fake.files.content(
-        fake.batches.retrieve(batch.id).output_file_id
-    ).text
+    content = fake.files.content(fake.batches.retrieve(batch.id).output_file_id).text
     output_lines = content.splitlines()
     parsed = [json.loads(line) for line in output_lines[:-1]]
     custom_ids = [line["custom_id"] for line in parsed]
@@ -399,9 +390,7 @@ def test_fake_emits_provider_errors_at_every_boundary(
     operation, status_code, error_type
 ):
     fake = FakeOpenAIMessageBatch()
-    error = make_provider_error(
-        status_code, "provider_code", "provider message"
-    )
+    error = make_provider_error(status_code, "provider_code", "provider message")
     fake.fail_next(operation, error)
     if operation == "files.create":
         call = lambda: fake.files.create(
@@ -560,9 +549,7 @@ def test_effective_config_defaults_safe_and_rejects_unknown_enabled_version():
             }
         )
     assert "__QP_MATH_*__" not in build_system_prompt("FAIL")
-    assert "__QP_MATH_*__" in build_system_prompt(
-        "FAIL", math_contract_version=1
-    )
+    assert "__QP_MATH_*__" in build_system_prompt("FAIL", math_contract_version=1)
 
 
 def test_protected_upload_failure_abandons_envelope_without_result_attempt(
@@ -604,9 +591,7 @@ def _complete_persisted_protected_request(db, fake, candidate):
 def test_fresh_syncer_restores_exact_persisted_manifest_and_accepts_atomically(
     tmp_path,
 ):
-    raw_source = (
-        r"The first result is \(\alpha + 1\), while the second is $y^2$."
-    )
+    raw_source = r"The first result is \(\alpha + 1\), while the second is $y^2$."
     extractor, db, fake, chunk_id = _submission_journey(
         tmp_path,
         raw_source,
@@ -618,26 +603,20 @@ def test_fresh_syncer_restores_exact_persisted_manifest_and_accepts_atomically(
         request = session.query(TranslationRequest).one()
         persisted_manifest = request.manifest_json
         manifest_data = json.loads(persisted_manifest)
-        placeholders = [
-            span["placeholder"] for span in manifest_data["spans"]
-        ]
+        placeholders = [span["placeholder"] for span in manifest_data["spans"]]
     candidate = f"ترجمه {placeholders[0]} سپس {placeholders[1]}."
     expected_fa = r"ترجمه \(\alpha + 1\) سپس $y^2$."
-    db_batch_id, api_batch_id, env_key = (
-        _complete_persisted_protected_request(db, fake, candidate)
+    db_batch_id, api_batch_id, env_key = _complete_persisted_protected_request(
+        db, fake, candidate
     )
 
     # A restart cannot rely on the request-time source cache.
     for cache_file in (tmp_path / "chunks").iterdir():
         cache_file.unlink()
     del extractor
-    fresh_syncer = SyncerWorker(
-        db, cfg, Accounts.single(fake, env="TEST_KEY")
-    )
+    fresh_syncer = SyncerWorker(db, cfg, Accounts.single(fake, env="TEST_KEY"))
     assert (
-        fresh_syncer._poll_single_batch_thread(
-            db_batch_id, api_batch_id, env_key
-        )
+        fresh_syncer._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
         == BatchStatus.COMPLETED
     )
 
@@ -649,9 +628,9 @@ def test_fresh_syncer_restores_exact_persisted_manifest_and_accepts_atomically(
         assert request.resolved_at is not None
         assert chunk.status == ChunkStatus.DONE
         assert chunk.fa_text == expected_fa
-        assert chunk.fa_text.encode("utf-8").find(
-            r"\(\alpha + 1\)".encode("utf-8")
-        ) >= 0
+        assert (
+            chunk.fa_text.encode("utf-8").find(r"\(\alpha + 1\)".encode("utf-8")) >= 0
+        )
         assert b"$y^2$" in chunk.fa_text.encode("utf-8")
         assert "__QP_MATH_" not in chunk.fa_text
 
@@ -673,13 +652,9 @@ def test_acceptance_commit_failure_leaves_request_and_chunk_retryable(
     cfg = extractor.cfg
     with db.get_session() as session:
         request = session.query(TranslationRequest).one()
-        placeholder = json.loads(request.manifest_json)["spans"][0][
-            "placeholder"
-        ]
-    db_batch_id, api_batch_id, env_key = (
-        _complete_persisted_protected_request(
-            db, fake, f"ترجمه {placeholder}."
-        )
+        placeholder = json.loads(request.manifest_json)["spans"][0]["placeholder"]
+    db_batch_id, api_batch_id, env_key = _complete_persisted_protected_request(
+        db, fake, f"ترجمه {placeholder}."
     )
     failing_db = DBManager.__new__(DBManager)
     failing_db.engine = db.engine
@@ -688,16 +663,10 @@ def test_acceptance_commit_failure_leaves_request_and_chunk_retryable(
         class_=_FailingCommitSession,
         expire_on_commit=False,
     )
-    fresh_syncer = SyncerWorker(
-        failing_db, cfg, Accounts.single(fake, env="TEST_KEY")
-    )
+    fresh_syncer = SyncerWorker(failing_db, cfg, Accounts.single(fake, env="TEST_KEY"))
 
-    with pytest.raises(
-        RuntimeError, match="injected acceptance commit failure"
-    ):
-        fresh_syncer._poll_single_batch_thread(
-            db_batch_id, api_batch_id, env_key
-        )
+    with pytest.raises(RuntimeError, match="injected acceptance commit failure"):
+        fresh_syncer._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
     with db.get_session() as session:
         request = session.query(TranslationRequest).one()
         chunk = session.get(Chunk, chunk_id)
@@ -706,13 +675,9 @@ def test_acceptance_commit_failure_leaves_request_and_chunk_retryable(
         assert chunk.status == ChunkStatus.SUBMITTED
         assert chunk.fa_text is None
 
-    healthy_syncer = SyncerWorker(
-        db, cfg, Accounts.single(fake, env="TEST_KEY")
-    )
+    healthy_syncer = SyncerWorker(db, cfg, Accounts.single(fake, env="TEST_KEY"))
     assert (
-        healthy_syncer._poll_single_batch_thread(
-            db_batch_id, api_batch_id, env_key
-        )
+        healthy_syncer._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
         == BatchStatus.COMPLETED
     )
     with db.get_session() as session:
@@ -749,9 +714,7 @@ def test_every_protected_violation_persists_reason_and_retries_only_chunk(
     with db.get_session() as session:
         request = session.query(TranslationRequest).one()
         manifest = json.loads(request.manifest_json)
-        first, second = [
-            span["placeholder"] for span in manifest["spans"]
-        ]
+        first, second = [span["placeholder"] for span in manifest["spans"]]
         if case == "manifest_missing":
             session.execute(sql_text("PRAGMA ignore_check_constraints = ON"))
             session.execute(
@@ -774,9 +737,7 @@ def test_every_protected_violation_persists_reason_and_retries_only_chunk(
     candidates = {
         "manifest_missing": first + second,
         "manifest_corrupt": first + second,
-        "placeholder_unknown": (
-            "__QP_MATH_ffffffffffffffff_9999__" + second
-        ),
+        "placeholder_unknown": ("__QP_MATH_ffffffffffffffff_9999__" + second),
         "placeholder_altered": first.upper() + second,
         "placeholder_missing": first,
         "placeholder_duplicate": first + first + second,
@@ -784,10 +745,8 @@ def test_every_protected_violation_persists_reason_and_retries_only_chunk(
         "target_tex_invented": first + second + r"\(z\)",
         "restoration_mismatch": f"${first}$" + second,
     }
-    db_batch_id, api_batch_id, env_key = (
-        _complete_persisted_protected_request(
-            db, fake, candidates[case]
-        )
+    db_batch_id, api_batch_id, env_key = _complete_persisted_protected_request(
+        db, fake, candidates[case]
     )
     del extractor
     fresh_syncer = SyncerWorker(
@@ -799,9 +758,7 @@ def test_every_protected_violation_persists_reason_and_retries_only_chunk(
         },
         Accounts.single(fake, env="TEST_KEY"),
     )
-    fresh_syncer._poll_single_batch_thread(
-        db_batch_id, api_batch_id, env_key
-    )
+    fresh_syncer._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
     with db.get_session() as session:
         request = session.query(TranslationRequest).one()
         chunk = session.get(Chunk, chunk_id)
@@ -968,9 +925,7 @@ def test_rejected_retry_becomes_terminal_after_fresh_syncer_restart(
     )
     SyncerWorker(
         db, extractor.cfg, Accounts.single(fake, env="TEST_KEY")
-    )._poll_single_batch_thread(
-        first_db_batch_id, first_api_batch_id, first_env_key
-    )
+    )._poll_single_batch_thread(first_db_batch_id, first_api_batch_id, first_env_key)
     with db.get_session() as session:
         chunk = session.get(Chunk, chunk_id)
         assert chunk.status == ChunkStatus.PENDING
@@ -1025,8 +980,7 @@ def test_rejected_retry_becomes_terminal_after_fresh_syncer_restart(
             TranslationRequestStatus.REJECTED,
         ]
         assert all(
-            request.validation_reason == "placeholder_missing"
-            for request in requests
+            request.validation_reason == "placeholder_missing" for request in requests
         )
         assert chunk.status == ChunkStatus.FAILED
         assert chunk.attempts == 2
@@ -1034,14 +988,44 @@ def test_rejected_retry_becomes_terminal_after_fresh_syncer_restart(
         assert "بدون نشانه" not in chunk.fa_text
 
 
+def test_provider_error_exhaustion_becomes_terminal_without_candidate_text(tmp_path):
+    extractor, db, fake, chunk_id = _submission_journey(
+        tmp_path,
+        r"The result is \(x = 1\) in this experiment.",
+        {"enabled": True, "contract_version": 1},
+    )
+    extractor.cfg["max_chunk_retries"] = 0
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    with db.get_session() as session:
+        batch = session.query(APIBatch).one()
+        request = session.query(TranslationRequest).one()
+        db_batch_id, api_batch_id, env_key = (
+            batch.id,
+            batch.api_batch_id,
+            batch.env_key,
+        )
+    fake.complete(api_batch_id, {}, error_ids={request.custom_id})
+
+    SyncerWorker(
+        db, extractor.cfg, Accounts.single(fake, env="TEST_KEY")
+    )._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
+
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        chunk = session.get(Chunk, chunk_id)
+        assert request.status == TranslationRequestStatus.PROVIDER_ERROR
+        assert request.validation_reason == "provider_error"
+        assert chunk.status == ChunkStatus.FAILED
+        assert chunk.attempts == 1
+        assert chunk.fa_text == "__TRANSLATION_FAILED__"
+
+
 @pytest.mark.parametrize("matches", [True, False])
 def test_manifestless_legacy_math_is_accepted_only_on_exact_raw_match(
     tmp_path, caplog, matches
 ):
     raw_source = r"The result is \(x = 1\) in this experiment."
-    extractor, db, fake, chunk_id = _submission_journey(
-        tmp_path, raw_source, None
-    )
+    extractor, db, fake, chunk_id = _submission_journey(tmp_path, raw_source, None)
     assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
     with db.get_session() as session:
         chunk = session.get(Chunk, chunk_id)
@@ -1053,9 +1037,7 @@ def test_manifestless_legacy_math_is_accepted_only_on_exact_raw_match(
             batch.env_key,
         )
     candidate = (
-        r"نتیجه \(x = 1\) معتبر است."
-        if matches
-        else r"نتیجه \(x = 2\) معتبر است."
+        r"نتیجه \(x = 1\) معتبر است." if matches else r"نتیجه \(x = 2\) معتبر است."
     )
     fake.complete(api_batch_id, {custom_id: candidate})
     del extractor
@@ -1070,9 +1052,7 @@ def test_manifestless_legacy_math_is_accepted_only_on_exact_raw_match(
         },
         Accounts.single(fake, env="TEST_KEY"),
     )
-    fresh_syncer._poll_single_batch_thread(
-        db_batch_id, api_batch_id, env_key
-    )
+    fresh_syncer._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
     with db.get_session() as session:
         chunk = session.get(Chunk, chunk_id)
         if matches:
@@ -1101,15 +1081,10 @@ def test_manifestless_legacy_math_is_accepted_only_on_exact_raw_match(
             Accounts.single(fake, env="TEST_KEY"),
             "preserve every placeholder exactly",
         )
-        assert enabled_extractor.run_submission_cycle(
-            date(2026, 7, 18)
-        ) == 1
+        assert enabled_extractor.run_submission_cycle(date(2026, 7, 18)) == 1
         with db.get_session() as session:
             request = session.query(TranslationRequest).one()
-            assert (
-                request.protection_mode
-                == TranslationProtectionMode.PROTECTED
-            )
+            assert request.protection_mode == TranslationProtectionMode.PROTECTED
             assert request.manifest_json is not None
 
 
@@ -1124,9 +1099,7 @@ def test_protected_fanout_validates_each_duplicate_current_source(
     assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
     with db.get_session() as session:
         request = session.query(TranslationRequest).one()
-        placeholder = json.loads(request.manifest_json)["spans"][0][
-            "placeholder"
-        ]
+        placeholder = json.loads(request.manifest_json)["spans"][0]["placeholder"]
         batch = session.query(APIBatch).one()
         db_batch_id, api_batch_id, env_key = (
             batch.id,
@@ -1159,9 +1132,7 @@ def test_protected_fanout_validates_each_duplicate_current_source(
         db, cfg, Accounts.single(fake, env="TEST_KEY")
     )._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
     with db.get_session() as session:
-        canonical, duplicate = [
-            session.get(Chunk, chunk_id) for chunk_id in chunk_ids
-        ]
+        canonical, duplicate = [session.get(Chunk, chunk_id) for chunk_id in chunk_ids]
         assert canonical.status == ChunkStatus.DONE
         assert canonical.fa_text == r"ترجمه مشترک \(x = 1\)."
         if duplicate_matches:
@@ -1173,9 +1144,7 @@ def test_protected_fanout_validates_each_duplicate_current_source(
             assert duplicate.attempts == 0
 
 
-def test_concurrent_duplicate_state_change_makes_fanout_a_noop(
-    tmp_path, monkeypatch
-):
+def test_concurrent_duplicate_state_change_makes_fanout_a_noop(tmp_path, monkeypatch):
     raw_source = r"Shared explanatory prose with \(x = 1\)."
     extractor, db, fake, cfg, chunk_ids = _multi_submission_journey(
         tmp_path, [raw_source, raw_source]
@@ -1183,9 +1152,7 @@ def test_concurrent_duplicate_state_change_makes_fanout_a_noop(
     assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
     with db.get_session() as session:
         request = session.query(TranslationRequest).one()
-        placeholder = json.loads(request.manifest_json)["spans"][0][
-            "placeholder"
-        ]
+        placeholder = json.loads(request.manifest_json)["spans"][0]["placeholder"]
         batch = session.query(APIBatch).one()
         db_batch_id, api_batch_id, env_key = (
             batch.id,
@@ -1210,9 +1177,7 @@ def test_concurrent_duplicate_state_change_makes_fanout_a_noop(
             restored_fa=restored_fa,
         )
 
-    monkeypatch.setattr(
-        DBManager, "conditionally_apply_reused_translation", lose_race
-    )
+    monkeypatch.setattr(DBManager, "conditionally_apply_reused_translation", lose_race)
     fake.complete(
         api_batch_id,
         {custom_id: f"ترجمه مشترک {placeholder}."},
@@ -1222,9 +1187,7 @@ def test_concurrent_duplicate_state_change_makes_fanout_a_noop(
         db, cfg, Accounts.single(fake, env="TEST_KEY")
     )._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
     with db.get_session() as session:
-        canonical, duplicate = [
-            session.get(Chunk, chunk_id) for chunk_id in chunk_ids
-        ]
+        canonical, duplicate = [session.get(Chunk, chunk_id) for chunk_id in chunk_ids]
         assert canonical.status == ChunkStatus.DONE
         assert duplicate.status == ChunkStatus.FAILED
         assert duplicate.fa_text == "__CONCURRENT_RESULT__"

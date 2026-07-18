@@ -139,6 +139,24 @@ def test_supported_delimiters_are_selected_but_currency_is_prose():
     assert result.masked_text.startswith("$5 and $10 remain prices.")
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (r"Adjacent \(x\)\[y\] formulas.", (r"\(x\)", r"\[y\]")),
+        (r"Escaped \$x$ and price $12 remain prose.", ()),
+        (r"Unclosed \(x + 1 and $5 remains prose.", ()),
+        (r"Nested \(f(x_{1}) = \frac{1}{2}\).", (r"\(f(x_{1}) = \frac{1}{2}\)",)),
+    ],
+)
+def test_delimiter_edge_cases_select_only_confident_literal_tex(raw, expected):
+    result = mask(raw)
+    spans = () if result.manifest is None else result.manifest.spans
+    assert tuple(span.raw for span in spans) == expected
+    assert _raw_bytes(
+        _restore(result) if result.manifest else result.masked_text
+    ) == _raw_bytes(raw)
+
+
 def test_repeated_spans_get_unique_placeholders_and_preserve_surroundings():
     raw = r"before \(x\) middle \(x\) after"
     result = mask(raw)
@@ -190,9 +208,9 @@ def test_manifest_json_is_canonical_exact_and_deterministic():
         separators=(",", ":"),
     )
     assert manifest.source_sha256 == hashlib.sha256(raw.encode()).hexdigest()
-    assert manifest.masked_sha256 == hashlib.sha256(
-        first.masked_text.encode()
-    ).hexdigest()
+    assert (
+        manifest.masked_sha256 == hashlib.sha256(first.masked_text.encode()).hexdigest()
+    )
     span = manifest.spans[0]
     assert raw[span.start : span.end] == span.raw
 
@@ -227,9 +245,7 @@ def test_generated_unicode_masking_is_exact_and_deterministic(
     assert first == second
     assert first.manifest is not None
     assert _raw_bytes(_restore(first)) == _raw_bytes(raw)
-    assert all(
-        span.placeholder not in raw for span in first.manifest.spans
-    )
+    assert all(span.placeholder not in raw for span in first.manifest.spans)
     assert len({span.placeholder for span in first.manifest.spans}) == len(
         first.manifest.spans
     )
@@ -394,3 +410,31 @@ def test_generated_accepted_candidate_restores_exact_raw_bytes(
     assert _raw_bytes(restore(candidate, masked.manifest)).endswith(
         _raw_bytes(f"\\({formula}\\)")
     )
+
+
+def test_bounded_generated_inputs_have_linear_span_work_and_exact_bytes(monkeypatch):
+    calls = 0
+    original_is_parser_valid = math_protection._is_parser_valid
+
+    def counted_is_parser_valid(candidate: str) -> bool:
+        nonlocal calls
+        calls += 1
+        return original_is_parser_valid(candidate)
+
+    monkeypatch.setattr(math_protection, "_is_parser_valid", counted_is_parser_valid)
+    small = " ".join(r"prose \(x_%d = %d\)" % (index, index) for index in range(64))
+    large = " ".join(r"prose \(x_%d = %d\)" % (index, index) for index in range(128))
+
+    small_result = mask(small)
+    small_calls = calls
+    large_result = mask(large)
+    large_calls = calls - small_calls
+
+    assert small_result.manifest is not None
+    assert large_result.manifest is not None
+    assert len(small_result.manifest.spans) == 64
+    assert len(large_result.manifest.spans) == 128
+    assert small_calls == 64
+    assert large_calls == 128
+    assert _raw_bytes(_restore(small_result)) == _raw_bytes(small)
+    assert _raw_bytes(_restore(large_result)) == _raw_bytes(large)
