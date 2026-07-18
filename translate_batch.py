@@ -1,5 +1,6 @@
 import json
 
+from math_protection import MaskResult, ProtectionMode, mask
 from preprocess_translations import parse_math_spans
 
 RESPONSE_FORMAT = {
@@ -53,11 +54,34 @@ def parse_custom_id(custom_id):
         raise ValueError(f"Malformed custom_id: {custom_id}")
 
 
-def build_batch_line(corpus_id, chunk_idx, chunk_text, model, system_prompt):
-    protected_math, parse_status = parse_math_spans(chunk_text)
-    payload = {"target": chunk_text}
-    if parse_status == "parsed" and protected_math:
-        payload["protected_math"] = list(protected_math)
+def build_batch_line(
+    corpus_id,
+    chunk_idx,
+    chunk_text,
+    model,
+    system_prompt,
+    *,
+    mask_result: MaskResult | None = None,
+):
+    if mask_result is not None:
+        if (
+            mask_result.mode == ProtectionMode.PROTECTED
+            and mask_result.manifest is None
+        ):
+            raise ValueError("protected mask result requires a manifest")
+        if (
+            mask_result.mode == ProtectionMode.PLAIN
+            and mask_result.masked_text != chunk_text
+        ):
+            raise ValueError("plain mask result must preserve target text")
+        payload = {"target": mask_result.masked_text}
+        if mask_result.mode == ProtectionMode.PROTECTED:
+            payload["math_contract_version"] = 1
+    else:
+        protected_math, parse_status = parse_math_spans(chunk_text)
+        payload = {"target": chunk_text}
+        if parse_status == "parsed" and protected_math:
+            payload["protected_math"] = list(protected_math)
     return {
         "custom_id": build_custom_id(corpus_id, chunk_idx),
         "method": "POST",
@@ -79,6 +103,20 @@ def build_batch_line(corpus_id, chunk_idx, chunk_text, model, system_prompt):
             ],
         },
     }
+
+
+def build_protected_batch_line(
+    corpus_id, chunk_idx, chunk_text, model, system_prompt
+):
+    """Build the enabled v1 line from raw text without exposing its manifest."""
+    return build_batch_line(
+        corpus_id,
+        chunk_idx,
+        chunk_text,
+        model,
+        system_prompt,
+        mask_result=mask(chunk_text),
+    )
 
 
 def write_batch_file(path, lines):

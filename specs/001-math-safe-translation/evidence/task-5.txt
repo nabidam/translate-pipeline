@@ -1,0 +1,24 @@
+Task 5 verification evidence
+
+No repository verify script exists in this expedited cycle. The focused offline
+provider contract suite, existing adapter regressions, and relevant machine
+checks were run instead.
+
+Command:
+uv run pytest -q tests/test_math_journey.py tests/test_pipeline.py
+
+Output:
+........................................                                 [100%]
+40 passed in 1.51s
+
+The contract suite drives files.create, batches.create, batches.retrieve, and
+files.content for both output and error files. It verifies masked protected
+payloads, compatible plain/disabled payloads, strict rejection shapes, every
+documented batch status, reversed/missing/duplicate/malformed/unknown lines,
+and injected HTTP 500, 429, 401, and 404 failures.
+
+Command:
+.venv/bin/python -m compileall -q translate_batch.py tests/fakes.py tests/test_math_journey.py && git diff --check
+
+Output:
+(no output; exit status 0)
