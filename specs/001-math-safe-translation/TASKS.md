@@ -428,6 +428,9 @@ layer = "contract"
 
 ## Task 8 — Isolate rejection, provider errors, and bounded retries
 
+**Done:** `ae4535b` — evidence:
+`specs/001-math-safe-translation/evidence/task-8.txt`
+
 **Objective:** Route every protected/provider failure through the existing
 bounded attempt lifecycle with stable reasons, strict correlation, per-line
 isolation, and restart-safe retry/terminal disposition.
