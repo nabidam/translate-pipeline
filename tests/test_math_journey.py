@@ -7,7 +7,7 @@ from datetime import date
 import openai
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
@@ -25,6 +25,7 @@ from math_protection import mask
 from models import (
     APIBatch,
     Base,
+    BatchStatus,
     Chunk,
     ChunkStatus,
     Document,
@@ -41,6 +42,7 @@ from translate_batch import (
     parse_output_line,
 )
 from worker_extractor import ExtractorWorker, resolve_math_protection_config
+from worker_syncer import SyncerWorker
 
 
 def _protected_line(corpus_id: str = "42", chunk_idx: int = 7) -> dict:
@@ -585,3 +587,137 @@ def test_protected_upload_failure_abandons_envelope_without_result_attempt(
         assert chunk.batch_id is None
         assert chunk.attempts == 0
         assert session.query(APIBatch).count() == 0
+
+
+def _complete_persisted_protected_request(db, fake, candidate):
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        batch = session.query(APIBatch).one()
+        custom_id = request.custom_id
+        db_batch_id = batch.id
+        api_batch_id = batch.api_batch_id
+        env_key = batch.env_key
+    fake.complete(api_batch_id, {custom_id: candidate})
+    return db_batch_id, api_batch_id, env_key
+
+
+def test_fresh_syncer_restores_exact_persisted_manifest_and_accepts_atomically(
+    tmp_path,
+):
+    raw_source = (
+        r"The first result is \(\alpha + 1\), while the second is $y^2$."
+    )
+    extractor, db, fake, chunk_id = _submission_journey(
+        tmp_path,
+        raw_source,
+        {"enabled": True, "contract_version": 1},
+    )
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    cfg = extractor.cfg
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        persisted_manifest = request.manifest_json
+        manifest_data = json.loads(persisted_manifest)
+        placeholders = [
+            span["placeholder"] for span in manifest_data["spans"]
+        ]
+    candidate = f"ترجمه {placeholders[0]} سپس {placeholders[1]}."
+    expected_fa = r"ترجمه \(\alpha + 1\) سپس $y^2$."
+    db_batch_id, api_batch_id, env_key = (
+        _complete_persisted_protected_request(db, fake, candidate)
+    )
+
+    # A restart cannot rely on the request-time source cache.
+    for cache_file in (tmp_path / "chunks").iterdir():
+        cache_file.unlink()
+    del extractor
+    fresh_syncer = SyncerWorker(
+        db, cfg, Accounts.single(fake, env="TEST_KEY")
+    )
+    assert (
+        fresh_syncer._poll_single_batch_thread(
+            db_batch_id, api_batch_id, env_key
+        )
+        == BatchStatus.COMPLETED
+    )
+
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        chunk = session.get(Chunk, chunk_id)
+        assert request.manifest_json == persisted_manifest
+        assert request.status == TranslationRequestStatus.ACCEPTED
+        assert request.resolved_at is not None
+        assert chunk.status == ChunkStatus.DONE
+        assert chunk.fa_text == expected_fa
+        assert chunk.fa_text.encode("utf-8").find(
+            r"\(\alpha + 1\)".encode("utf-8")
+        ) >= 0
+        assert b"$y^2$" in chunk.fa_text.encode("utf-8")
+        assert "__QP_MATH_" not in chunk.fa_text
+
+
+class _FailingCommitSession(Session):
+    def commit(self):
+        raise RuntimeError("injected acceptance commit failure")
+
+
+def test_acceptance_commit_failure_leaves_request_and_chunk_retryable(
+    tmp_path,
+):
+    extractor, db, fake, chunk_id = _submission_journey(
+        tmp_path,
+        r"The result is \(x = 1\) in this experiment.",
+        {"enabled": True, "contract_version": 1},
+    )
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    cfg = extractor.cfg
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        placeholder = json.loads(request.manifest_json)["spans"][0][
+            "placeholder"
+        ]
+    db_batch_id, api_batch_id, env_key = (
+        _complete_persisted_protected_request(
+            db, fake, f"ترجمه {placeholder}."
+        )
+    )
+    failing_db = DBManager.__new__(DBManager)
+    failing_db.engine = db.engine
+    failing_db.SessionLocal = sessionmaker(
+        bind=db.engine,
+        class_=_FailingCommitSession,
+        expire_on_commit=False,
+    )
+    fresh_syncer = SyncerWorker(
+        failing_db, cfg, Accounts.single(fake, env="TEST_KEY")
+    )
+
+    with pytest.raises(
+        RuntimeError, match="injected acceptance commit failure"
+    ):
+        fresh_syncer._poll_single_batch_thread(
+            db_batch_id, api_batch_id, env_key
+        )
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        chunk = session.get(Chunk, chunk_id)
+        assert request.status == TranslationRequestStatus.SUBMITTED
+        assert request.resolved_at is None
+        assert chunk.status == ChunkStatus.SUBMITTED
+        assert chunk.fa_text is None
+
+    healthy_syncer = SyncerWorker(
+        db, cfg, Accounts.single(fake, env="TEST_KEY")
+    )
+    assert (
+        healthy_syncer._poll_single_batch_thread(
+            db_batch_id, api_batch_id, env_key
+        )
+        == BatchStatus.COMPLETED
+    )
+    with db.get_session() as session:
+        assert (
+            session.query(TranslationRequest).one().status
+            == TranslationRequestStatus.ACCEPTED
+        )
+        assert session.get(Chunk, chunk_id).status == ChunkStatus.DONE

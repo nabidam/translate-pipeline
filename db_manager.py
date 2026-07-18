@@ -200,6 +200,40 @@ class DBManager:
             session.commit()
             return len(requests)
 
+    def apply_accepted_translation_result(
+        self,
+        session,
+        *,
+        request_id: int,
+        restored_fa: str,
+    ) -> Chunk:
+        """Stage accepted request and chunk state in the caller's transaction."""
+        request = session.execute(
+            select(TranslationRequest)
+            .where(TranslationRequest.id == request_id)
+            .with_for_update()
+        ).scalar_one()
+        if request.status != TranslationRequestStatus.SUBMITTED:
+            raise ValueError("translation request must be submitted")
+        chunk = session.execute(
+            select(Chunk)
+            .where(Chunk.id == request.chunk_id)
+            .with_for_update()
+        ).scalar_one()
+        if (
+            chunk.status != ChunkStatus.SUBMITTED
+            or chunk.batch_id != request.batch_id
+        ):
+            raise ValueError(
+                "accepted translation requires its submitted canonical chunk"
+            )
+        request.status = TranslationRequestStatus.ACCEPTED
+        request.validation_reason = None
+        request.resolved_at = datetime.now(timezone.utc)
+        chunk.status = ChunkStatus.DONE
+        chunk.fa_text = restored_fa
+        return chunk
+
     def reset_submitting_chunks(self) -> int:
         """Recover chunks orphaned in SUBMITTING by a crash mid-submission.
 

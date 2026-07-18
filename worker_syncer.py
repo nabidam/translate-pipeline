@@ -3,7 +3,25 @@ import logging
 import openai
 from sqlalchemy import text
 from db_manager import DBManager
-from models import Chunk, ChunkStatus, APIBatch, BatchStatus, Document, DocumentStatus
+from math_protection import (
+    ManifestV1,
+    ParseStatus,
+    SpanConfidence,
+    SpanRecord,
+    restore,
+    validate_protected,
+)
+from models import (
+    APIBatch,
+    BatchStatus,
+    Chunk,
+    ChunkStatus,
+    Document,
+    DocumentStatus,
+    TranslationProtectionMode,
+    TranslationRequest,
+    TranslationRequestStatus,
+)
 from translate_accounts import Accounts
 from translate_batch import parse_output_line, parse_custom_id
 from translation_postprocess import TranslationPostprocessor
@@ -12,6 +30,66 @@ from translate_batch import with_api_retry
 from chunk_cache import cache_path, load_chunk_texts
 
 logger = logging.getLogger("worker_syncer")
+
+
+def _load_manifest_v1(manifest_json):
+    """Parse the persisted closed v1 shape without repairing any field."""
+    if not isinstance(manifest_json, str):
+        raise ValueError("manifest_missing")
+    try:
+        data = json.loads(manifest_json)
+        if not isinstance(data, dict) or set(data) != {
+            "version",
+            "strategy",
+            "source_sha256",
+            "masked_sha256",
+            "namespace",
+            "parse_status",
+            "spans",
+        }:
+            raise ValueError("manifest_corrupt")
+        if not isinstance(data["spans"], list):
+            raise ValueError("manifest_corrupt")
+        spans = []
+        for item in data["spans"]:
+            if not isinstance(item, dict) or set(item) != {
+                "ordinal",
+                "placeholder",
+                "raw",
+                "start",
+                "end",
+                "confidence",
+            }:
+                raise ValueError("manifest_corrupt")
+            spans.append(
+                SpanRecord(
+                    ordinal=item["ordinal"],
+                    placeholder=item["placeholder"],
+                    raw=item["raw"],
+                    start=item["start"],
+                    end=item["end"],
+                    confidence=SpanConfidence(item["confidence"]),
+                )
+            )
+        manifest = ManifestV1(
+            version=data["version"],
+            strategy=data["strategy"],
+            source_sha256=data["source_sha256"],
+            masked_sha256=data["masked_sha256"],
+            namespace=data["namespace"],
+            parse_status=ParseStatus(data["parse_status"]),
+            spans=tuple(spans),
+        )
+    except (
+        json.JSONDecodeError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ValueError("manifest_corrupt") from exc
+    if manifest.to_json() != manifest_json:
+        raise ValueError("manifest_corrupt")
+    return manifest
 
 
 class SyncerWorker:
@@ -177,6 +255,14 @@ class SyncerWorker:
         # Fetch all chunks for this batch in exactly ONE query.
         batch_chunks = session.query(Chunk).filter_by(batch_id=batch.id).all()
         chunk_map = {(str(c.document_id), int(c.chunk_idx)): c for c in batch_chunks}
+        batch_requests = (
+            session.query(TranslationRequest)
+            .filter(TranslationRequest.batch_id == batch.id)
+            .all()
+        )
+        request_map = {
+            request.custom_id: request for request in batch_requests
+        }
 
         max_retries = self.cfg.get("max_chunk_retries", 3)
         resolved_count = 0
@@ -195,6 +281,10 @@ class SyncerWorker:
                     continue
 
                 try:  # one bad line must not roll back the batch
+                    output = json.loads(line)
+                    custom_id = output.get("custom_id")
+                    if not isinstance(custom_id, str):
+                        continue
                     corpus_id, idx, fa = parse_output_line(
                         line, self.cfg.get("fail_key", "__TRANSLATION_FAILED__")
                     )
@@ -203,6 +293,13 @@ class SyncerWorker:
                     if not chunk:
                         continue
 
+                    request = request_map.get(custom_id)
+                    if batch_requests and (
+                        request is None
+                        or request.status
+                        != TranslationRequestStatus.SUBMITTED
+                    ):
+                        continue
                     if fa is None or fa == self.cfg.get("fail_key"):
                         chunk.attempts += 1
                         if chunk.attempts > max_retries:
@@ -212,12 +309,46 @@ class SyncerWorker:
                             chunk.status = ChunkStatus.PENDING
                             chunk.batch_id = None
                     else:
-                        chunk.status = ChunkStatus.DONE
-                        chunk.fa_text = fa
+                        if (
+                            request is not None
+                            and request.protection_mode
+                            == TranslationProtectionMode.PROTECTED
+                        ):
+                            manifest = _load_manifest_v1(
+                                request.manifest_json
+                            )
+                            validation = validate_protected(fa, manifest)
+                            if not validation.accepted:
+                                continue
+                            restored_fa = restore(fa, manifest)
+                            chunk = self.db.apply_accepted_translation_result(
+                                session,
+                                request_id=request.id,
+                                restored_fa=restored_fa,
+                            )
+                            logger.info(
+                                "translation_result_accepted batch=%s "
+                                "custom_id=%s protection_mode=protected",
+                                batch.api_batch_id,
+                                custom_id,
+                            )
+                        elif request is not None:
+                            chunk = self.db.apply_accepted_translation_result(
+                                session,
+                                request_id=request.id,
+                                restored_fa=fa,
+                            )
+                        else:
+                            chunk.status = ChunkStatus.DONE
+                            chunk.fa_text = fa
                         # Fan out to approved duplicates that waited while this
                         # canonical source was in flight. They are durable DONE
                         # rows and are exported in the same postprocess pass.
-                        if chunk.source_hash:
+                        if (
+                            request is None
+                            or request.protection_mode
+                            != TranslationProtectionMode.PROTECTED
+                        ) and chunk.source_hash:
                             waiting = (
                                 session.query(Chunk)
                                 .filter(
