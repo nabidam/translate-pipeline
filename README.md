@@ -140,6 +140,28 @@ a placeholder, translate only the prose, then restore the original span before
 writing the final training pair. Store the restored TeX—not placeholders—in the
 fine-tuning dataset.
 
+The batch request currently sends parsed spans as `protected_math` alongside
+the untouched source text and instructs the translator to copy them exactly;
+the post-translation parser verifies that promise. It does not replace source
+math with placeholders in transit, so malformed PDF/OCR notation remains
+verbatim rather than being reconstructed.
+
+### Reapproving chunks rejected by an older gate
+
+Use the read-only scan first. It finds only PENDING chunks with `approved=false`
+that now pass the current source gate:
+
+```bash
+uv run python reapprove_rejected_chunks.py
+```
+
+After reviewing its counts and sample IDs, reset those candidates for the
+normal approver (which reruns the current gate and optional approval LLM):
+
+```bash
+uv run python reapprove_rejected_chunks.py --apply
+```
+
 ## Running
 
 Before first running a checkout upgraded to source-level deduplication, migrate

@@ -1,5 +1,7 @@
 import json
 
+from preprocess_translations import parse_math_spans
+
 RESPONSE_FORMAT = {
     "type": "json_schema",
     "json_schema": {
@@ -28,6 +30,7 @@ Requirements:
 - Do not summarize, explain, add claims, omit meaningful content, or silently repair missing content.
 - Use formal, fluent Persian and consistent scientific terminology.
 - Preserve citations, equations, variables, units, URLs, DOIs, code, chemical formulas, established abbreviations, and Latin scientific names.
+- When `protected_math` is present, copy every listed span into `fa` exactly once, byte-for-byte: do not translate, reformat, normalize, repair, or move its delimiters, commands, variables, numbers, or whitespace.
 - Preserve headings, paragraph boundaries, lists, tables, and meaningful line breaks.
 - Translate every meaningful paragraph and retain every non-prose span from the target. Never return only a summary, excerpt, or first section of the target.
 - Do not infer, correct, complete, or re-typeset OCR-corrupted equations, symbols, notation, tables, URLs, or DOIs. Translate readable prose around them and retain an uninterpretable span verbatim.
@@ -51,6 +54,10 @@ def parse_custom_id(custom_id):
 
 
 def build_batch_line(corpus_id, chunk_idx, chunk_text, model, system_prompt):
+    protected_math, parse_status = parse_math_spans(chunk_text)
+    payload = {"target": chunk_text}
+    if parse_status == "parsed" and protected_math:
+        payload["protected_math"] = list(protected_math)
     return {
         "custom_id": build_custom_id(corpus_id, chunk_idx),
         "method": "POST",
@@ -64,7 +71,7 @@ def build_batch_line(corpus_id, chunk_idx, chunk_text, model, system_prompt):
                 {
                     "role": "user",
                     "content": json.dumps(
-                        {"target": chunk_text},
+                        payload,
                         ensure_ascii=False,
                         separators=(",", ":"),
                     ),

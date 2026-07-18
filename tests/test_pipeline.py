@@ -3,6 +3,7 @@ import sys
 import types
 import copy
 import csv
+import json
 
 import pytest
 from sqlalchemy import create_engine
@@ -72,6 +73,12 @@ def test_batch_line_shape():
     line = build_batch_line("5", 0, "Hello world.", "gpt-4o-mini", "prompt")
     assert line["custom_id"] == "5:0"
     assert line["body"]["model"] == "gpt-4o-mini"
+
+
+def test_batch_line_includes_parser_validated_protected_math():
+    line = build_batch_line("5", 0, r"The result is \(x = 1\).", "gpt-4o-mini", "prompt")
+    payload = json.loads(line["body"]["messages"][1]["content"])
+    assert payload["protected_math"] == [r"\(x = 1\)"]
 
 
 def test_split_respects_max_chars():
@@ -311,6 +318,54 @@ def test_postprocessor_refuses_to_append_math_metadata_to_legacy_clean_csv(tmp_p
             [{"id": "1:0", "en": "a", "fa": "ب", "domain": "Physics"}],
             pp.OUTPUT_COLUMNS,
         )
+
+
+def test_reapproval_dry_run_selects_only_chunks_passing_current_gate(tmp_path):
+    from reapprove_rejected_chunks import find_candidates, reapprove
+
+    db = FakeDB()
+    with db.get_session() as session:
+        document = Document(rel_path="physics/a.pdf", sha256="a", domain="Physics")
+        session.add(document)
+        session.flush()
+        session.add_all(
+            [
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=0,
+                    domain="Physics",
+                    status=ChunkStatus.PENDING,
+                    approved=False,
+                ),
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=1,
+                    domain="Physics",
+                    status=ChunkStatus.PENDING,
+                    approved=False,
+                ),
+            ]
+        )
+        session.commit()
+        document_id = document.id
+
+    (tmp_path / f"doc_{document_id}.chunks.jsonl").write_text(
+        json.dumps(
+            {"corpus_id": str(document_id), "chunks": ["Useful scientific prose.", r"\(x = 1\)"]}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ids, counts, _ = find_candidates(
+        db, str(tmp_path), pp.load_config("preprocess_translations.yaml")
+    )
+    assert len(ids) == 1
+    assert counts["passes_current_gate"] == 1
+    assert counts["math_only"] == 1
+    assert reapprove(db, ids) == 1
+    with db.get_session() as session:
+        approvals = [chunk.approved for chunk in session.query(Chunk).order_by(Chunk.chunk_idx)]
+    assert approvals == [None, False]
 
 
 def test_preprocess_writes_math_audit_columns(tmp_path):
