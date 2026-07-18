@@ -1,5 +1,5 @@
 ---
-status: draft
+status: gate-passed
 ---
 
 # Product Requirements: Math-Safe Scientific Translation

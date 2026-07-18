@@ -1,0 +1,99 @@
+# Engineering Conventions
+
+## Scope and automation
+
+Keep the flat Python repository and CPython 3.11 compatibility. Task 0 must put
+machine-checkable rules in Ruff/mypy configuration rather than repeating them
+here: import order, formatting, unused code, unsafe broad exceptions, and type
+errors at new public boundaries. Prose below covers architectural intent that a
+linter cannot infer.
+
+## Naming and boundaries
+
+- Modules, functions, variables, event keys, and validation reasons use
+  `snake_case`; classes and dataclasses use `PascalCase`; constants use
+  `UPPER_SNAKE_CASE`.
+- Stable external/internal reason strings are lowercase identifiers and are
+  append-only after release.
+- `math_protection.py` owns all span, manifest, placeholder, validation,
+  restoration, and formula-only logic. Workers orchestrate I/O and disposition;
+  they never reproduce domain rules.
+- `operator_output.py` owns semantic terminal/report tokens and formatting.
+  Domain code returns structured data and never formats operator messages.
+- Private helpers start with `_`. Add a new public abstraction only when two
+  real callers need the same contract.
+
+## Folder and dependency rules
+
+- Production modules stay at repository root; tests live in `tests/` and mirror
+  module names.
+- Pure domain modules may import only the standard library and `pylatexenc`.
+- Dry-run code may import the protection core, read-only cache iteration, report
+  formatting, argparse/JSON/hashing, and nothing that initializes persistence,
+  workers, dotenv, HTTP, or provider clients.
+- Migrations are explicit idempotent root scripts matching the current project
+  style. Do not introduce a migration framework in this cycle.
+- Tests may import shared fakes from `tests/fakes.py`; production modules must
+  never import from `tests`.
+
+## Types and data
+
+- Use frozen dataclasses and enums for closed domain results; use `None` only
+  where absence is part of the contract.
+- Parse persisted/provider data into a closed typed shape at the boundary.
+  Reject extra or malformed manifest fields before domain use.
+- Preserve raw source as `str`; byte-identical means equality after UTF-8
+  encoding. Never normalize protected slices.
+- Canonical manifest JSON uses sorted keys and compact separators. Persist the
+  request-time value once; never reconstruct or repair it.
+
+## Error handling and observability
+
+- Expected unsafe content returns a structured result with one stable primary
+  reason. Programming errors and impossible internal states raise a narrow typed
+  exception.
+- Catch exceptions only where the caller can add disposition: request,
+  transaction, provider line, batch, or process. Preserve sibling-line
+  isolation.
+- Acceptance/rejection updates the request and chunk in one transaction. Failed
+  commits leave retryable durable state, never partial `DONE`.
+- Use parameterized logging with stable event/reason keys and identifiers.
+  Never log secrets, full source/target text, provider bodies, manifest JSON, or
+  raw protected spans.
+
+## Test strategy
+
+| Layer | Verifies | Framework/harness |
+|---|---|---|
+| `[unit]` | Pure examples, properties, precedence, parsing, formatting, argument validation | `pytest`, Hypothesis |
+| `[integration]` | SQLAlchemy state, atomicity, restart, retry, legacy/reuse, disabled compatibility | `pytest`, SQLite `FakeDB`, temporary directories |
+| `[contract]` | OpenAI Message Batch v1 shapes and forbidden dry-run dependencies | `pytest`, `FakeOpenAIMessageBatch`, import/write/network sentinels |
+| `[e2e@final]` | UX F1–F4 through real workers and production composition seams | `pytest` journey tests using `FakeDB`, retained temp artifacts, `FakeOpenAIMessageBatch` |
+
+Test names describe behavior (`test_invalid_cached_math_is_not_fanned_out`).
+One test owns one reason for failure. Prefer real domain functions and adapters;
+mock only I/O seams, clocks, and fault injection. Every bug fix begins with a
+failing regression. Generated cases use fixed profiles/bounds and must be
+reproducible.
+
+Focused tests may run during implementation. The one full completion sequence
+is:
+
+```bash
+uv run pytest -q
+uv run python math_protection_dryrun.py --self-test
+uv run python math_protection_dryrun.py --chunks-dir translate_chunks --limit 1000
+git diff --check
+```
+
+There is no demo gate, manual walkthrough, or live-provider canary.
+
+## Commits and changes
+
+- Use imperative Conventional Commit subjects: `feat:`, `fix:`, `test:`,
+  `docs:`, `refactor:`, or `chore:`.
+- Keep one coherent plan chunk per commit when practical; never mix unrelated
+  cleanup or generated artifacts.
+- Preserve backward compatibility behind the feature flag. A changed contract
+  requires synchronized updates to SPEC, PRD, UX, ARCHITECTURE, PLAN, tests, and
+  operator documentation before implementation continues.
