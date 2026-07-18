@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import create_engine, select, update, func, or_
+from sqlalchemy import and_, create_engine, select, update, func, or_
 from sqlalchemy.orm import aliased, sessionmaker
 from models import (
     APIBatch,
@@ -19,7 +19,7 @@ logger = logging.getLogger("db_manager")
 
 class DBManager:
     def __init__(self, db_url: str):
-        logger.info(f"Creating database engine (pool_size=20, max_overflow=10)")
+        logger.info("Creating database engine (pool_size=20, max_overflow=10)")
         # Pool size accommodates your max concurrent workers
         self.engine = create_engine(db_url, pool_size=20, max_overflow=10)
         self.SessionLocal = sessionmaker(
@@ -297,7 +297,7 @@ class DBManager:
             .where(
                 Chunk.id == chunk_id,
                 Chunk.status == ChunkStatus.PENDING,
-                Chunk.approved == True,
+                Chunk.approved.is_(True),
             )
             .values(status=ChunkStatus.DONE, fa_text=restored_fa)
         )
@@ -357,7 +357,7 @@ class DBManager:
             logger.debug(f"Locking pending chunks: Phase 1 (fresh, limit={limit})")
             fresh_conditions = [
                 Chunk.status == ChunkStatus.PENDING,
-                Chunk.approved == True,
+                Chunk.approved.is_(True),
                 Chunk.attempts == 0,
             ]
             active_duplicate = aliased(Chunk)
@@ -372,10 +372,46 @@ class DBManager:
                 )
                 .exists()
             )
+            earlier_fresh_duplicate = aliased(Chunk)
+            earlier_fresh_duplicate_exists = (
+                select(earlier_fresh_duplicate.id)
+                .where(
+                    earlier_fresh_duplicate.source_hash == Chunk.source_hash,
+                    earlier_fresh_duplicate.id < Chunk.id,
+                    earlier_fresh_duplicate.status == ChunkStatus.PENDING,
+                    earlier_fresh_duplicate.approved.is_(True),
+                    earlier_fresh_duplicate.attempts == 0,
+                )
+                .exists()
+            )
+            if excluded_domains:
+                earlier_fresh_duplicate_exists = (
+                    select(earlier_fresh_duplicate.id)
+                    .where(
+                        earlier_fresh_duplicate.source_hash == Chunk.source_hash,
+                        earlier_fresh_duplicate.id < Chunk.id,
+                        earlier_fresh_duplicate.status == ChunkStatus.PENDING,
+                        earlier_fresh_duplicate.approved.is_(True),
+                        earlier_fresh_duplicate.attempts == 0,
+                        or_(
+                            earlier_fresh_duplicate.domain.is_(None),
+                            ~earlier_fresh_duplicate.domain.in_(excluded_domains),
+                        ),
+                    )
+                    .exists()
+                )
             # A duplicate source waits for the in-flight canonical request.
-            # NULL hashes are retained for pre-migration rows.
+            # Select only one canonical hash per input file.  Otherwise the
+            # extractor would lock 5,000 rows and silently omit same-source
+            # followers while producing the JSONL.
             fresh_conditions.append(
-                or_(Chunk.source_hash.is_(None), ~active_duplicate_exists)
+                and_(
+                    or_(Chunk.source_hash.is_(None), ~active_duplicate_exists),
+                    or_(
+                        Chunk.source_hash.is_(None),
+                        ~earlier_fresh_duplicate_exists,
+                    ),
+                )
             )
             if domain_filter is not None:
                 fresh_conditions.append(domain_filter)
@@ -393,11 +429,45 @@ class DBManager:
                 logger.debug(
                     f"Locking pending chunks: Phase 2 (retries, limit={limit})"
                 )
+                earlier_retry_duplicate = aliased(Chunk)
+                earlier_retry_duplicate_exists = (
+                    select(earlier_retry_duplicate.id)
+                    .where(
+                        earlier_retry_duplicate.source_hash == Chunk.source_hash,
+                        earlier_retry_duplicate.id < Chunk.id,
+                        earlier_retry_duplicate.status == ChunkStatus.PENDING,
+                        earlier_retry_duplicate.approved.is_(True),
+                        earlier_retry_duplicate.attempts > 0,
+                    )
+                    .exists()
+                )
+                if excluded_domains:
+                    earlier_retry_duplicate_exists = (
+                        select(earlier_retry_duplicate.id)
+                        .where(
+                            earlier_retry_duplicate.source_hash == Chunk.source_hash,
+                            earlier_retry_duplicate.id < Chunk.id,
+                            earlier_retry_duplicate.status == ChunkStatus.PENDING,
+                            earlier_retry_duplicate.approved.is_(True),
+                            earlier_retry_duplicate.attempts > 0,
+                            or_(
+                                earlier_retry_duplicate.domain.is_(None),
+                                ~earlier_retry_duplicate.domain.in_(excluded_domains),
+                            ),
+                        )
+                        .exists()
+                    )
                 retry_conditions = [
                     Chunk.status == ChunkStatus.PENDING,
-                    Chunk.approved == True,
+                    Chunk.approved.is_(True),
                     Chunk.attempts > 0,
-                    or_(Chunk.source_hash.is_(None), ~active_duplicate_exists),
+                    and_(
+                        or_(Chunk.source_hash.is_(None), ~active_duplicate_exists),
+                        or_(
+                            Chunk.source_hash.is_(None),
+                            ~earlier_retry_duplicate_exists,
+                        ),
+                    ),
                 ]
                 if domain_filter is not None:
                     retry_conditions.append(domain_filter)

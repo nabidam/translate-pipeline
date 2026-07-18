@@ -4,6 +4,7 @@ import threading
 import logging
 from datetime import datetime
 import openai
+from sqlalchemy.orm import aliased
 from db_manager import DBManager
 from math_protection import validate_restored_candidate
 from models import (
@@ -112,12 +113,16 @@ class ExtractorWorker:
             logger.info(
                 "Submission skipping capped domains: %s", sorted(blocked_domains)
             )
+        reused_count = self._apply_completed_reuses(
+            limit=self.cfg["chunks_per_batch_file"],
+            excluded_domains=blocked_domains,
+        )
         chunks = self.db.lock_pending_chunks(
             limit=self.cfg["chunks_per_batch_file"],
             excluded_domains=blocked_domains,
         )
         if not chunks:
-            return 0
+            return reused_count
 
         logger.info(f"Locked {len(chunks)} chunks for submission.")
 
@@ -484,6 +489,63 @@ class ExtractorWorker:
                 os.remove(batch_path)
                 logger.debug(f"Cleaned up batch file: {batch_path}")
             return 0
+
+    def _apply_completed_reuses(self, *, limit, excluded_domains):
+        """Complete approved cache hits before reserving API request slots."""
+        canonical = aliased(Chunk)
+        with self.db.get_session() as session:
+            query = session.query(Chunk, canonical.fa_text).join(
+                canonical,
+                canonical.source_hash == Chunk.source_hash,
+            ).filter(
+                Chunk.status == ChunkStatus.PENDING,
+                Chunk.approved.is_(True),
+                Chunk.source_hash.is_not(None),
+                canonical.id != Chunk.id,
+                canonical.status == ChunkStatus.DONE,
+                canonical.fa_text.is_not(None),
+                canonical.fa_text != self.cfg["fail_key"],
+            )
+            if excluded_domains:
+                query = query.filter(
+                    (Chunk.domain.is_(None)) | (~Chunk.domain.in_(excluded_domains))
+                )
+            candidates = query.order_by(Chunk.id, canonical.id).limit(limit).all()
+
+            cache_by_document = {}
+            records = []
+            resolved_ids = set()
+            for chunk, canonical_fa in candidates:
+                if chunk.id in resolved_ids:
+                    continue
+                texts = cache_by_document.get(chunk.document_id)
+                if texts is None:
+                    texts = load_chunk_texts(
+                        cache_path(self.cfg.get("chunks_dir", "translate_chunks"), chunk.document_id)
+                    )
+                    cache_by_document[chunk.document_id] = texts
+                source = texts.get(chunk.corpus_id, [])
+                en_text = source[chunk.chunk_idx] if chunk.chunk_idx < len(source) else None
+                validation = (
+                    validate_restored_candidate(en_text, canonical_fa)
+                    if en_text is not None
+                    else None
+                )
+                if validation is None or not validation.accepted:
+                    continue
+                chunk.status = ChunkStatus.DONE
+                chunk.fa_text = canonical_fa
+                resolved_ids.add(chunk.id)
+                records.append(
+                    {"id": f"{chunk.document_id}:{chunk.chunk_idx}", "en": en_text,
+                     "fa": canonical_fa, "domain": chunk.domain}
+                )
+            session.commit()
+
+        if records:
+            self.postprocessor.process(records)
+            logger.info("Applied %d completed translation cache hit(s) before submission", len(records))
+        return len(records)
 
     def _safely_fail_chunks_in_db(self, failed_chunk_ids):
         if not failed_chunk_ids:

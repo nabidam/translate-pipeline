@@ -320,6 +320,21 @@ def test_postprocessor_refuses_to_append_math_metadata_to_legacy_clean_csv(tmp_p
         )
 
 
+def test_postprocessor_append_is_idempotent_per_chunk_id(tmp_path):
+    from translation_postprocess import RAW_FIELDS, TranslationPostprocessor
+
+    path = tmp_path / "translations.csv"
+    postprocessor = TranslationPostprocessor({"postprocess": {}})
+    first = {"id": "1:0", "en": "same source", "fa": "ترجمه", "domain": "Physics"}
+    same_id = {"id": "1:0", "en": "changed source", "fa": "ترجمه دیگر", "domain": "Physics"}
+    different_id = {"id": "2:0", "en": "same source", "fa": "ترجمه", "domain": "Materials Science"}
+
+    assert postprocessor._append_rows(str(path), [first], RAW_FIELDS) == [first]
+    assert postprocessor._append_rows(str(path), [same_id, different_id], RAW_FIELDS) == [different_id]
+    with path.open(newline="", encoding="utf-8-sig") as source:
+        assert [row["id"] for row in csv.DictReader(source)] == ["1:0", "2:0"]
+
+
 def test_reapproval_dry_run_selects_only_chunks_passing_current_gate(tmp_path):
     from reapprove_rejected_chunks import find_candidates, reapprove
 
@@ -423,6 +438,118 @@ def test_pending_duplicate_waits_for_inflight_source_hash():
     from db_manager import DBManager
 
     assert DBManager.lock_pending_chunks(db, limit=10) == []
+
+
+def test_lock_pending_chunks_selects_one_canonical_request_per_source_hash():
+    from db_manager import DBManager
+
+    db = FakeDB()
+    with db.get_session() as session:
+        document = Document(rel_path="physics/b.pdf", sha256="canonical", domain="Physics")
+        session.add(document)
+        session.flush()
+        session.add_all(
+            [
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=index,
+                    domain="Physics",
+                    source_hash="duplicate" if index < 2 else "unique",
+                    approved=True,
+                    status=ChunkStatus.PENDING,
+                )
+                for index in range(3)
+            ]
+        )
+        session.commit()
+
+    locked = DBManager.lock_pending_chunks(db, limit=10)
+    assert [chunk.chunk_idx for chunk in locked] == [0, 2]
+    with db.get_session() as session:
+        duplicate = session.query(Chunk).filter_by(chunk_idx=1).one()
+        assert duplicate.status == ChunkStatus.PENDING
+
+
+def test_completed_reuse_is_applied_before_request_slots_are_locked(tmp_path):
+    from worker_extractor import ExtractorWorker
+    from db_manager import DBManager
+
+    db = FakeDB()
+    with db.get_session() as session:
+        document = Document(rel_path="physics/c.pdf", sha256="reuse", domain="Physics")
+        session.add(document)
+        session.flush()
+        session.add_all(
+            [
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=0,
+                    domain="Physics",
+                    source_hash=en_dedup_hash("already translated"),
+                    approved=True,
+                    status=ChunkStatus.DONE,
+                    fa_text="ترجمه موجود",
+                ),
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=1,
+                    domain="Physics",
+                    source_hash=en_dedup_hash("already translated"),
+                    approved=True,
+                    status=ChunkStatus.PENDING,
+                ),
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=2,
+                    domain="Physics",
+                    source_hash=en_dedup_hash("first new request"),
+                    approved=True,
+                    status=ChunkStatus.PENDING,
+                ),
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=3,
+                    domain="Physics",
+                    source_hash=en_dedup_hash("second new request"),
+                    approved=True,
+                    status=ChunkStatus.PENDING,
+                ),
+            ]
+        )
+        session.commit()
+        document_id = document.id
+
+    chunks_dir = tmp_path / "chunks"
+    chunks_dir.mkdir()
+    (chunks_dir / f"doc_{document_id}.chunks.jsonl").write_text(
+        json.dumps(
+            {
+                "corpus_id": str(document_id),
+                "chunks": [
+                    "already translated",
+                    "already translated",
+                    "first new request",
+                    "second new request",
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    worker = ExtractorWorker(
+        db,
+        {
+            "chunks_dir": str(chunks_dir),
+            "chunks_per_batch_file": 2,
+            "fail_key": "__TRANSLATION_FAILED__",
+            "postprocess": {"enabled": False},
+        },
+        accounts=None,
+        system_prompt="prompt",
+    )
+
+    assert worker._apply_completed_reuses(limit=2, excluded_domains=set()) == 1
+    assert [chunk.chunk_idx for chunk in DBManager.lock_pending_chunks(db, limit=2)] == [2, 3]
 
 
 def test_syncer_fans_out_canonical_translation_to_waiting_duplicate(monkeypatch):

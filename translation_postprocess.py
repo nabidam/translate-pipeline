@@ -42,10 +42,11 @@ class TranslationPostprocessor:
             return
 
         with self._lock:
-            self._append_rows(self.export_path, records, RAW_FIELDS)
+            exported_rows = self._append_rows(self.export_path, records, RAW_FIELDS)
             logger.info(
-                "Postprocess export summary | exported=%d | output=%s",
+                "Postprocess export summary | received=%d | appended=%d | output=%s",
                 len(records),
+                len(exported_rows),
                 self.export_path,
             )
 
@@ -72,11 +73,11 @@ class TranslationPostprocessor:
                     input_path, preprocess_cfg
                 )
                 accepted_rows = self._read_rows(output_path)
-                self._append_rows(
+                clean_rows = self._append_rows(
                     self.preprocessed_path, accepted_rows, preprocess_module.OUTPUT_COLUMNS
                 )
 
-            self._record_metrics(records, accepted_rows)
+            self._record_metrics(exported_rows, clean_rows)
 
             summary = report["summary"]
             logger.info(
@@ -102,7 +103,7 @@ class TranslationPostprocessor:
 
     def _append_rows(self, path, rows, fieldnames):
         if not rows:
-            return
+            return []
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -115,6 +116,29 @@ class TranslationPostprocessor:
                     f"Cannot append to {path}: expected header {list(fieldnames)}, "
                     f"found {existing_header}. Rebuild this CSV before restarting the daemon."
                 )
+        rows_to_append = list(rows)
+        if not needs_header:
+            # A CSV handoff can be replayed after a restart or an interrupted
+            # worker cycle.  The dataset identity is the chunk-derived `id`,
+            # so retaining an existing id is idempotent while still allowing
+            # identical source text from separate chunks/domains to remain.
+            with open(path, "r", newline="", encoding="utf-8-sig") as existing:
+                existing_ids = {
+                    row["id"]
+                    for row in csv.DictReader(existing)
+                    if row.get("id")
+                }
+            seen_ids = set(existing_ids)
+            deduplicated_rows = []
+            for row in rows_to_append:
+                row_id = row.get("id")
+                if row_id and row_id not in seen_ids:
+                    seen_ids.add(row_id)
+                    deduplicated_rows.append(row)
+            rows_to_append = deduplicated_rows
+        if not rows_to_append:
+            return []
+
         # Never write a BOM in the middle of an append-only CSV. It is emitted
         # only when creating the file so Windows Excel detects UTF-8 correctly.
         encoding = "utf-8-sig" if needs_header else "utf-8"
@@ -122,7 +146,8 @@ class TranslationPostprocessor:
             writer = csv.DictWriter(output, fieldnames=fieldnames)
             if needs_header:
                 writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows(rows_to_append)
+        return rows_to_append
 
     def _record_metrics(self, exported_rows, clean_rows):
         """Update dashboard aggregates after both CSV writes have succeeded."""
