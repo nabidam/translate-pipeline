@@ -247,6 +247,9 @@ layer = "contract"
 
 ## Task 5 — Build protected provider lines and the verified provider fake
 
+**Done:** `24d5952` — evidence:
+`specs/001-math-safe-translation/evidence/task-5.txt`
+
 **Objective:** Extend the existing provider adapter for protected request lines
 and add one strict in-process fake that enforces the same offline wire-contract
 suite as the real adapter.
