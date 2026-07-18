@@ -32,7 +32,8 @@ translate:
     # proxy_env: HTTPS_PROXY             # or name an env var holding the proxy URL
     # Keys listed here are blocked from submitting new batches but remain
     # active for polling existing in-flight batches.
-    disabled_keys: []
+    disabled_keys:
+      - OPENAI_API_KEY_1
   batches_dir: translate_batches
   chunks_dir: translate_chunks # chunk cache: pre-split text per document (JSONL)
   split_workers: 8 # process pool for pysbd sentence splitting
@@ -40,16 +41,16 @@ translate:
   chunks_per_batch_file: 5000
   # Optional soft caps by exact main-domain tag. Omitted domains are unlimited.
   domain_clean_limits:
-    Mathematics: 250000
-    Physics: 400000
-    "Materials Science": 300000
-    "Computer Science": 300000
-    "Earth and Environmental Sciences": 250000
-    "Mechanical Engineering": 350000
-    "Electrical and Electronic Engineering": 350000
-    "Aerospace Engineering": 150000
-    "Energy Engineering": 150000
-    "Interdisciplinary Domains": 200000
+    Mathematics: 100000
+    Physics: 160000
+    "Materials Science": 150000
+    "Computer Science": 75000
+    "Earth and Environmental Sciences": 100000
+    "Mechanical Engineering": 150000
+    "Electrical and Electronic Engineering": 150000
+    "Aerospace Engineering": 60000
+    "Energy Engineering": 60000
+    "Interdisciplinary Domains": 75000
   max_concurrent_batches: 10
   poll_workers: 10 # concurrent threads for polling batches
   submit_workers: 10 # concurrent threads for submitting batches
