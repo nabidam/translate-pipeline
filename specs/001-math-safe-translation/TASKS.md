@@ -77,6 +77,9 @@ layer = "contract"
 
 ## Task 2 — Validate, restore, and classify protected math
 
+**Done:** `4767cfb` — evidence:
+`specs/001-math-safe-translation/evidence/task-2.txt`
+
 **Objective:** Complete the pure protection boundary with fixed-precedence
 validation, exact restoration, restored-candidate validation, and formula-only
 classification.
