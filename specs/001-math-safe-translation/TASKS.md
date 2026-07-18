@@ -134,6 +134,9 @@ layer = "contract"
 
 ## Task 3 — Add the durable translation-request model and migration
 
+**Done:** `8312d6a` — evidence:
+`specs/001-math-safe-translation/evidence/task-3.txt`
+
 **Objective:** Add the audit entity, lifecycle, constraints, relationships,
 indexes, immutable PostgreSQL backstop, and idempotent migration without
 introducing a migration framework.
