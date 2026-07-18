@@ -1,0 +1,34 @@
+Task 9 — legacy and source-hash reuse safety
+
+Focused legacy/reuse/concurrency acceptance:
+
+  uv run pytest -q tests/test_math_journey.py
+
+  ...........................................                              [100%]
+  43 passed in 1.83s
+
+Focused journey/repository/pipeline regressions and scoped checks:
+
+  uv run pytest -q tests/test_math_journey.py tests/test_translation_requests.py tests/test_pipeline.py
+  .venv/bin/python -m compileall -q worker_extractor.py worker_syncer.py db_manager.py tests/test_math_journey.py tests/test_translation_requests.py
+  git diff --check
+
+  ........................................................................ [ 91%]
+  .......                                                                  [100%]
+  79 passed in 2.70s
+
+Demonstrated behavior:
+
+- A manifest-less legacy result reaches DONE only when its raw math sequence
+  matches the current cached source byte-for-byte.
+- A legacy mismatch logs legacy_raw_math_mismatch, keeps rejected prose out of
+  fa_text, returns the chunk to retry, and its next enabled submission persists
+  a protected Manifest v1.
+- Extractor cache hits are validated before reuse; unsafe candidates remain
+  eligible for canonical submission.
+- Protected canonical acceptance validates each waiting source-hash duplicate
+  against that duplicate's own current raw source.
+- Exact duplicates conditionally reach DONE; mismatched duplicates remain
+  PENDING without attempts or candidate text and log reuse_raw_math_mismatch.
+- A concurrent state change between validation and the conditional update
+  produces a no-op and preserves the concurrent status and value.

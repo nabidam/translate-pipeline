@@ -5,6 +5,7 @@ import logging
 from datetime import datetime
 import openai
 from db_manager import DBManager
+from math_protection import validate_restored_candidate
 from models import (
     APIBatch,
     BatchStatus,
@@ -158,16 +159,30 @@ class ExtractorWorker:
             source_hash = en_dedup_hash(en_text)
             cached_translation = completed_by_hash.get(source_hash)
             if cached_translation:
-                cached_ids.append(chunk.id)
-                cached_records.append(
-                    {
-                        "id": f"{chunk.document_id}:{chunk.chunk_idx}",
-                        "en": en_text,
-                        "fa": cached_translation,
-                        "domain": chunk.domain,
-                    }
+                validation = validate_restored_candidate(
+                    en_text, cached_translation
                 )
-            elif source_hash in canonical_hashes:
+                if validation.accepted:
+                    cached_ids.append(chunk.id)
+                    cached_records.append(
+                        {
+                            "id": f"{chunk.document_id}:{chunk.chunk_idx}",
+                            "en": en_text,
+                            "fa": cached_translation,
+                            "domain": chunk.domain,
+                        }
+                    )
+                    logger.info(
+                        "translation_reuse_accepted chunk_id=%s",
+                        chunk.id,
+                    )
+                    continue
+                logger.warning(
+                    "translation_reuse_rejected chunk_id=%s "
+                    "reason=reuse_raw_math_mismatch",
+                    chunk.id,
+                )
+            if source_hash in canonical_hashes:
                 waiting_ids.append(chunk.id)
             else:
                 canonical_hashes.add(source_hash)

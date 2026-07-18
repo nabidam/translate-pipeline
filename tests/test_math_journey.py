@@ -1032,3 +1032,199 @@ def test_rejected_retry_becomes_terminal_after_fresh_syncer_restart(
         assert chunk.attempts == 2
         assert chunk.fa_text == "__TRANSLATION_FAILED__"
         assert "بدون نشانه" not in chunk.fa_text
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_manifestless_legacy_math_is_accepted_only_on_exact_raw_match(
+    tmp_path, caplog, matches
+):
+    raw_source = r"The result is \(x = 1\) in this experiment."
+    extractor, db, fake, chunk_id = _submission_journey(
+        tmp_path, raw_source, None
+    )
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    with db.get_session() as session:
+        chunk = session.get(Chunk, chunk_id)
+        batch = session.query(APIBatch).one()
+        custom_id = f"{chunk.document_id}:{chunk.chunk_idx}"
+        db_batch_id, api_batch_id, env_key = (
+            batch.id,
+            batch.api_batch_id,
+            batch.env_key,
+        )
+    candidate = (
+        r"نتیجه \(x = 1\) معتبر است."
+        if matches
+        else r"نتیجه \(x = 2\) معتبر است."
+    )
+    fake.complete(api_batch_id, {custom_id: candidate})
+    del extractor
+    fresh_syncer = SyncerWorker(
+        db,
+        {
+            "chunks_dir": str(tmp_path / "chunks"),
+            "batches_dir": str(tmp_path / "batches"),
+            "max_chunk_retries": 2,
+            "fail_key": "__TRANSLATION_FAILED__",
+            "postprocess": {"enabled": False},
+        },
+        Accounts.single(fake, env="TEST_KEY"),
+    )
+    fresh_syncer._poll_single_batch_thread(
+        db_batch_id, api_batch_id, env_key
+    )
+    with db.get_session() as session:
+        chunk = session.get(Chunk, chunk_id)
+        if matches:
+            assert chunk.status == ChunkStatus.DONE
+            assert chunk.fa_text == candidate
+            assert chunk.attempts == 0
+        else:
+            assert chunk.status == ChunkStatus.PENDING
+            assert chunk.fa_text is None
+            assert chunk.attempts == 1
+            assert "reason=legacy_raw_math_mismatch" in caplog.text
+
+    if not matches:
+        enabled_cfg = {
+            **fresh_syncer.cfg,
+            "chunks_per_batch_file": 10,
+            "llm": {"model": "gpt-4o-mini"},
+            "math_protection": {
+                "enabled": True,
+                "contract_version": 1,
+            },
+        }
+        enabled_extractor = ExtractorWorker(
+            db,
+            enabled_cfg,
+            Accounts.single(fake, env="TEST_KEY"),
+            "preserve every placeholder exactly",
+        )
+        assert enabled_extractor.run_submission_cycle(
+            date(2026, 7, 18)
+        ) == 1
+        with db.get_session() as session:
+            request = session.query(TranslationRequest).one()
+            assert (
+                request.protection_mode
+                == TranslationProtectionMode.PROTECTED
+            )
+            assert request.manifest_json is not None
+
+
+@pytest.mark.parametrize("duplicate_matches", [True, False])
+def test_protected_fanout_validates_each_duplicate_current_source(
+    tmp_path, duplicate_matches
+):
+    raw_source = r"Shared explanatory prose with \(x = 1\)."
+    extractor, db, fake, cfg, chunk_ids = _multi_submission_journey(
+        tmp_path, [raw_source, raw_source]
+    )
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        placeholder = json.loads(request.manifest_json)["spans"][0][
+            "placeholder"
+        ]
+        batch = session.query(APIBatch).one()
+        db_batch_id, api_batch_id, env_key = (
+            batch.id,
+            batch.api_batch_id,
+            batch.env_key,
+        )
+        custom_id = request.custom_id
+    if not duplicate_matches:
+        cache_file = next((tmp_path / "chunks").iterdir())
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "corpus_id": custom_id.split(":")[0],
+                    "chunks": [
+                        raw_source,
+                        r"Shared explanatory prose with \(x = 2\).",
+                    ],
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    fake.complete(
+        api_batch_id,
+        {custom_id: f"ترجمه مشترک {placeholder}."},
+    )
+    del extractor
+    SyncerWorker(
+        db, cfg, Accounts.single(fake, env="TEST_KEY")
+    )._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
+    with db.get_session() as session:
+        canonical, duplicate = [
+            session.get(Chunk, chunk_id) for chunk_id in chunk_ids
+        ]
+        assert canonical.status == ChunkStatus.DONE
+        assert canonical.fa_text == r"ترجمه مشترک \(x = 1\)."
+        if duplicate_matches:
+            assert duplicate.status == ChunkStatus.DONE
+            assert duplicate.fa_text == canonical.fa_text
+        else:
+            assert duplicate.status == ChunkStatus.PENDING
+            assert duplicate.fa_text is None
+            assert duplicate.attempts == 0
+
+
+def test_concurrent_duplicate_state_change_makes_fanout_a_noop(
+    tmp_path, monkeypatch
+):
+    raw_source = r"Shared explanatory prose with \(x = 1\)."
+    extractor, db, fake, cfg, chunk_ids = _multi_submission_journey(
+        tmp_path, [raw_source, raw_source]
+    )
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 1
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        placeholder = json.loads(request.manifest_json)["spans"][0][
+            "placeholder"
+        ]
+        batch = session.query(APIBatch).one()
+        db_batch_id, api_batch_id, env_key = (
+            batch.id,
+            batch.api_batch_id,
+            batch.env_key,
+        )
+        custom_id = request.custom_id
+    real_conditional = DBManager.conditionally_apply_reused_translation
+
+    def lose_race(self, session, *, chunk_id, restored_fa):
+        session.query(Chunk).filter(Chunk.id == chunk_id).update(
+            {
+                Chunk.status: ChunkStatus.FAILED,
+                Chunk.fa_text: "__CONCURRENT_RESULT__",
+            },
+            synchronize_session=False,
+        )
+        return real_conditional(
+            self,
+            session,
+            chunk_id=chunk_id,
+            restored_fa=restored_fa,
+        )
+
+    monkeypatch.setattr(
+        DBManager, "conditionally_apply_reused_translation", lose_race
+    )
+    fake.complete(
+        api_batch_id,
+        {custom_id: f"ترجمه مشترک {placeholder}."},
+    )
+    del extractor
+    SyncerWorker(
+        db, cfg, Accounts.single(fake, env="TEST_KEY")
+    )._poll_single_batch_thread(db_batch_id, api_batch_id, env_key)
+    with db.get_session() as session:
+        canonical, duplicate = [
+            session.get(Chunk, chunk_id) for chunk_id in chunk_ids
+        ]
+        assert canonical.status == ChunkStatus.DONE
+        assert duplicate.status == ChunkStatus.FAILED
+        assert duplicate.fa_text == "__CONCURRENT_RESULT__"

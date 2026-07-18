@@ -284,6 +284,25 @@ class DBManager:
             disposition = "retry_pending"
         return chunk, disposition
 
+    def conditionally_apply_reused_translation(
+        self,
+        session,
+        *,
+        chunk_id: int,
+        restored_fa: str,
+    ) -> bool:
+        """Complete an approved pending duplicate without overwriting a race."""
+        result = session.execute(
+            update(Chunk)
+            .where(
+                Chunk.id == chunk_id,
+                Chunk.status == ChunkStatus.PENDING,
+                Chunk.approved == True,
+            )
+            .values(status=ChunkStatus.DONE, fa_text=restored_fa)
+        )
+        return result.rowcount == 1
+
     def reset_submitting_chunks(self) -> int:
         """Recover chunks orphaned in SUBMITTING by a crash mid-submission.
 

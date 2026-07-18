@@ -11,6 +11,7 @@ from math_protection import (
     SpanRecord,
     restore,
     validate_protected,
+    validate_restored_candidate,
 )
 from models import (
     APIBatch,
@@ -138,6 +139,21 @@ class SyncerWorker:
             disposition,
         )
         return chunk
+
+    def _raw_source_for_chunk(self, chunk, cache_by_document):
+        texts = cache_by_document.get(chunk.document_id)
+        if texts is None:
+            texts = load_chunk_texts(
+                cache_path(
+                    self.cfg.get("chunks_dir", "translate_chunks"),
+                    chunk.document_id,
+                )
+            )
+            cache_by_document[chunk.document_id] = texts
+        chunks = texts.get(str(chunk.document_id))
+        if not chunks or not 0 <= chunk.chunk_idx < len(chunks):
+            return None
+        return chunks[chunk.chunk_idx]
 
     def poll_active_batches(self):
         """Finds in-flight batches in DB and polls OpenAI using concurrent threads."""
@@ -298,6 +314,7 @@ class SyncerWorker:
 
         max_retries = self.cfg.get("max_chunk_retries", 3)
         resolved_count = 0
+        source_cache_by_document = {}
 
         # 1. Process successful outputs
         if batch.output_file_id:
@@ -412,7 +429,7 @@ class SyncerWorker:
                                 )
                                 continue
                             try:
-                                restored_fa = restore(fa, manifest)
+                                canonical_fa = restore(fa, manifest)
                             except MathProtectionError:
                                 self._apply_request_failure(
                                     session,
@@ -424,34 +441,78 @@ class SyncerWorker:
                                     reason="restoration_mismatch",
                                 )
                                 continue
+                        else:
+                            raw_source = self._raw_source_for_chunk(
+                                chunk, source_cache_by_document
+                            )
+                            legacy_validation = (
+                                validate_restored_candidate(raw_source, fa)
+                                if raw_source is not None
+                                else None
+                            )
+                            if (
+                                legacy_validation is None
+                                or not legacy_validation.accepted
+                            ):
+                                if request is not None:
+                                    self._apply_request_failure(
+                                        session,
+                                        batch,
+                                        request,
+                                        request_status=(
+                                            TranslationRequestStatus.REJECTED
+                                        ),
+                                        reason="legacy_raw_math_mismatch",
+                                    )
+                                else:
+                                    chunk.attempts += 1
+                                    chunk.batch_id = None
+                                    chunk.fa_text = None
+                                    if chunk.attempts > max_retries:
+                                        chunk.status = ChunkStatus.FAILED
+                                        chunk.fa_text = self.cfg.get(
+                                            "fail_key",
+                                            "__TRANSLATION_FAILED__",
+                                        )
+                                        disposition = "terminal_failed"
+                                    else:
+                                        chunk.status = ChunkStatus.PENDING
+                                        disposition = "retry_pending"
+                                    logger.warning(
+                                        "translation_result_failed batch=%s "
+                                        "custom_id=%s "
+                                        "reason=legacy_raw_math_mismatch "
+                                        "attempt=%d disposition=%s",
+                                        batch.api_batch_id,
+                                        custom_id,
+                                        chunk.attempts,
+                                        disposition,
+                                    )
+                                continue
+                            canonical_fa = fa
+
+                        if request is not None:
                             chunk = self.db.apply_accepted_translation_result(
                                 session,
                                 request_id=request.id,
-                                restored_fa=restored_fa,
-                            )
-                            logger.info(
-                                "translation_result_accepted batch=%s "
-                                "custom_id=%s protection_mode=protected",
-                                batch.api_batch_id,
-                                custom_id,
-                            )
-                        elif request is not None:
-                            chunk = self.db.apply_accepted_translation_result(
-                                session,
-                                request_id=request.id,
-                                restored_fa=fa,
+                                restored_fa=canonical_fa,
                             )
                         else:
                             chunk.status = ChunkStatus.DONE
-                            chunk.fa_text = fa
-                        # Fan out to approved duplicates that waited while this
-                        # canonical source was in flight. They are durable DONE
-                        # rows and are exported in the same postprocess pass.
-                        if (
-                            request is None
-                            or request.protection_mode
-                            != TranslationProtectionMode.PROTECTED
-                        ) and chunk.source_hash:
+                            chunk.fa_text = canonical_fa
+                        logger.info(
+                            "translation_result_accepted batch=%s "
+                            "custom_id=%s protection_mode=%s",
+                            batch.api_batch_id,
+                            custom_id,
+                            (
+                                request.protection_mode.value
+                                if request is not None
+                                else "legacy"
+                            ),
+                        )
+
+                        if chunk.source_hash:
                             waiting = (
                                 session.query(Chunk)
                                 .filter(
@@ -463,9 +524,43 @@ class SyncerWorker:
                                 .all()
                             )
                             for duplicate in waiting:
-                                duplicate.status = ChunkStatus.DONE
-                                duplicate.fa_text = fa
-                            batch_chunks.extend(waiting)
+                                duplicate_source = (
+                                    self._raw_source_for_chunk(
+                                        duplicate,
+                                        source_cache_by_document,
+                                    )
+                                )
+                                reuse_validation = (
+                                    validate_restored_candidate(
+                                        duplicate_source, canonical_fa
+                                    )
+                                    if duplicate_source is not None
+                                    else None
+                                )
+                                if (
+                                    reuse_validation is None
+                                    or not reuse_validation.accepted
+                                ):
+                                    logger.warning(
+                                        "translation_reuse_rejected "
+                                        "chunk_id=%s "
+                                        "reason=reuse_raw_math_mismatch",
+                                        duplicate.id,
+                                    )
+                                    continue
+                                if DBManager.conditionally_apply_reused_translation(
+                                    self.db,
+                                    session,
+                                    chunk_id=duplicate.id,
+                                    restored_fa=canonical_fa,
+                                ):
+                                    session.refresh(duplicate)
+                                    batch_chunks.append(duplicate)
+                                    logger.info(
+                                        "translation_reuse_accepted "
+                                        "chunk_id=%s",
+                                        duplicate.id,
+                                    )
                         resolved_count += 1
 
                 except Exception as e:
