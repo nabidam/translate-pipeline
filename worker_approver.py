@@ -39,6 +39,9 @@ APPROVAL_SYSTEM_PROMPT = (
     "- It contains only formatting artifacts, XML/HTML tags, or markup noise\n"
     "- It is a raw URL, DOI, or identifier string with no surrounding prose\n"
     "- It is purely mathematical notation or code without any explanatory text\n\n"
+    "Formula-only chunks are rejected by a deterministic gate before this "
+    "review. Do not reject a chunk merely because it contains equations when "
+    "meaningful explanatory prose remains.\n\n"
     "A chunk IS worth translating if:\n"
     "- It contains any meaningful English prose, even a single word or short phrase\n"
     "- It has explanatory text, arguments, descriptions, or analysis\n"
@@ -59,6 +62,12 @@ class ApproverWorker:
         approval_cfg = cfg.get("approval", {})
         self.batch_size = approval_cfg.get("batch_size", 50)
         self.workers = approval_cfg.get("workers", 4)
+        math_protection_cfg = cfg.get("math_protection", {})
+        self.math_protection_enabled = bool(
+            math_protection_cfg.get("enabled", False)
+            if isinstance(math_protection_cfg, dict)
+            else False
+        )
 
         # Deterministic EN-only source gate. Runs before the approval LLM call:
         # chunks whose English source is clearly junk (DOI/URL/reference/table/
@@ -273,7 +282,11 @@ class ApproverWorker:
         # Deterministic source gate first: reject obvious junk without an LLM
         # call (and without a wasted downstream translation).
         if self.gate_enabled:
-            reason = source_gate_reason(en_text, self.gate_config)
+            reason = source_gate_reason(
+                en_text,
+                self.gate_config,
+                math_protection_enabled=self.math_protection_enabled,
+            )
             if reason:
                 logger.debug(
                     f"Source-gate rejected {row.document_id}:{row.chunk_idx} ({reason})"

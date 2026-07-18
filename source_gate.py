@@ -18,6 +18,7 @@ gate decisions line up with the downstream pass.
 import re
 
 import preprocess_translations as pp
+from math_protection import is_formula_only
 
 # Rules this gate can decide from the English source alone.
 GATE_REASONS = (
@@ -49,7 +50,7 @@ def en_is_short(en, cfg):
     )
 
 
-def source_gate_reason(en, cfg):
+def source_gate_reason(en, cfg, *, math_protection_enabled=False):
     """EN-only deterministic gate. Returns a rejection reason or None (pass).
 
     Order roughly mirrors `preprocess_translations.py` so reason attribution is
@@ -62,11 +63,23 @@ def source_gate_reason(en, cfg):
     if pp.is_enabled(cfg, "filters.math_policy") and pp.cfg_get(
         cfg, "filters.math_policy.reject_math_only", True
     ):
-        spans, parse_status = pp.parse_math_spans(en)
-        if parse_status == "parsed" and spans and pp.prose_word_count(en) < int(
+        min_prose_words = int(
             pp.cfg_get(cfg, "filters.math_policy.min_prose_words", 3)
-        ):
-            return "math_only"
+        )
+        if math_protection_enabled:
+            # The enabled feature owns literal-TeX discovery, including
+            # confidently delimited malformed TeX. Keep the legacy parser path
+            # below for disabled rollbacks.
+            if is_formula_only(en, min_prose_words):
+                return "math_only"
+        else:
+            spans, parse_status = pp.parse_math_spans(en)
+            if (
+                parse_status == "parsed"
+                and spans
+                and pp.prose_word_count(en) < min_prose_words
+            ):
+                return "math_only"
 
     # --- artifact filters, source side only ---
     if pp.cfg_get(cfg, "filters.artifact_filter.enabled", True):
