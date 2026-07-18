@@ -1,0 +1,30 @@
+Task 6 — durable protected extractor submission
+
+Acceptance and focused provider/repository regressions:
+
+  uv run pytest -q tests/test_math_journey.py tests/test_translation_requests.py tests/test_pipeline.py
+
+  .............................................................            [100%]
+  61 passed in 1.86s
+
+Scoped implementation checks:
+
+  .venv/bin/python -m compileall -q worker_extractor.py translate_batch.py main.py tests/test_math_journey.py
+  git diff --check
+
+  exit 0
+
+Demonstrated behavior:
+
+- The production extractor commits the exact protected manifest envelope while
+  its chunk is SUBMITTING, before FakeOpenAIMessageBatch observes upload.
+- The retained provider target contains the deterministic placeholder and no
+  selected raw TeX; the submitted request, batch, custom ID, and chunk are
+  durably linked.
+- Enabled non-math submissions persist a plain envelope and keep the established
+  plain wire shape.
+- Absent and disabled configuration use the compatibility-safe legacy payload
+  and lifecycle without creating new request envelopes.
+- Unknown enabled contract versions fail configuration resolution.
+- A pre-batch upload failure abandons the prepared envelope, returns its chunk
+  to PENDING, and does not consume a result attempt.

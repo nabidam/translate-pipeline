@@ -5,9 +5,15 @@ import logging
 from datetime import datetime
 import openai
 from db_manager import DBManager
-from models import Chunk, ChunkStatus, APIBatch, BatchStatus
+from models import (
+    APIBatch,
+    BatchStatus,
+    Chunk,
+    ChunkStatus,
+    TranslationProtectionMode,
+)
 from domain_limits import DomainLimitPolicy
-from translate_batch import build_batch_line
+from translate_batch import build_batch_line, prepare_protected_batch_line
 from translate_accounts import Accounts
 from translate_batch import with_api_retry, is_daily_limit_error
 from chunk_cache import load_chunk_texts, cache_path
@@ -15,6 +21,46 @@ from source_gate import en_dedup_hash
 from translation_postprocess import TranslationPostprocessor
 
 logger = logging.getLogger("worker_extractor")
+
+
+def resolve_math_protection_config(cfg: dict) -> dict:
+    """Return the validated effective feature state for new submissions."""
+    configured = cfg.get("math_protection")
+    if configured is None:
+        configured = {}
+    if not isinstance(configured, dict):
+        raise ValueError("translate.math_protection must be a mapping")
+    enabled = configured.get("enabled", False)
+    contract_version = configured.get("contract_version", 1)
+    sample_limit = configured.get("dryrun_failure_sample_limit", 20)
+    if not isinstance(enabled, bool):
+        raise ValueError("translate.math_protection.enabled must be a boolean")
+    if (
+        isinstance(contract_version, bool)
+        or not isinstance(contract_version, int)
+    ):
+        raise ValueError(
+            "translate.math_protection.contract_version must be an integer"
+        )
+    if enabled and contract_version != 1:
+        raise ValueError(
+            "unsupported enabled math protection contract version: "
+            f"{contract_version}"
+        )
+    if (
+        isinstance(sample_limit, bool)
+        or not isinstance(sample_limit, int)
+        or not 1 <= sample_limit <= 100
+    ):
+        raise ValueError(
+            "translate.math_protection.dryrun_failure_sample_limit "
+            "must be from 1 through 100"
+        )
+    return {
+        "enabled": enabled,
+        "contract_version": contract_version,
+        "dryrun_failure_sample_limit": sample_limit,
+    }
 
 
 class ExtractorWorker:
@@ -25,6 +71,7 @@ class ExtractorWorker:
         self.cfg = cfg
         self.accounts = accounts
         self.system_prompt = system_prompt
+        self.math_protection = resolve_math_protection_config(cfg)
         self.domain_limits = DomainLimitPolicy(db, cfg)
         self.postprocessor = TranslationPostprocessor(cfg, db)
         self.lock = threading.Lock()
@@ -143,9 +190,13 @@ class ExtractorWorker:
         logger.debug(f"Building batch file: {batch_path}")
 
         valid_chunks = []
+        prepared_request_ids = []
+        prepared_chunk_ids = set()
         failed_chunk_ids = []
         failed_count = 0
         env = None
+        batch_job = None
+        protection_counts = {"protected": 0, "plain": 0}
 
         try:
             with open(batch_path, "w", encoding="utf-8") as f:
@@ -163,13 +214,44 @@ class ExtractorWorker:
                     if chunk.id in waiting_ids:
                         continue
 
-                    line_data = build_batch_line(
-                        chunk.corpus_id,
-                        chunk.chunk_idx,
-                        en_text,
-                        self.cfg["llm"]["model"],
-                        self.system_prompt,
-                    )
+                    if self.math_protection["enabled"]:
+                        prepared = prepare_protected_batch_line(
+                            chunk.corpus_id,
+                            chunk.chunk_idx,
+                            en_text,
+                            self.cfg["llm"]["model"],
+                            self.system_prompt,
+                            contract_version=self.math_protection[
+                                "contract_version"
+                            ],
+                        )
+                        request_id = self.db.prepare_translation_request(
+                            chunk_id=chunk.id,
+                            custom_id=prepared.line["custom_id"],
+                            contract_version=self.math_protection[
+                                "contract_version"
+                            ],
+                            protection_mode=TranslationProtectionMode(
+                                prepared.protection_mode.value
+                            ),
+                            source_sha256=prepared.source_sha256,
+                            masked_sha256=prepared.masked_sha256,
+                            manifest_json=prepared.manifest_json,
+                        )
+                        prepared_request_ids.append(request_id)
+                        prepared_chunk_ids.add(chunk.id)
+                        protection_counts[
+                            prepared.protection_mode.value
+                        ] += 1
+                        line_data = prepared.line
+                    else:
+                        line_data = build_batch_line(
+                            chunk.corpus_id,
+                            chunk.chunk_idx,
+                            en_text,
+                            self.cfg["llm"]["model"],
+                            self.system_prompt,
+                        )
 
                     if isinstance(line_data, dict):
                         line_str = json.dumps(line_data, ensure_ascii=False)
@@ -188,6 +270,12 @@ class ExtractorWorker:
             logger.debug(
                 f"Batch file ready: {len(valid_chunks)} valid chunks, {failed_count} failed"
             )
+            if self.math_protection["enabled"]:
+                logger.info(
+                    "translation_submission_prepared protected=%d plain=%d",
+                    protection_counts["protected"],
+                    protection_counts["plain"],
+                )
 
             # 3. Submit to OpenAI
             env = self._get_available_account(today)
@@ -216,49 +304,118 @@ class ExtractorWorker:
             )
 
             # 4. Commit successful submission to DB
-            with self.db.get_session() as session:
-                new_batch = APIBatch(
+            if self.math_protection["enabled"]:
+                self.db.link_translation_requests(
+                    prepared_request_ids,
                     api_batch_id=batch_job.id,
                     env_key=env,
                     status=BatchStatus(batch_job.status),
                     input_file_id=input_file.id,
                 )
-                session.add(new_batch)
-                session.flush()
+                with self.db.get_session() as session:
+                    if waiting_ids:
+                        session.query(Chunk).filter(
+                            Chunk.id.in_(waiting_ids)
+                        ).update(
+                            {Chunk.status: ChunkStatus.PENDING},
+                            synchronize_session=False,
+                        )
+                    for chunk in valid_chunks:
+                        session.query(Chunk).filter(
+                            Chunk.id == chunk.id
+                        ).update(
+                            {
+                                Chunk.source_hash: en_dedup_hash(
+                                    source_by_chunk_id[chunk.id]
+                                )
+                            },
+                            synchronize_session=False,
+                        )
+                    for chunk_id in waiting_ids:
+                        session.query(Chunk).filter(
+                            Chunk.id == chunk_id
+                        ).update(
+                            {
+                                Chunk.source_hash: en_dedup_hash(
+                                    source_by_chunk_id[chunk_id]
+                                )
+                            },
+                            synchronize_session=False,
+                        )
+                    if failed_chunk_ids:
+                        session.query(Chunk).filter(
+                            Chunk.id.in_(failed_chunk_ids)
+                        ).update(
+                            {
+                                Chunk.status: ChunkStatus.FAILED,
+                                Chunk.fa_text: self.cfg["fail_key"],
+                            },
+                            synchronize_session=False,
+                        )
+                    session.commit()
+            else:
+                with self.db.get_session() as session:
+                    new_batch = APIBatch(
+                        api_batch_id=batch_job.id,
+                        env_key=env,
+                        status=BatchStatus(batch_job.status),
+                        input_file_id=input_file.id,
+                    )
+                    session.add(new_batch)
+                    session.flush()
 
-                chunk_ids = [c.id for c in valid_chunks]
-                session.query(Chunk).filter(Chunk.id.in_(chunk_ids)).update(
-                    {Chunk.status: ChunkStatus.SUBMITTED, Chunk.batch_id: new_batch.id},
-                    synchronize_session=False,
-                )
-                if waiting_ids:
-                    # These rows remain approved but wait for SyncerWorker to
-                    # copy the canonical translation when it is available.
-                    session.query(Chunk).filter(Chunk.id.in_(waiting_ids)).update(
-                        {Chunk.status: ChunkStatus.PENDING}, synchronize_session=False
-                    )
-                for chunk in valid_chunks:
-                    session.query(Chunk).filter(Chunk.id == chunk.id).update(
-                        {Chunk.source_hash: en_dedup_hash(source_by_chunk_id[chunk.id])},
-                        synchronize_session=False,
-                    )
-                for chunk_id in waiting_ids:
-                    session.query(Chunk).filter(Chunk.id == chunk_id).update(
-                        {Chunk.source_hash: en_dedup_hash(source_by_chunk_id[chunk_id])},
-                        synchronize_session=False,
-                    )
-
-                # Commit the cache misses at the exact same time
-                if failed_chunk_ids:
-                    session.query(Chunk).filter(Chunk.id.in_(failed_chunk_ids)).update(
+                    chunk_ids = [c.id for c in valid_chunks]
+                    session.query(Chunk).filter(
+                        Chunk.id.in_(chunk_ids)
+                    ).update(
                         {
-                            Chunk.status: ChunkStatus.FAILED,
-                            Chunk.fa_text: self.cfg["fail_key"],
+                            Chunk.status: ChunkStatus.SUBMITTED,
+                            Chunk.batch_id: new_batch.id,
                         },
                         synchronize_session=False,
                     )
+                    if waiting_ids:
+                        session.query(Chunk).filter(
+                            Chunk.id.in_(waiting_ids)
+                        ).update(
+                            {Chunk.status: ChunkStatus.PENDING},
+                            synchronize_session=False,
+                        )
+                    for chunk in valid_chunks:
+                        session.query(Chunk).filter(
+                            Chunk.id == chunk.id
+                        ).update(
+                            {
+                                Chunk.source_hash: en_dedup_hash(
+                                    source_by_chunk_id[chunk.id]
+                                )
+                            },
+                            synchronize_session=False,
+                        )
+                    for chunk_id in waiting_ids:
+                        session.query(Chunk).filter(
+                            Chunk.id == chunk_id
+                        ).update(
+                            {
+                                Chunk.source_hash: en_dedup_hash(
+                                    source_by_chunk_id[chunk_id]
+                                )
+                            },
+                            synchronize_session=False,
+                        )
 
-                session.commit()
+                    if failed_chunk_ids:
+                        session.query(Chunk).filter(
+                            Chunk.id.in_(failed_chunk_ids)
+                        ).update(
+                            {
+                                Chunk.status: ChunkStatus.FAILED,
+                                Chunk.fa_text: self.cfg["fail_key"],
+                            },
+                            synchronize_session=False,
+                        )
+
+                    session.commit()
 
             logger.info(f"Successfully submitted batch {batch_job.id} via {env}")
             return len(valid_chunks)
@@ -282,8 +439,24 @@ class ExtractorWorker:
             logger.error(
                 f"Submission failed, rolling back {len(valid_chunks)} chunks: {e}"
             )
-            self._rollback_chunks(valid_chunks + [c for c in chunks if c.id in waiting_ids])
-            if os.path.exists(batch_path):
+            if self.math_protection["enabled"] and batch_job is None:
+                if prepared_request_ids:
+                    self.db.abandon_translation_requests(
+                        prepared_request_ids
+                    )
+                self._rollback_chunks(
+                    [
+                        chunk
+                        for chunk in chunks
+                        if chunk.id not in prepared_chunk_ids
+                    ]
+                )
+            elif not self.math_protection["enabled"]:
+                self._rollback_chunks(
+                    valid_chunks
+                    + [c for c in chunks if c.id in waiting_ids]
+                )
+            if batch_job is None and os.path.exists(batch_path):
                 os.remove(batch_path)
                 logger.debug(f"Cleaned up batch file: {batch_path}")
             return 0

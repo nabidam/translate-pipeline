@@ -2,9 +2,12 @@ import copy
 import json
 import os
 import sys
+from datetime import date
 
 import openai
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
@@ -17,12 +20,27 @@ from fakes import (
     jsonl_file,
     make_provider_error,
 )
+from db_manager import DBManager
+from math_protection import mask
+from models import (
+    APIBatch,
+    Base,
+    Chunk,
+    ChunkStatus,
+    Document,
+    TranslationProtectionMode,
+    TranslationRequest,
+    TranslationRequestStatus,
+)
+from translate_accounts import Accounts
 from translate_batch import (
     RESPONSE_FORMAT,
     build_batch_line,
     build_protected_batch_line,
+    build_system_prompt,
     parse_output_line,
 )
+from worker_extractor import ExtractorWorker, resolve_math_protection_config
 
 
 def _protected_line(corpus_id: str = "42", chunk_idx: int = 7) -> dict:
@@ -65,6 +83,65 @@ def _recorded_protected_line() -> dict:
             ],
         },
     }
+
+
+def _submission_journey(tmp_path, raw_source, math_protection):
+    engine = create_engine(f"sqlite:///{tmp_path / 'journey.db'}")
+    Base.metadata.create_all(engine)
+    db = DBManager.__new__(DBManager)
+    db.engine = engine
+    db.SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    with db.get_session() as session:
+        document = Document(
+            rel_path="physics/journey.pdf",
+            sha256="a" * 64,
+            domain="Physics",
+        )
+        session.add(document)
+        session.flush()
+        chunk = Chunk(
+            document_id=document.id,
+            chunk_idx=0,
+            domain="Physics",
+            approved=True,
+            status=ChunkStatus.PENDING,
+            attempts=0,
+        )
+        session.add(chunk)
+        session.commit()
+        document_id = document.id
+        chunk_id = chunk.id
+
+    chunks_dir = tmp_path / "chunks"
+    batches_dir = tmp_path / "batches"
+    chunks_dir.mkdir()
+    batches_dir.mkdir()
+    (chunks_dir / f"doc_{document_id}.chunks.jsonl").write_text(
+        json.dumps(
+            {"corpus_id": str(document_id), "chunks": [raw_source]},
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cfg = {
+        "chunks_per_batch_file": 10,
+        "batches_dir": str(batches_dir),
+        "chunks_dir": str(chunks_dir),
+        "llm": {"model": "gpt-4o-mini"},
+        "fail_key": "__TRANSLATION_FAILED__",
+        "postprocess": {"enabled": False},
+    }
+    if math_protection is not None:
+        cfg["math_protection"] = math_protection
+    fake = FakeOpenAIMessageBatch()
+    worker = ExtractorWorker(
+        db,
+        cfg,
+        Accounts.single(fake, env="TEST_KEY"),
+        "preserve every placeholder exactly",
+    )
+    return worker, db, fake, chunk_id
 
 
 @pytest.mark.parametrize(
@@ -353,3 +430,158 @@ def test_fake_emits_provider_errors_at_every_boundary(
     with pytest.raises(error_type) as caught:
         call()
     assert caught.value.status_code == status_code
+
+
+def test_production_extractor_commits_exact_envelope_before_protected_upload(
+    tmp_path,
+):
+    raw_source = r"The measured result is \(x = 1\) in this experiment."
+    worker, db, fake, chunk_id = _submission_journey(
+        tmp_path,
+        raw_source,
+        {"enabled": True, "contract_version": 1},
+    )
+    upload_observation = []
+    real_create = fake.files.create
+
+    def observe_prepared(*, file, purpose):
+        with db.get_session() as session:
+            request = session.query(TranslationRequest).one()
+            upload_observation.append(
+                (
+                    request.status,
+                    request.manifest_json,
+                    session.get(Chunk, chunk_id).status,
+                )
+            )
+        return real_create(file=file, purpose=purpose)
+
+    fake.files.create = observe_prepared
+    assert worker.run_submission_cycle(date(2026, 7, 18)) == 1
+
+    expected = mask(raw_source)
+    assert expected.manifest is not None
+    assert upload_observation == [
+        (
+            TranslationRequestStatus.PREPARED,
+            expected.manifest.to_json(),
+            ChunkStatus.SUBMITTING,
+        )
+    ]
+    input_file = next(
+        record for record in fake._files.values() if record["kind"] == "input"
+    )
+    line = input_file["lines"][0]
+    payload = assert_message_batch_line(line)
+    assert r"\(x = 1\)" not in payload["target"]
+    assert payload == {
+        "target": expected.masked_text,
+        "math_contract_version": 1,
+    }
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        chunk = session.get(Chunk, chunk_id)
+        batch = session.query(APIBatch).one()
+        assert request.custom_id == line["custom_id"]
+        assert request.protection_mode == TranslationProtectionMode.PROTECTED
+        assert request.source_sha256 == expected.manifest.source_sha256
+        assert request.masked_sha256 == expected.manifest.masked_sha256
+        assert request.status == TranslationRequestStatus.SUBMITTED
+        assert request.batch_id == batch.id
+        assert chunk.status == ChunkStatus.SUBMITTED
+        assert chunk.batch_id == batch.id
+        assert batch.api_batch_id.startswith("batch_")
+
+
+def test_enabled_non_math_submission_is_plain_and_durable(tmp_path):
+    raw_source = "Ordinary scientific prose without a formula."
+    worker, db, fake, chunk_id = _submission_journey(
+        tmp_path,
+        raw_source,
+        {"enabled": True, "contract_version": 1},
+    )
+    assert worker.run_submission_cycle(date(2026, 7, 18)) == 1
+    input_file = next(
+        record for record in fake._files.values() if record["kind"] == "input"
+    )
+    payload = assert_message_batch_line(input_file["lines"][0])
+    assert payload == {"target": raw_source}
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        assert request.protection_mode == TranslationProtectionMode.PLAIN
+        assert request.manifest_json is None
+        assert request.source_sha256 == request.masked_sha256
+        assert request.status == TranslationRequestStatus.SUBMITTED
+        assert session.get(Chunk, chunk_id).status == ChunkStatus.SUBMITTED
+
+
+@pytest.mark.parametrize("math_protection", [None, {"enabled": False}])
+def test_absent_or_disabled_protection_preserves_legacy_submission(
+    tmp_path, math_protection
+):
+    raw_source = r"The measured result is \(x = 1\) in this experiment."
+    worker, db, fake, chunk_id = _submission_journey(
+        tmp_path, raw_source, math_protection
+    )
+    assert worker.math_protection["enabled"] is False
+    assert worker.run_submission_cycle(date(2026, 7, 18)) == 1
+    input_file = next(
+        record for record in fake._files.values() if record["kind"] == "input"
+    )
+    payload = assert_message_batch_line(input_file["lines"][0])
+    assert payload == {
+        "target": raw_source,
+        "protected_math": [r"\(x = 1\)"],
+    }
+    with db.get_session() as session:
+        assert session.query(TranslationRequest).count() == 0
+        assert session.query(APIBatch).count() == 1
+        assert session.get(Chunk, chunk_id).status == ChunkStatus.SUBMITTED
+
+
+def test_effective_config_defaults_safe_and_rejects_unknown_enabled_version():
+    assert resolve_math_protection_config({}) == {
+        "enabled": False,
+        "contract_version": 1,
+        "dryrun_failure_sample_limit": 20,
+    }
+    with pytest.raises(
+        ValueError,
+        match="unsupported enabled math protection contract version: 2",
+    ):
+        resolve_math_protection_config(
+            {
+                "math_protection": {
+                    "enabled": True,
+                    "contract_version": 2,
+                }
+            }
+        )
+    assert "__QP_MATH_*__" not in build_system_prompt("FAIL")
+    assert "__QP_MATH_*__" in build_system_prompt(
+        "FAIL", math_contract_version=1
+    )
+
+
+def test_protected_upload_failure_abandons_envelope_without_result_attempt(
+    tmp_path,
+):
+    worker, db, fake, chunk_id = _submission_journey(
+        tmp_path,
+        r"The measured result is \(x = 1\) in this experiment.",
+        {"enabled": True, "contract_version": 1},
+    )
+    fake.fail_next(
+        "files.create",
+        make_provider_error(401, "invalid_api_key", "authentication failed"),
+    )
+    assert worker.run_submission_cycle(date(2026, 7, 18)) == 0
+    with db.get_session() as session:
+        request = session.query(TranslationRequest).one()
+        chunk = session.get(Chunk, chunk_id)
+        assert request.status == TranslationRequestStatus.ABANDONED
+        assert request.batch_id is None
+        assert chunk.status == ChunkStatus.PENDING
+        assert chunk.batch_id is None
+        assert chunk.attempts == 0
+        assert session.query(APIBatch).count() == 0

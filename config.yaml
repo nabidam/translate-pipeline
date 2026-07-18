@@ -56,6 +56,10 @@ translate:
   poll_interval_minutes: 10 # max poll interval (used as backoff cap)
   min_poll_seconds: 30 # fastest poll interval when batches are active
   max_chunk_retries: 3
+  math_protection:
+    enabled: true
+    contract_version: 1
+    dryrun_failure_sample_limit: 20
   approval:
     llm:
       enabled: false # semantic approval call; may be disabled independently of source_gate

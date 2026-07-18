@@ -12,7 +12,7 @@ from db_manager import DBManager
 from models import APIBatch, BatchStatus, ChunkStatus
 from pdf_ingester import PdfIngesterWorker
 from worker_approver import ApproverWorker
-from worker_extractor import ExtractorWorker
+from worker_extractor import ExtractorWorker, resolve_math_protection_config
 from worker_syncer import SyncerWorker
 from domain_limits import DomainLimitPolicy
 from translate_accounts import build_accounts
@@ -93,9 +93,15 @@ def main():
     full_cfg = load_config()
     cfg = full_cfg["translate"]
     source_cfg = full_cfg["source"]
+    cfg["math_protection"] = resolve_math_protection_config(cfg)
     logger.info(
         f"Config loaded: input_root={source_cfg.get('input_root')}, "
         f"batches_dir={cfg.get('batches_dir')}"
+    )
+    logger.info(
+        "math_protection state=%s contract_version=%d",
+        "enabled" if cfg["math_protection"]["enabled"] else "disabled",
+        cfg["math_protection"]["contract_version"],
     )
     os.makedirs(cfg.get("batches_dir", "translate_batches"), exist_ok=True)
 
@@ -120,7 +126,14 @@ def main():
     logger.info(f"Built {len(accounts.clients)} LLM account(s)")
 
     logger.info("Building system prompt")
-    system_prompt = build_system_prompt(cfg["fail_key"])
+    system_prompt = build_system_prompt(
+        cfg["fail_key"],
+        math_contract_version=(
+            cfg["math_protection"]["contract_version"]
+            if cfg["math_protection"]["enabled"]
+            else None
+        ),
+    )
 
     logger.info("Initializing workers...")
     ingester = PdfIngesterWorker(db, cfg, source_cfg)
