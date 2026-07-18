@@ -1,0 +1,11 @@
+Task 14 focused verification (release sequence intentionally not run by this task):
+
+uv run pytest -q tests/test_math_protection.py tests/test_math_journey.py tests/test_source_math_gate.py tests/test_operator_output.py tests/test_math_dryrun.py tests/test_translation_requests.py tests/test_pipeline.py
+
+........................................................................ [ 55%]
+.........................................................                [100%]
+129 passed in 3.13s
+
+git diff --check
+
+Exit status: 0

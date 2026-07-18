@@ -760,6 +760,9 @@ layer = "contract"
 
 ## Task 14 — Close focused regression gaps without a release run
 
+**Done:** `cdfeabf` — evidence:
+`specs/001-math-safe-translation/evidence/task-14.txt`
+
 **Objective:** Fill only the named behavior gaps not already owned by Tasks
 1–13, preserve pre-cycle fixtures, and keep final verification execution outside
 the Phase 4 task list as requested.
