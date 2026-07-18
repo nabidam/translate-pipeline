@@ -20,6 +20,7 @@ from translate_batch import with_api_retry, is_daily_limit_error
 from chunk_cache import load_chunk_texts, cache_path
 from source_gate import en_dedup_hash
 from translation_postprocess import TranslationPostprocessor
+from operator_output import EventKey, OutcomeLabel, format_record
 
 logger = logging.getLogger("worker_extractor")
 
@@ -173,14 +174,22 @@ class ExtractorWorker:
                         }
                     )
                     logger.info(
-                        "translation_reuse_accepted chunk_id=%s",
-                        chunk.id,
+                        "%s",
+                        format_record(
+                            EventKey.TRANSLATION_REUSE_ACCEPTED,
+                            OutcomeLabel.ACCEPTED,
+                            chunk_id=chunk.id,
+                        ),
                     )
                     continue
                 logger.warning(
-                    "translation_reuse_rejected chunk_id=%s "
-                    "reason=reuse_raw_math_mismatch",
-                    chunk.id,
+                    "%s",
+                    format_record(
+                        EventKey.TRANSLATION_REUSE_REJECTED,
+                        OutcomeLabel.REJECTED,
+                        chunk_id=chunk.id,
+                        reason="reuse_raw_math_mismatch",
+                    ),
                 )
             if source_hash in canonical_hashes:
                 waiting_ids.append(chunk.id)

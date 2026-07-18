@@ -17,6 +17,7 @@ from worker_syncer import SyncerWorker
 from domain_limits import DomainLimitPolicy
 from translate_accounts import build_accounts
 from translate_batch import build_system_prompt
+from operator_output import startup_record
 
 logger = logging.getLogger("translate_main")
 
@@ -99,9 +100,11 @@ def main():
         f"batches_dir={cfg.get('batches_dir')}"
     )
     logger.info(
-        "math_protection state=%s contract_version=%d",
-        "enabled" if cfg["math_protection"]["enabled"] else "disabled",
-        cfg["math_protection"]["contract_version"],
+        "%s",
+        startup_record(
+            enabled=cfg["math_protection"]["enabled"],
+            contract_version=cfg["math_protection"]["contract_version"],
+        ),
     )
     os.makedirs(cfg.get("batches_dir", "translate_batches"), exist_ok=True)
 

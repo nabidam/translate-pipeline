@@ -30,6 +30,7 @@ from translation_postprocess import TranslationPostprocessor
 import concurrent.futures
 from translate_batch import with_api_retry
 from chunk_cache import cache_path, load_chunk_texts
+from operator_output import EventKey, OutcomeLabel, format_record
 
 logger = logging.getLogger("worker_syncer")
 
@@ -130,13 +131,21 @@ class SyncerWorker:
             ),
         )
         logger.warning(
-            "translation_result_failed batch=%s custom_id=%s reason=%s "
-            "attempt=%d disposition=%s",
-            batch.api_batch_id,
-            request.custom_id,
-            reason,
-            chunk.attempts,
-            disposition,
+            "%s",
+            format_record(
+                EventKey.TRANSLATION_RESULT_REJECTED,
+                (
+                    OutcomeLabel.TERMINAL
+                    if disposition == "terminal_failed"
+                    else OutcomeLabel.RETRY
+                ),
+                batch_id=batch.api_batch_id,
+                chunk_id=chunk.id,
+                custom_id=request.custom_id,
+                attempt=chunk.attempts,
+                reason=reason,
+                disposition=disposition,
+            ),
         )
         return chunk
 
@@ -479,14 +488,21 @@ class SyncerWorker:
                                         chunk.status = ChunkStatus.PENDING
                                         disposition = "retry_pending"
                                     logger.warning(
-                                        "translation_result_failed batch=%s "
-                                        "custom_id=%s "
-                                        "reason=legacy_raw_math_mismatch "
-                                        "attempt=%d disposition=%s",
-                                        batch.api_batch_id,
-                                        custom_id,
-                                        chunk.attempts,
-                                        disposition,
+                                        "%s",
+                                        format_record(
+                                            EventKey.TRANSLATION_RESULT_REJECTED,
+                                            (
+                                                OutcomeLabel.TERMINAL
+                                                if disposition == "terminal_failed"
+                                                else OutcomeLabel.RETRY
+                                            ),
+                                            batch_id=batch.api_batch_id,
+                                            chunk_id=chunk.id,
+                                            custom_id=custom_id,
+                                            attempt=chunk.attempts,
+                                            reason="legacy_raw_math_mismatch",
+                                            disposition=disposition,
+                                        ),
                                     )
                                 continue
                             canonical_fa = fa
@@ -501,14 +517,18 @@ class SyncerWorker:
                             chunk.status = ChunkStatus.DONE
                             chunk.fa_text = canonical_fa
                         logger.info(
-                            "translation_result_accepted batch=%s "
-                            "custom_id=%s protection_mode=%s",
-                            batch.api_batch_id,
-                            custom_id,
-                            (
-                                request.protection_mode.value
-                                if request is not None
-                                else "legacy"
+                            "%s",
+                            format_record(
+                                EventKey.TRANSLATION_RESULT_ACCEPTED,
+                                OutcomeLabel.ACCEPTED,
+                                batch_id=batch.api_batch_id,
+                                chunk_id=chunk.id,
+                                custom_id=custom_id,
+                                protection_mode=(
+                                    request.protection_mode.value
+                                    if request is not None
+                                    else "legacy"
+                                ),
                             ),
                         )
 
@@ -542,10 +562,13 @@ class SyncerWorker:
                                     or not reuse_validation.accepted
                                 ):
                                     logger.warning(
-                                        "translation_reuse_rejected "
-                                        "chunk_id=%s "
-                                        "reason=reuse_raw_math_mismatch",
-                                        duplicate.id,
+                                        "%s",
+                                        format_record(
+                                            EventKey.TRANSLATION_REUSE_REJECTED,
+                                            OutcomeLabel.REJECTED,
+                                            chunk_id=duplicate.id,
+                                            reason="reuse_raw_math_mismatch",
+                                        ),
                                     )
                                     continue
                                 if DBManager.conditionally_apply_reused_translation(
@@ -557,9 +580,12 @@ class SyncerWorker:
                                     session.refresh(duplicate)
                                     batch_chunks.append(duplicate)
                                     logger.info(
-                                        "translation_reuse_accepted "
-                                        "chunk_id=%s",
-                                        duplicate.id,
+                                        "%s",
+                                        format_record(
+                                            EventKey.TRANSLATION_REUSE_ACCEPTED,
+                                            OutcomeLabel.ACCEPTED,
+                                            chunk_id=duplicate.id,
+                                        ),
                                     )
                         resolved_count += 1
 
