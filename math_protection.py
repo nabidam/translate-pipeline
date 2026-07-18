@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass
 from enum import Enum
 
@@ -75,6 +76,22 @@ class MaskResult:
 
 
 @dataclass(frozen=True)
+class ValidationResult:
+    accepted: bool
+    reason: str | None
+    expected_count: int
+    observed_count: int
+
+
+class MathProtectionError(Exception):
+    """Raised when a protected-domain operation violates its call contract."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
 class _DiscoveredSpan:
     raw: str
     start: int
@@ -103,6 +120,12 @@ _DELIMITED_TEX_RE = re.compile(
 )
 _SINGLE_DOLLAR_MATH_SIGNAL_RE = re.compile(r"[A-Za-z\\_=+\-*/^<>]")
 _PLACEHOLDER_TEMPLATE = "__QP_MATH_{namespace}_{ordinal:04d}__"
+_PLACEHOLDER_RE = re.compile(r"__QP_MATH_[0-9a-f]{16}_[0-9]{4}__")
+_PLACEHOLDER_PREFIX = "__QP_MATH_"
+_PLACEHOLDER_SCAN_RE = re.compile(r"__QP_MATH_.{1,96}?__", re.DOTALL)
+_HEX_16_RE = re.compile(r"[0-9a-f]{16}")
+_HEX_64_RE = re.compile(r"[0-9a-f]{64}")
+_WORD_RE = re.compile(r"\b\w+\b", re.UNICODE)
 _NAMESPACE_SEED = "qp-math-v1\0"
 
 
@@ -242,3 +265,177 @@ def mask(raw_source: str) -> MaskResult:
         masked_text=masked_text,
         manifest=manifest,
     )
+
+
+def _manifest_is_valid(manifest: object) -> bool:
+    if not isinstance(manifest, ManifestV1):
+        return False
+    if (
+        manifest.version != 1
+        or manifest.strategy != "literal_tex_v1"
+        or _HEX_64_RE.fullmatch(manifest.source_sha256) is None
+        or _HEX_64_RE.fullmatch(manifest.masked_sha256) is None
+        or _HEX_16_RE.fullmatch(manifest.namespace) is None
+        or not isinstance(manifest.parse_status, ParseStatus)
+        or manifest.parse_status is ParseStatus.NONE
+        or not isinstance(manifest.spans, tuple)
+        or not manifest.spans
+    ):
+        return False
+
+    previous_end = -1
+    for ordinal, span in enumerate(manifest.spans):
+        expected_placeholder = _PLACEHOLDER_TEMPLATE.format(
+            namespace=manifest.namespace, ordinal=ordinal
+        )
+        if (
+            not isinstance(span, SpanRecord)
+            or span.ordinal != ordinal
+            or span.placeholder != expected_placeholder
+            or not isinstance(span.raw, str)
+            or not span.raw
+            or not isinstance(span.start, int)
+            or isinstance(span.start, bool)
+            or not isinstance(span.end, int)
+            or isinstance(span.end, bool)
+            or span.start < 0
+            or span.end <= span.start
+            or span.end - span.start != len(span.raw)
+            or span.start < previous_end
+            or not isinstance(span.confidence, SpanConfidence)
+        ):
+            return False
+        previous_end = span.end
+    return True
+
+
+def _rejection(
+    reason: str, expected_count: int, observed_count: int
+) -> ValidationResult:
+    return ValidationResult(
+        accepted=False,
+        reason=reason,
+        expected_count=expected_count,
+        observed_count=observed_count,
+    )
+
+
+def _restored_text(candidate_fa: str, manifest: ManifestV1) -> str:
+    restored = candidate_fa
+    for span in manifest.spans:
+        restored = restored.replace(span.placeholder, span.raw)
+    return restored
+
+
+def _discovered_raw_sequence(value: str) -> tuple[str, ...]:
+    spans, _ = _discover(value)
+    return tuple(span.raw for span in spans)
+
+
+def validate_protected(
+    candidate_fa: str, manifest: ManifestV1 | None
+) -> ValidationResult:
+    """Validate a provider candidate against one immutable Manifest v1."""
+    if not isinstance(candidate_fa, str):
+        raise TypeError("candidate_fa must be str")
+    if manifest is None:
+        return _rejection("manifest_missing", 0, 0)
+    if not _manifest_is_valid(manifest):
+        return _rejection("manifest_corrupt", 0, 0)
+
+    expected = tuple(span.placeholder for span in manifest.spans)
+    expected_set = set(expected)
+    scanned = tuple(
+        match.group(0) for match in _PLACEHOLDER_SCAN_RE.finditer(candidate_fa)
+    )
+    exact = tuple(token for token in scanned if _PLACEHOLDER_RE.fullmatch(token))
+    observed_count = len(exact)
+    if any(token not in expected_set for token in exact):
+        return _rejection("placeholder_unknown", len(expected), observed_count)
+    if (
+        any(_PLACEHOLDER_RE.fullmatch(token) is None for token in scanned)
+        or candidate_fa.count(_PLACEHOLDER_PREFIX) != len(scanned)
+    ):
+        return _rejection("placeholder_altered", len(expected), observed_count)
+
+    counts = Counter(exact)
+    if any(counts[token] == 0 for token in expected):
+        return _rejection("placeholder_missing", len(expected), observed_count)
+    if any(counts[token] > 1 for token in expected):
+        return _rejection("placeholder_duplicate", len(expected), observed_count)
+    if exact != expected:
+        return _rejection("placeholder_reordered", len(expected), observed_count)
+
+    without_placeholders = candidate_fa
+    for token in expected:
+        without_placeholders = without_placeholders.replace(token, "")
+    target_spans, _ = _discover(without_placeholders)
+    if target_spans:
+        return _rejection("target_tex_invented", len(expected), observed_count)
+
+    restored = _restored_text(candidate_fa, manifest)
+    expected_raw = tuple(span.raw for span in manifest.spans)
+    if _discovered_raw_sequence(restored) != expected_raw:
+        return _rejection("restoration_mismatch", len(expected), observed_count)
+    return ValidationResult(
+        accepted=True,
+        reason=None,
+        expected_count=len(expected),
+        observed_count=observed_count,
+    )
+
+
+def restore(validated_candidate_fa: str, manifest: ManifestV1) -> str:
+    """Restore exact raw spans after protected validation has succeeded."""
+    result = validate_protected(validated_candidate_fa, manifest)
+    if not result.accepted:
+        raise MathProtectionError(result.reason or "restoration_mismatch")
+    restored = _restored_text(validated_candidate_fa, manifest)
+    expected_raw = tuple(span.raw for span in manifest.spans)
+    if _discovered_raw_sequence(restored) != expected_raw:
+        raise MathProtectionError("restoration_mismatch")
+    return restored
+
+
+def validate_restored_candidate(
+    raw_source: str, candidate_fa: str
+) -> ValidationResult:
+    """Validate a restored legacy candidate against current raw source math."""
+    if not isinstance(raw_source, str):
+        raise TypeError("raw_source must be str")
+    if not isinstance(candidate_fa, str):
+        raise TypeError("candidate_fa must be str")
+    source_spans, _ = _discover(raw_source)
+    if not source_spans:
+        return ValidationResult(True, None, 0, 0)
+    candidate_spans, _ = _discover(candidate_fa)
+    expected = tuple(span.raw for span in source_spans)
+    observed = tuple(span.raw for span in candidate_spans)
+    if observed != expected:
+        return _rejection(
+            "legacy_raw_math_mismatch", len(expected), len(observed)
+        )
+    return ValidationResult(True, None, len(expected), len(observed))
+
+
+def meaningful_prose_word_count(raw_source: str) -> int:
+    """Count Unicode prose words after removing all discovered math spans."""
+    if not isinstance(raw_source, str):
+        raise TypeError("raw_source must be str")
+    spans, _ = _discover(raw_source)
+    prose = raw_source
+    for span in reversed(spans):
+        prose = prose[: span.start] + " " + prose[span.end :]
+    return len(_WORD_RE.findall(prose))
+
+
+def is_formula_only(raw_source: str, min_prose_words: int) -> bool:
+    """Return whether math-bearing source falls below the prose threshold."""
+    if (
+        not isinstance(min_prose_words, int)
+        or isinstance(min_prose_words, bool)
+        or min_prose_words < 0
+    ):
+        raise ValueError("min_prose_words must be a nonnegative integer")
+    spans, _ = _discover(raw_source)
+    return bool(spans) and meaningful_prose_word_count(raw_source) < min_prose_words
