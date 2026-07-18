@@ -25,6 +25,9 @@ documents rather than being improvised in code.
 
 ## Task 1 — Define Manifest v1 and deterministic masking
 
+**Done:** `04872a5` — evidence:
+`specs/001-math-safe-translation/evidence/task-1.txt`
+
 **Objective:** Introduce the pure domain types, conservative span discovery,
 canonical manifest encoding, collision-free placeholders, and masking contract.
 
