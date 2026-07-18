@@ -313,6 +313,9 @@ layer = "contract"
 
 ## Task 6 — Wire durable protected submission through the extractor
 
+**Done:** `b7bee35` — evidence:
+`specs/001-math-safe-translation/evidence/task-6.txt`
+
 **Objective:** Load the effective configuration, mask eligible math before line
 construction, persist the exact envelope first, submit through the production
 composition, and link requests by batch/custom ID.
