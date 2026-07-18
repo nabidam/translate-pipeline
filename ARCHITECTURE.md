@@ -340,7 +340,10 @@ CREATE TABLE translation_requests (
             (protection_mode = 'plain' AND manifest_json IS NULL)
         ),
     CONSTRAINT ck_translation_request_batch_state
-        CHECK (status = 'prepared' OR batch_id IS NOT NULL),
+        CHECK (
+            status IN ('prepared', 'abandoned')
+            OR batch_id IS NOT NULL
+        ),
     CONSTRAINT ck_translation_request_resolution
         CHECK (
             (status IN ('accepted', 'rejected', 'provider_error')
@@ -934,3 +937,8 @@ The first command is the one final automated regression invocation. The next two
 ## 18. Decision log
 
 Append-only. Add future entries as `YYYY-MM-DD — decision — why`; never delete an earlier entry’s reason.
+
+2026-07-18 — Permit `prepared` and `abandoned` translation requests without a
+provider batch — local preparation or submission can fail before the provider
+creates a batch, and that failure must remain durably auditable without
+fabricating batch linkage.
