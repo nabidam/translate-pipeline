@@ -1,0 +1,17 @@
+Task 1 verification evidence
+
+No repository verify script exists in this expedited cycle. Focused acceptance
+and the relevant available machine checks were run instead.
+
+Command:
+uv run pytest -q tests/test_math_protection.py
+
+Output:
+........                                                                 [100%]
+8 passed in 0.28s
+
+Command:
+.venv/bin/python -m compileall -q math_protection.py tests/test_math_protection.py && git diff --check
+
+Output:
+(no output; exit status 0)
