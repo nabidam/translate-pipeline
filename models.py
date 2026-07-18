@@ -1,6 +1,8 @@
 import enum
 from datetime import datetime, timezone
 from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
     Column,
     Integer,
     String,
@@ -8,7 +10,12 @@ from sqlalchemy import (
     ForeignKey,
     DateTime,
     Boolean,
+    Index,
+    SmallInteger,
+    Text,
     UniqueConstraint,
+    event,
+    inspect,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -37,6 +44,28 @@ class DocumentStatus(str, enum.Enum):
     ACTIVE = "active"
     COMPLETED = "completed"
     QUARANTINED = "quarantined"
+
+
+class TranslationRequestStatus(str, enum.Enum):
+    PREPARED = "prepared"
+    SUBMITTED = "submitted"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    PROVIDER_ERROR = "provider_error"
+    ABANDONED = "abandoned"
+
+
+class TranslationProtectionMode(str, enum.Enum):
+    PLAIN = "plain"
+    PROTECTED = "protected"
+
+
+class ImmutableTranslationRequestError(ValueError):
+    """Raised when immutable request-time contract data is changed."""
+
+
+def _enum_values(enum_class):
+    return [member.value for member in enum_class]
 
 
 class Document(Base):
@@ -70,6 +99,9 @@ class APIBatch(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     chunks = relationship("Chunk", back_populates="batch")
+    translation_requests = relationship(
+        "TranslationRequest", back_populates="batch"
+    )
 
 
 class Chunk(Base):
@@ -95,15 +127,173 @@ class Chunk(Base):
 
     document = relationship("Document", back_populates="chunks")
     batch = relationship("APIBatch", back_populates="chunks")
+    translation_requests = relationship(
+        "TranslationRequest", back_populates="chunk"
+    )
 
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_idx", name="uix_document_chunk"),
+        Index(
+            "ix_chunks_reuse_lookup",
+            "source_hash",
+            "status",
+            "approved",
+            postgresql_where=source_hash.is_not(None),
+            sqlite_where=source_hash.is_not(None),
+        ),
     )
 
     @property
     def corpus_id(self) -> str:
         """String corpus id used in batch custom_ids and CSV exports."""
         return str(self.document_id)
+
+
+class TranslationRequest(Base):
+    __tablename__ = "translation_requests"
+
+    id = Column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True
+    )
+    chunk_id = Column(
+        Integer,
+        ForeignKey("chunks.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    batch_id = Column(
+        Integer,
+        ForeignKey("api_batches.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    custom_id = Column(String(128), nullable=False)
+    request_no = Column(Integer, nullable=False)
+    contract_version = Column(SmallInteger, nullable=False)
+    protection_mode = Column(
+        Enum(
+            TranslationProtectionMode,
+            values_callable=_enum_values,
+            native_enum=False,
+            create_constraint=False,
+        ),
+        nullable=False,
+    )
+    source_sha256 = Column(String(64), nullable=False)
+    masked_sha256 = Column(String(64), nullable=False)
+    manifest_json = Column(Text, nullable=True)
+    status = Column(
+        Enum(
+            TranslationRequestStatus,
+            values_callable=_enum_values,
+            native_enum=False,
+            create_constraint=False,
+        ),
+        default=TranslationRequestStatus.PREPARED,
+        nullable=False,
+    )
+    validation_reason = Column(String(64), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    submitted_at = Column(DateTime(timezone=True), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+
+    chunk = relationship("Chunk", back_populates="translation_requests")
+    batch = relationship("APIBatch", back_populates="translation_requests")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "chunk_id",
+            "request_no",
+            name="uq_translation_request_sequence",
+        ),
+        CheckConstraint(
+            "request_no >= 1",
+            name="ck_translation_request_number",
+        ),
+        CheckConstraint(
+            "contract_version = 1",
+            name="ck_translation_request_contract_version",
+        ),
+        CheckConstraint(
+            "protection_mode IN ('plain', 'protected')",
+            name="ck_translation_request_protection_mode",
+        ),
+        CheckConstraint(
+            "length(source_sha256) = 64 AND source_sha256 = lower(source_sha256)",
+            name="ck_translation_request_source_sha256_shape",
+        ),
+        CheckConstraint(
+            "length(masked_sha256) = 64 AND masked_sha256 = lower(masked_sha256)",
+            name="ck_translation_request_masked_sha256_shape",
+        ),
+        CheckConstraint(
+            "status IN ('prepared', 'submitted', 'accepted', 'rejected', "
+            "'provider_error', 'abandoned')",
+            name="ck_translation_request_status",
+        ),
+        CheckConstraint(
+            "(protection_mode = 'protected' AND manifest_json IS NOT NULL) "
+            "OR (protection_mode = 'plain' AND manifest_json IS NULL)",
+            name="ck_translation_request_manifest",
+        ),
+        CheckConstraint(
+            "status IN ('prepared', 'abandoned') OR batch_id IS NOT NULL",
+            name="ck_translation_request_batch_state",
+        ),
+        CheckConstraint(
+            "(status IN ('accepted', 'rejected', 'provider_error') "
+            "AND resolved_at IS NOT NULL) "
+            "OR status NOT IN ('accepted', 'rejected', 'provider_error')",
+            name="ck_translation_request_resolution",
+        ),
+        Index(
+            "uq_translation_request_batch_custom",
+            "batch_id",
+            "custom_id",
+            unique=True,
+            postgresql_where=batch_id.is_not(None),
+            sqlite_where=batch_id.is_not(None),
+        ),
+        Index(
+            "ix_translation_requests_batch_status",
+            "batch_id",
+            "status",
+        ),
+        Index(
+            "ix_translation_requests_chunk_created",
+            "chunk_id",
+            created_at.desc(),
+        ),
+    )
+
+
+_IMMUTABLE_TRANSLATION_REQUEST_FIELDS = (
+    "chunk_id",
+    "custom_id",
+    "request_no",
+    "contract_version",
+    "protection_mode",
+    "source_sha256",
+    "masked_sha256",
+    "manifest_json",
+)
+
+
+@event.listens_for(TranslationRequest, "before_update")
+def _reject_translation_request_contract_update(_mapper, _connection, target):
+    state = inspect(target)
+    changed = [
+        field
+        for field in _IMMUTABLE_TRANSLATION_REQUEST_FIELDS
+        if state.attrs[field].history.has_changes()
+    ]
+    if changed:
+        raise ImmutableTranslationRequestError(
+            "translation request contract fields are immutable: "
+            + ", ".join(changed)
+        )
 
 
 class DatasetMetric(Base):

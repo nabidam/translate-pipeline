@@ -1,0 +1,31 @@
+Task 3 verification evidence
+
+No repository verify script exists in this expedited cycle. Focused acceptance,
+existing persistence regressions, and the relevant machine checks were run.
+
+Command:
+uv run pytest -q tests/test_translation_requests.py tests/test_pipeline.py
+
+Output:
+............................                                             [100%]
+28 passed in 2.00s
+
+Command:
+uv run pytest -q tests/test_translation_requests.py::test_migration_is_idempotent_and_up_down_up_preserves_preexisting_data -vv
+
+Output:
+collecting ... collected 1 item
+
+tests/test_translation_requests.py::test_migration_is_idempotent_and_up_down_up_preserves_preexisting_data PASSED [100%]
+
+============================== 1 passed in 0.32s ===============================
+
+The named test creates pre-up document/chunk fixture rows, runs upgrade twice,
+runs the down migration, asserts both fixture rows still exist, runs upgrade
+again, and asserts both fixture rows still exist after the round trip.
+
+Command:
+.venv/bin/python -m compileall -q models.py migrate_translation_requests.py tests/test_translation_requests.py && git diff --check
+
+Output:
+(no output; exit status 0)

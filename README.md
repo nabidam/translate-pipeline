@@ -171,6 +171,19 @@ and backfill the existing database. New installations need no extra step:
 uv run python migrate_source_hash.py
 ```
 
+Before enabling math-safe translation on an existing database, install the
+durable request envelope. The migration is idempotent:
+
+```bash
+uv run python migrate_translation_requests.py
+```
+
+To pause or reverse rollout, disable `translate.math_protection.enabled` and
+restart the daemon. Do not run the down migration for feature disablement:
+existing protected batches still need their durable manifests to synchronize.
+For an explicit schema rollback after all protected work has drained, run
+`uv run python migrate_translation_requests.py --down`.
+
 The daemon translates one canonical normalized-English source at a time.
 Identical approved chunks wait for that request, receive its completed Persian
 text, and are exported normally without another API request.
