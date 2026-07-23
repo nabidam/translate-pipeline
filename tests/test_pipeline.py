@@ -603,3 +603,150 @@ def test_syncer_fans_out_canonical_translation_to_waiting_duplicate(monkeypatch)
         chunks = session.query(Chunk).order_by(Chunk.chunk_idx).all()
         assert [chunk.status for chunk in chunks] == [ChunkStatus.DONE, ChunkStatus.DONE]
         assert [chunk.fa_text for chunk in chunks] == ["ترجمه", "ترجمه"]
+
+
+def _fill_journey_db(tmp_path, sources, hashes):
+    """Builds a real DBManager over sqlite with one document of PENDING chunks."""
+    from sqlalchemy import create_engine as _create_engine
+    from db_manager import DBManager
+
+    engine = _create_engine(f"sqlite:///{tmp_path / 'fill.db'}")
+    Base.metadata.create_all(engine)
+    db = DBManager.__new__(DBManager)
+    db.engine = engine
+    db.SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    with db.get_session() as session:
+        document = Document(
+            rel_path="physics/fill.pdf", sha256="f" * 64, domain="Physics"
+        )
+        session.add(document)
+        session.flush()
+        for idx, source_hash in enumerate(hashes):
+            session.add(
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=idx,
+                    domain="Physics",
+                    approved=True,
+                    status=ChunkStatus.PENDING,
+                    attempts=0,
+                    source_hash=source_hash,
+                )
+            )
+        session.commit()
+        document_id = document.id
+
+    chunks_dir = tmp_path / "chunks"
+    chunks_dir.mkdir()
+    (chunks_dir / f"doc_{document_id}.chunks.jsonl").write_text(
+        json.dumps({"corpus_id": str(document_id), "chunks": sources}, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    return db, document_id, chunks_dir
+
+
+def test_submission_refills_slots_dropped_before_upload(tmp_path):
+    """Rows dropped after locking must be replaced so the file stays full."""
+    import datetime
+
+    from tests.fakes import FakeOpenAIMessageBatch
+    from translate_accounts import Accounts
+    from worker_extractor import ExtractorWorker
+
+    sources = ["", "Beta prose.", "Gamma prose.", "Delta prose."]
+    db, _document_id, chunks_dir = _fill_journey_db(
+        tmp_path,
+        sources,
+        [None] + [en_dedup_hash(text) for text in sources[1:]],
+    )
+    batches_dir = tmp_path / "batches"
+    batches_dir.mkdir()
+    fake = FakeOpenAIMessageBatch()
+    worker = ExtractorWorker(
+        db,
+        {
+            "chunks_per_batch_file": 2,
+            "batches_dir": str(batches_dir),
+            "chunks_dir": str(chunks_dir),
+            "llm": {"model": "gpt-4o-mini"},
+            "fail_key": "__TRANSLATION_FAILED__",
+            "postprocess": {"enabled": False},
+        },
+        Accounts.single(fake, env="TEST_KEY"),
+        "prompt",
+    )
+
+    # Chunk 0 has no source text and is dropped after being locked. Without a
+    # refill the file would carry a single request instead of the configured 2.
+    assert worker.run_submission_cycle(datetime.date(2026, 7, 18)) == 2
+
+    input_file = next(
+        record for record in fake._files.values() if record["kind"] == "input"
+    )
+    assert len(input_file["lines"]) == 2
+    with db.get_session() as session:
+        chunks = session.query(Chunk).order_by(Chunk.chunk_idx).all()
+        assert [chunk.status for chunk in chunks] == [
+            ChunkStatus.FAILED,
+            ChunkStatus.SUBMITTED,
+            ChunkStatus.SUBMITTED,
+            ChunkStatus.PENDING,
+        ]
+
+
+def test_submission_refills_slots_dropped_by_cache_hits(tmp_path):
+    """Reuse hits found after locking free a slot that must be re-locked."""
+    import datetime
+
+    from tests.fakes import FakeOpenAIMessageBatch
+    from translate_accounts import Accounts
+    from worker_extractor import ExtractorWorker
+
+    sources = ["Shared prose.", "Beta prose.", "Gamma prose.", "Delta prose."]
+    db, _document_id, chunks_dir = _fill_journey_db(
+        tmp_path, sources, [en_dedup_hash(text) for text in sources]
+    )
+    # A completed row in another document makes chunk 0 a reuse hit. The reuse
+    # pre-pass is disabled here so the hit surfaces inside the locking loop.
+    with db.get_session() as session:
+        other = Document(rel_path="physics/other.pdf", sha256="e" * 64, domain="Physics")
+        session.add(other)
+        session.flush()
+        session.add(
+            Chunk(
+                document_id=other.id,
+                chunk_idx=0,
+                domain="Physics",
+                approved=True,
+                status=ChunkStatus.DONE,
+                fa_text="نثر مشترک.",
+                source_hash=en_dedup_hash("Shared prose."),
+            )
+        )
+        session.commit()
+
+    batches_dir = tmp_path / "batches"
+    batches_dir.mkdir()
+    fake = FakeOpenAIMessageBatch()
+    worker = ExtractorWorker(
+        db,
+        {
+            "chunks_per_batch_file": 2,
+            "batches_dir": str(batches_dir),
+            "chunks_dir": str(chunks_dir),
+            "llm": {"model": "gpt-4o-mini"},
+            "fail_key": "__TRANSLATION_FAILED__",
+            "postprocess": {"enabled": False},
+        },
+        Accounts.single(fake, env="TEST_KEY"),
+        "prompt",
+    )
+    worker._apply_completed_reuses = lambda **_kwargs: 0
+
+    assert worker.run_submission_cycle(datetime.date(2026, 7, 18)) == 2
+
+    input_file = next(
+        record for record in fake._files.values() if record["kind"] == "input"
+    )
+    assert len(input_file["lines"]) == 2
