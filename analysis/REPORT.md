@@ -337,3 +337,45 @@ part of their low prose yield is real.
 backend the *default*: (a) the standards-boilerplate + TOC/index gate rules, and
 (b) the article/thesis regression re-measurement (the gate is global). Default
 remains `plain`. Tests: **155 passed.**
+
+---
+
+# 10. Implemented: table-cell recovery (keep useful cells, not whole-table reject)
+
+Problem: §9 isolated each table block and let the gate reject it as `table_like`,
+which threw away the **useful cell content**. In the ISO/IEC 80000 standards the
+core translatable material *is* in the table — the Name / Definition / Remarks
+columns, e.g. "number of protons in an atomic nucleus" and multi-sentence Remarks
+paragraphs — alongside junk columns (numeric Item-No, Symbol).
+
+Fix: `split_markdown_into_chunks` now **decomposes** a table block into its cells
+(`_markdown_table_cells`: strips `|` borders and separator rows, turns intra-cell
+`<br>` into spaces, drops `Col2..ColN` placeholder headers) and feeds the cells
+through the same gate-aware packer (`_pack_gated`, shared with the prose path).
+The gate keeps the prose cells and drops the junk ones (numeric ->
+`digit_dominated`, symbol -> `math_only`/short, `fr` cells ->
+`non_english_language`). Nothing merges a junk cell into a kept one.
+
+**Measured (pymupdf4llm + gate-aware packing + cell recovery):**
+
+| Doc | §9 (whole-table reject) | **§10 (cell recovery)** |
+|---|---|---|
+| BS ISO 80000-10 | 9.8% | **47.3%** |
+| IEC 80000-6 | 11.1% | **18.8%** |
+| ANIB / ICRP | 98.0% | 98.0% |
+| IUPAC Goldbook | 98.6% | 98.6% |
+| PDG elements | 100% | 100% |
+
+Verified the Definition/Remarks prose ("number of protons in an atomic nucleus",
+"rest mass ... of a neutral atom or a nuclide") now lands in real chunks. The
+prose-heavy docs are unchanged (no tables to change). Tests: **157 passed.**
+
+**Answer to "do we keep useful table cells?"** — Yes, now we do. Cells are
+recovered and gated individually, so meaningful cell prose is translated while the
+numeric/symbol/foreign columns are dropped. Minor residual noise (repeated bold
+header labels like "**Definition**" leak in as short cells; dedup handles
+identical ones) — cosmetic, not content loss.
+
+**ISO/IEC still < 50%** because the remaining rejects are per-page publisher
+**boilerplate** (BSI/IEC license & "COPYRIGHT PROTECTED" stamps) that the gate has
+no rule for — the §5 boilerplate filter, independent of tables.

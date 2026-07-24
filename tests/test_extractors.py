@@ -104,3 +104,36 @@ def test_no_block_gate_still_packs():
     md = "\n\n".join(f"Para {i}." for i in range(10))
     chunks = split_markdown_into_chunks(md, 4000)
     assert len(chunks) == 1  # all packed, no gate
+
+
+def test_table_cells_are_recovered_not_dropped_wholesale():
+    # A standards-style table: a numeric Item-No cell, a Symbol cell, and a real
+    # Definition cell. The gate here rejects digit-dominated / very short cells;
+    # the Definition prose must survive rather than the whole table being dropped.
+    md = (
+        "| **Item No.** | **Symbol** | **Definition** |\n"
+        "| --- | --- | --- |\n"
+        "| 10-1.1 10-1.2 10-1.3 | Z | number of protons in an atomic nucleus |\n"
+    )
+
+    def gate(text):
+        digits = sum(c.isdigit() for c in text)
+        if text.strip() and digits / max(len(text), 1) > 0.3:
+            return "digit_dominated"
+        if len(text.split()) < 2:
+            return "too_short"
+        return None
+
+    chunks = split_markdown_into_chunks(md, 4000, block_gate=gate)
+    joined = "\n".join(chunks)
+    assert "number of protons in an atomic nucleus" in joined
+    assert "10-1.1" not in joined  # numeric Item-No cell dropped
+
+
+def test_table_separator_and_header_placeholders_ignored():
+    from translate_text import _markdown_table_cells
+    block = "| A | Col2 |\n| --- | --- |\n| real text | Col3 |"
+    cells = _markdown_table_cells(block)
+    assert "real text" in cells
+    assert "Col2" not in cells and "Col3" not in cells  # placeholder headers
+    assert "---" not in " ".join(cells)  # separator row skipped
