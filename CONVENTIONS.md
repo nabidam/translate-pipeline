@@ -47,6 +47,13 @@ Rule for future work: **any rejecting / dropping / cleaning / filtering rule is 
 ingester automatically benefits (same gate as a boundary hint); the syncer stays
 dumb. `source_gate` reason strings are lowercase and append-only after release.
 
+Every gate rule is **config-driven** for a dynamic, code-free workflow: it reads
+its `enabled` flag and thresholds from the gate config file
+(`preprocess_translations.yaml`, under `filters.<rule>`) via `pp.is_enabled` /
+`pp.cfg_get`, so a rule can be toggled or tuned without a code change. No rule
+hardcodes thresholds. (Example: `filters.foreign_language_filter` with `enabled`,
+`min_words`, `min_confidence`, `languages`.)
+
 ## Folder and dependency rules
 
 - Production modules stay at repository root; tests live in `tests/` and mirror
