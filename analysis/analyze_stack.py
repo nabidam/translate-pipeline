@@ -75,9 +75,14 @@ def slug(rel_path):
     return re.sub(r"[^A-Za-z0-9]+", "_", rel_path).strip("_")[:80]
 
 
+def _block_gate(text):
+    return source_gate_reason(text, GATE_CFG, math_protection_enabled=MATH_PROTECTION)
+
+
 def analyze_doc(rel_path, abs_path):
     md = extract_document(abs_path, "pymupdf4llm").text
-    chunks = split_markdown_into_chunks(md, MAX_CHARS)
+    # Gate-aware packing: gate each markdown block, pack only gate-clean prose.
+    chunks = split_markdown_into_chunks(md, MAX_CHARS, block_gate=_block_gate)
 
     gate_reasons = Counter()
     lang_rejected = 0

@@ -23,9 +23,10 @@ from multiprocessing import get_context
 
 import pymupdf
 
+import preprocess_translations as pp
 from db_manager import DBManager
 from models import Document, DocumentStatus, Chunk, ChunkStatus
-from source_gate import en_dedup_hash
+from source_gate import en_dedup_hash, source_gate_reason
 from translate_text import split_into_chunks, split_markdown_into_chunks
 from chunk_cache import cache_path
 from extractors import extract as extract_document
@@ -59,6 +60,13 @@ class PdfIngesterWorker:
         # path is unchanged so articles/theses keep their exact behavior.
         self.extractor = source_cfg.get("extractor", "plain")
         self.extractor_options = dict(source_cfg.get("extractor_options", {}))
+        # Markdown backends need gate-aware packing: gate each block during
+        # chunking so junk is dropped without tainting packed neighbours and the
+        # gate's per-chunk thresholds hold on the packed output. The plain path
+        # does not pack and keeps its unchanged pool-based splitting.
+        self._block_gate = None
+        if self.extractor != "plain":
+            self._block_gate = self._build_block_gate(cfg)
         self.domain_dirs = dict(source_cfg.get("domain_dirs", {}))
         if not self.domain_dirs:
             raise ValueError("source.domain_dirs must map directory names to domains")
@@ -71,6 +79,30 @@ class PdfIngesterWorker:
             f"PDF ingester initialized: root={self.input_root}, "
             f"{len(self.domain_dirs)} domain dir(s), extractor={self.extractor}, "
             f"split_workers={self.split_workers}"
+        )
+
+    def _build_block_gate(self, cfg):
+        """Build the deterministic source-gate predicate used to gate markdown
+        blocks during packing. Uses the same config the approver's source gate
+        loads, so ingest-time and approval-time gate decisions agree. Returns
+        None (packing without gating) if the gate config cannot be loaded."""
+        gate_cfg_path = (cfg.get("approval", {}).get("source_gate", {}) or {}).get(
+            "config", "preprocess_translations.yaml"
+        )
+        math_cfg = cfg.get("math_protection", {})
+        math_enabled = bool(math_cfg.get("enabled", False)) if isinstance(
+            math_cfg, dict
+        ) else False
+        try:
+            gate_config = pp.load_config(gate_cfg_path)
+        except FileNotFoundError:
+            logger.warning(
+                f"Gate config '{gate_cfg_path}' not found; markdown packing runs "
+                f"without per-block gating"
+            )
+            return None
+        return lambda text: source_gate_reason(
+            text, gate_config, math_protection_enabled=math_enabled
         )
 
     def _make_executor(self):
@@ -180,11 +212,19 @@ class PdfIngesterWorker:
             )
             return
 
-        # pysbd splitting is the CPU-heavy part; hand it to the process pool.
-        # Markdown output (layout backends) is block-heavy -> pack it; plain text
-        # keeps the original paragraph splitter.
-        chunker = split_markdown_into_chunks if result.is_markdown else split_into_chunks
-        chunks = executor.submit(chunker, full_text, self.max_chars).result()
+        if result.is_markdown:
+            # Gate-aware packing runs in-thread: the block gate closes over the
+            # lingua detector (not picklable to the process pool). pysbd is only
+            # invoked for the rare oversized block.
+            chunks = split_markdown_into_chunks(
+                full_text, self.max_chars, block_gate=self._block_gate
+            )
+        else:
+            # Plain text: pysbd splitting is the CPU-heavy part; hand it to the
+            # process pool. Unchanged from the original behavior.
+            chunks = executor.submit(
+                split_into_chunks, full_text, self.max_chars
+            ).result()
         if not chunks:
             self._quarantine(rel_path, sha, domain, page_count, "no_chunks_after_split")
             return

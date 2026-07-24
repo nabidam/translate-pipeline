@@ -45,7 +45,7 @@ def _is_structural_block(block):
     return block.lstrip().startswith("```")
 
 
-def split_markdown_into_chunks(md, max_chars):
+def split_markdown_into_chunks(md, max_chars, block_gate=None):
     """Chunk Markdown from a layout-aware extractor into <= ``max_chars`` units.
 
     Markdown is block-heavy: layout extractors put every heading, table-row group
@@ -55,14 +55,26 @@ def split_markdown_into_chunks(md, max_chars):
     URL-lists and foreign snippets into prose so a single artifact sinks a whole
     chunk (and foreign text gets hidden from the language rule).
 
-    Compromise — type-aware packing:
+    Type-aware, gate-aware packing:
       - structural blocks (tables, code) are emitted as their OWN chunk so the
         gate can reject them without taking neighbouring prose with them;
       - consecutive PROSE blocks are packed together up to ``max_chars``;
       - any single block larger than ``max_chars`` is sentence-split.
-    The ``max_chars`` bound is never exceeded."""
+
+    ``block_gate`` (optional) is a callable ``text -> reason_or_None`` (typically
+    ``source_gate.source_gate_reason`` bound to a config). When given, it is the
+    unlock for the packing/gate tension: each block is gated individually so junk
+    (URL lists, tables, foreign snippets) is DROPPED without tainting neighbours,
+    and a block is only merged into the running chunk when the *merged* text still
+    passes the gate — so every emitted chunk is guaranteed gate-clean and the
+    gate's per-chunk artifact thresholds (too_many_urls, non_english_language,
+    table_like, ...) hold on the packed output. The ``max_chars`` bound is never
+    exceeded."""
     if not md:
         return []
+
+    def rejected(text):
+        return bool(block_gate(text)) if block_gate is not None else False
 
     blocks = [b.strip() for b in re.split(r"\n\s*\n", md) if b.strip()]
 
@@ -78,21 +90,33 @@ def split_markdown_into_chunks(md, max_chars):
     for block in blocks:
         if _is_structural_block(block):
             flush()
+            if rejected(block):
+                continue
             if len(block) > max_chars:
-                chunks.extend(_split_paragraph(block, max_chars))
+                chunks.extend(seg for seg in _split_paragraph(block, max_chars)
+                              if not rejected(seg))
             else:
                 chunks.append(block)
             continue
 
         if len(block) > max_chars:
             flush()
-            chunks.extend(_split_paragraph(block, max_chars))
+            chunks.extend(seg for seg in _split_paragraph(block, max_chars)
+                          if not rejected(seg))
+            continue
+
+        # Drop a junk block on its own so it can't taint a packed neighbour.
+        if rejected(block):
             continue
 
         if not current:
             current = block
-        elif len(current) + 2 + len(block) <= max_chars:
-            current = f"{current}\n\n{block}"
+            continue
+        candidate = f"{current}\n\n{block}"
+        # Merge only while the merged chunk stays within size AND still passes
+        # the gate; otherwise flush and start fresh from this (clean) block.
+        if len(candidate) <= max_chars and not rejected(candidate):
+            current = candidate
         else:
             flush()
             current = block

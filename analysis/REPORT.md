@@ -289,3 +289,51 @@ Do this on the production host; never on a dev box.
    table-cell fidelity vs pymupdf4llm.
 5. Feed its Markdown through `analyze_stack.py` and resolve the §8 chunk/gate
    tension before enabling it on live traffic.
+
+---
+
+# 9. Implemented: gate-aware packing (resolves the §8 tension)
+
+The §8 blocker — packing prose trips the gate's per-paragraph artifact thresholds
+— is now solved. `split_markdown_into_chunks` takes an optional
+`block_gate(text) -> reason_or_None`; when supplied it:
+
+- gates each block individually and **drops** junk (URL lists, tables, foreign
+  snippets) so it can never taint a packed neighbour, and
+- only merges a block into the running chunk when the **merged** text still passes
+  the gate — so every emitted chunk is guaranteed gate-clean and thresholds
+  (`too_many_urls`, `non_english_language`, `table_like`, ...) hold on packed
+  output. `max_chars` is still never exceeded.
+
+**Wiring:** `pdf_ingester` builds the predicate from the same config the approver
+loads (`_build_block_gate`) and runs markdown chunking in-thread (the gate closes
+over the lingua detector, not picklable to the process pool); the plain path is
+untouched. `config.yaml` needs no new keys.
+
+**Measured (pymupdf4llm + gate-aware packing, `analyze_stack.py`):**
+
+| Doc | baseline (plain) | naive md | packed md (§8) | **gate-aware (§9)** |
+|---|---|---|---|---|
+| ANIB / ICRP | 93.4% | ~84% | 91.6% | **98.0%** (247 ch) |
+| IUPAC Goldbook | 96.2% | ~97% | **0.2%** | **98.6%** (3848 ch) |
+| PDG elements | 100%* | 43% | 33% | **100%** (1 ch) |
+| BS ISO 80000-10 | 68.3% | ~34% | 0.7% | 9.8% |
+| IEC 80000-6 | 37.0% | ~55% | 5.0% | 11.1% |
+
+The IUPAC packing collapse is fully cured (0.2% -> 98.6%) and every emitted chunk
+is gate-clean by construction (`gate_rej=0` on the post-pass).
+
+**What the remaining low ISO/IEC numbers are — NOT a packing problem:** the
+residual junk is `boilerplate` (ISO 72, IEC 7 — per-page BSI/IEC license &
+"COPYRIGHT PROTECTED" stamps) and `index_like` (IUPAC 49). These pass the gate
+because it still has **no standards-boilerplate or TOC/index rule** (§5 items 3-4,
+`table_like` never rejected them). They are independent, additive filters — the
+packing/gate tension itself is resolved. ISO/IEC are also genuinely
+boilerplate-and-table-dominated (the IEC file is 15 pp of title/tables/legal), so
+part of their low prose yield is real.
+
+**Net state:** the markdown extraction path is now internally consistent (extract
+-> gate-aware pack -> gate-clean chunks). Still required before making a markdown
+backend the *default*: (a) the standards-boilerplate + TOC/index gate rules, and
+(b) the article/thesis regression re-measurement (the gate is global). Default
+remains `plain`. Tests: **155 passed.**

@@ -77,3 +77,30 @@ def test_markdown_chunker_empty():
 
 def test_backends_registry_has_three():
     assert set(extractors._BACKENDS) == {"plain", "pymupdf4llm", "docling"}
+
+
+def test_block_gate_drops_junk_block_without_tainting_neighbours():
+    # Middle block is "junk"; a naive packer would merge all three and the gate
+    # would reject the whole chunk. Gate-aware packing drops only the junk block.
+    md = "Good prose one.\n\nJUNKJUNK\n\nGood prose two."
+    gate = lambda t: "junk" if "JUNK" in t else None  # noqa: E731
+    chunks = split_markdown_into_chunks(md, 4000, block_gate=gate)
+    joined = "\n".join(chunks)
+    assert "JUNK" not in joined
+    assert "Good prose one." in joined and "Good prose two." in joined
+
+
+def test_block_gate_flushes_before_a_merge_would_fail_the_gate():
+    # Each block passes alone, but merging two makes the chunk "too long" per the
+    # gate -> packer must flush so no emitted chunk is gate-rejected.
+    md = "aaaa\n\nbbbb\n\ncccc"
+    gate = lambda t: "too_long" if len(t.replace("\n", "")) > 4 else None  # noqa: E731
+    chunks = split_markdown_into_chunks(md, 4000, block_gate=gate)
+    assert chunks == ["aaaa", "bbbb", "cccc"]
+    assert all(gate(c) is None for c in chunks)
+
+
+def test_no_block_gate_still_packs():
+    md = "\n\n".join(f"Para {i}." for i in range(10))
+    chunks = split_markdown_into_chunks(md, 4000)
+    assert len(chunks) == 1  # all packed, no gate
