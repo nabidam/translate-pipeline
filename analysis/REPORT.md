@@ -1,0 +1,212 @@
+# Standards/Manuals PDF — Pipeline & source_gate Analysis
+
+**Scope:** 5 std PDFs under `stds/physics/`. Analysis-only: reuses the real
+pipeline code (`pdf_ingester.extract_pdf_text`, `translate_text.split_into_chunks`,
+`source_gate.source_gate_reason`) but writes to **no** DB / chunk cache / pipeline
+state. LLM approval is **off** in prod config, so the deterministic `source_gate`
+is the *only* live approval — this analysis measures it, and separately flags the
+junk it lets through (advisory "LLM-gap" heuristics).
+
+Reproduce:
+
+```
+.venv/bin/python analysis/analyze_ingest.py   # extract + chunk, dumps out/*.chunks.json
+.venv/bin/python analysis/analyze_gate.py      # source_gate + LLM-gap flags
+```
+
+## 1. Ingestion
+
+All 5 are **born-digital** — none quarantined (all >100 chars/page). Chunking
+works mechanically. Per-doc:
+
+| Doc | Pages | Chars/pg | Chunks | Notes |
+|---|---|---|---|---|
+| rpp2024 elements (PDG) | 2 | 3204 | 2 | data table linearized into 1 chunk |
+| IEC 80000-6 | 15 | 2297 | 81 | bilingual **en-fr**, preview stamps |
+| BS ISO 80000-10 | 80 | 1315 | 441 | bilingual, per-page license stamps |
+| ANIB / ICRP 103 | 339 | 2720 | 346 | mostly clean prose + TOC |
+| IUPAC Goldbook | 1670 | 1802 | 1691 | definitions prose + huge index |
+
+**Extraction defect:** `extract_pdf_text` uses PyMuPDF `get_text("text")`, which
+linearizes multi-column & table layout into **one token per line, no alignment
+whitespace**. The 80000-series are unit/quantity *tables* — their core content
+comes out as ragged salad, not rows.
+
+## 2. source_gate results
+
+| Metric | Value |
+|---|---|
+| total chunks | 2561 |
+| gate-rejected | **66 (2.6%)** |
+| gate-pass | 2495 |
+| passed-but-junk (reaches translation today) | **235 (9.2%)** |
+| clean useful overall | 2292 / 2561 (**89.5%**) |
+
+Gate reject reasons that fired: `ngram_repetition` 29, `digit_dominated` 19,
+`low_english_latin_signal` 6, `reference_like` 6, `too_many_urls` 3,
+`repeated_character_run` 3.
+
+Reasons that **NEVER** fired: `too_many_dois`, `too_many_emails`,
+`affiliation_like`, **`table_like`**, **`markup_like`**, `short_boilerplate_only`,
+**`math_only`**.
+
+### Clean-useful % varies wildly per doc — these 5 are NOT one class
+
+| Doc | Clean useful |
+|---|---|
+| rpp2024 elements | 2/2 (100%) * |
+| IUPAC Goldbook | 1627/1691 (**96.2%**) |
+| ANIB / ICRP 103 | 324/346 (**93.6%**) |
+| BS ISO 80000-10 | 309/441 (**70.1%**) |
+| IEC 80000-6 | 30/81 (**37.0%**) |
+
+\* misleading: rpp's 1 data-table chunk is itself junk the heuristics under-count.
+
+**Prose-heavy standards (Goldbook, ICRP) behave like articles → gate is fine.
+Table/bilingual standards (IEC/ISO 80000) collapse to 37–70%.**
+
+## 3. What the gate misses (235 junk chunks passing)
+
+| Flag | Count | Why gate misses it |
+|---|---|---|
+| `boilerplate` | 96 | Legal/preview stamps ("iTeh STANDARD PREVIEW", "NO COPYING WITHOUT BSI PERMISSION", copyright). `short_boilerplate_only` only exact-matches a fixed term list. |
+| `column_salad` | 90 | Linearized tables/columns = short ragged lines. `table_like` needs `\|`, `\t\t`, or aligned `\s{3,}` — PyMuPDF emits none, so it never matches. `digit_ratio` 0.34 < 0.45 cutoff too. |
+| `index_like` | 31 | TOC / back-of-book index (dotted leaders + page numbers). No detector exists. |
+| `non_english_latin` | 18 | French/German is **Latin script** → `low_english_latin_signal` (Latin-char ratio) is blind to it. Bilingual standards slip through. |
+
+## 4. Conclusion
+
+**source_gate is NOT sufficient for standards/manuals.** It's tuned for
+article/thesis *prose* and only removes 2.6% here — obvious junk. For
+prose-dominant standards that's fine (>93% clean). But the defining traits of
+this doc class — **multi-column unit/quantity tables, bilingual (en-fr/en-de)
+text, publisher boilerplate, and long indexes** — are exactly its four blind
+spots, dropping the two 80000-series docs to 37–70% useful.
+
+## 5. Recommendations (ranked)
+
+1. **Fix extraction first (biggest lever).** Layout-aware PyMuPDF —
+   `get_text("blocks")` / column detection / `page.find_tables()` — so tables
+   don't linearize into salad. No gate tuning helps the 80000-series until this
+   is done; and it also stops the salad from ever becoming chunks.
+2. **Add non-English-Latin filter** to source_gate (FR/DE stopword + diacritic
+   density). Cheap, deterministic, catches bilingual standards. Prototype in
+   `analysis/lib_analysis.py:non_english_latin_flag`.
+3. **Expand boilerplate filter** to substring/regex markers for standards legal
+   & preview stamps, or detect page-repeated headers/footers.
+4. **Add TOC/index filter** (dotted-leader + trailing page-number lines).
+   Prototype: `index_like_flag`.
+5. **Add linearized-table/data detector** (many ultra-short lines + low sentence
+   density + high digit share). Prototype: `column_salad_flag`.
+6. **Consider enabling LLM approval for the standards domain** — gibberish/salad
+   is exactly what `APPROVAL_SYSTEM_PROMPT` catches. But do (1) first: otherwise
+   the LLM pays to reject huge salad volume that should never have been a chunk.
+
+---
+
+# 6. Prototype: recommended stack (pymupdf4llm + lingua)
+
+Run: `.venv/bin/python analysis/analyze_stack.py` (needs `pymupdf4llm`,
+`lingua-language-detector` in the venv). Extraction via
+`pymupdf4llm.to_markdown` with `use_layout(False)` (classic table-aware path; the
+1.28 default `use_layout(True)` invokes Tesseract OCR we don't need); same
+`split_into_chunks`; same `source_gate`; plus lingua language rejection
+(>=5-word chunks, EN vs FR/DE/ES/IT).
+
+## Outcome — NOT a clean drop-in swap
+
+`table_like` now fires (markdown pipe tables: 65 on ISO, 7 on IEC) and
+column-salad is gone — the extraction goal is met. But two regressions appear,
+because the pipeline's splitter and gate were built for plain-text prose:
+
+| Problem | Evidence | Cause |
+|---|---|---|
+| **Chunk explosion** | ANIB 346 -> 4121 chunks; IUPAC 1691 -> 23916; median chunk **1700 -> 118 chars**, min 1. Total 2561 -> 28803 (~11x). | Markdown is blank-line-heavy (headings, table rows, list items each in own block). `split_into_chunks` splits on `\n\s*\n` -> shreds it. ~11x translation cost. |
+| **`markup_like` false-positive** | 145 rejects on ANIB, 123 on IUPAC. e.g. rejects *"1 Bq = 1 s `<sup>`-1`</sup>`"* — legit prose. | pymupdf4llm emits `<sup>`/`<sub>`/`<u>` for scientific super/subscripts; `MARKUP_RE` (>=3 tags) treats them as markup noise. |
+
+The headline "93.5% vs 89.5% clean" is **not comparable** — it's measured over a
+different, 11x-larger chunk population.
+
+## What clearly works — lingua language filter
+
+Independent of extraction, lingua removed **361 genuine non-English chunks**
+(IEC 10, ISO 45, IUPAC 227, ANIB 77, PDG 2) that the Latin-ratio gate is blind
+to. Verified samples are real French/German ("A propos de l'IEC", "La Commission
+Electrotechnique Internationale ..."). Only non-prose junk (bare URLs) is
+occasionally misclassified — harmless, since that's junk regardless.
+
+## Verdict & path
+
+- **Adopt lingua now.** Small, isolated, low false-positive (guard >=5 words).
+  Add as a source_gate language rule (or a pre-gate step). This is the single
+  highest-value, lowest-risk fix and it needs no extraction change.
+- **pymupdf4llm: adapt, don't swap.** The table win is real but requires two
+  companion changes before it helps rather than hurts:
+  1. **Markdown-aware chunking** — merge small markdown blocks up to `max_chars`
+     instead of splitting on every blank line (or use `page_chunks=True` and
+     re-pack). Otherwise chunk count / cost explodes.
+  2. **Strip `<sup>/<sub>/<u>` to inner text** before the gate & translation, so
+     `markup_like` stops rejecting scientific prose and the superscripts still
+     translate.
+  Alternative: use pymupdf4llm only to **detect & segregate tables** (route them
+  out of the prose stream) while keeping the current text extraction for prose.
+- **Sequence:** ship lingua first (isolated), then tackle extraction with the two
+  companion fixes and re-measure on BOTH a standards sample and an article/thesis
+  sample (the gate is global — guard against prose regressions).
+
+---
+
+# 7. Implemented: lingua wired into source_gate (step 1)
+
+The isolated, low-risk win from §6 is now live in the pipeline (extraction
+unchanged; that is still the separate follow-up).
+
+**Code — `source_gate.py`:**
+- New gate reason `non_english_language` added to `GATE_REASONS`.
+- Optional `lingua` import — if the package is absent the rule silently disables
+  itself and the rest of the gate runs unchanged (no hard dependency at runtime).
+- `_get_detector()` builds a lingua detector **once** per configured language set
+  and caches it (thread-safe; the approver runs the gate across a thread pool).
+  Returns None — disabling the rule — on missing dep / unknown language / a set
+  without English.
+- Rule runs right after the Latin-ratio `language_validation` block: for chunks
+  with `>= min_words` words it rejects when lingua's top language is not English
+  with confidence `>= min_confidence`.
+
+**Config — `preprocess_translations.yaml` -> `filters.foreign_language_filter`:**
+
+```yaml
+foreign_language_filter:
+  enabled: true
+  min_words: 5          # skip short headings / symbol strings
+  min_confidence: 0.65  # lingua relative confidence for the top language
+  languages: [English, French, German, Spanish, Italian]  # MUST include English
+```
+
+Same config file the approver already loads (`worker_approver.py` ->
+`source_gate_reason`), so this activates with no approver change.
+
+**Dependency:** `lingua-language-detector` added to `pyproject.toml` + `uv.lock`.
+
+**Tests:** `tests/test_source_language_gate.py` — EN passes; FR/DE rejected;
+short foreign left to other rules; disabled filter passes foreign text; reason
+registered. `importorskip("lingua")` so the suite is green without the dep. Full
+suite: **143 passed**.
+
+**Measured impact (real get_text extraction path, `analyze_gate.py`):**
+
+| | Before lingua | After lingua |
+|---|---|---|
+| gate-rejected total | 66 | **96** (+30 foreign: ISO 18, IEC 11, ANIB 1) |
+| residual `non_english_latin` (advisory) | 18 | **8** |
+
+The remaining 8 are English-dominant **bilingual table rows** (e.g. "ATOMIC AND
+NUCLEAR PHYSICS ... fr masse atomique ...") — lingua correctly keeps them; only
+the cruder Latin+stopword heuristic flagged them. Clean-useful overall is
+unchanged at ~89% because the removed chunks were already junk; the value is
+**precision** — genuinely foreign chunks no longer reach translation, which the
+Latin-ratio rule could never catch.
+
+**Still open (unchanged from §6, not yet implemented):** the pymupdf4llm
+extraction swap with its two companion fixes (markdown-aware chunking + strip
+`<sup>/<sub>/<u>`), and article/thesis regression re-measurement.

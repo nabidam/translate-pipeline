@@ -15,10 +15,26 @@ Thresholds come from the same config paths as `preprocess_translations.yaml`, so
 gate decisions line up with the downstream pass.
 """
 
+import logging
 import re
+import threading
 
 import preprocess_translations as pp
 from math_protection import is_formula_only
+
+logger = logging.getLogger("source_gate")
+
+# lingua is an optional dependency. When it is not installed the
+# foreign_language_filter rule silently disables itself (see _get_detector), so
+# the gate still runs with all its script-ratio-based rules.
+try:
+    from lingua import Language, LanguageDetectorBuilder
+
+    _LINGUA_IMPORT_ERROR = None
+except Exception as _e:  # pragma: no cover - exercised only without the dep
+    Language = None
+    LanguageDetectorBuilder = None
+    _LINGUA_IMPORT_ERROR = _e
 
 # Rules this gate can decide from the English source alone.
 GATE_REASONS = (
@@ -32,10 +48,69 @@ GATE_REASONS = (
     "markup_like",
     "short_boilerplate_only",
     "low_english_latin_signal",
+    "non_english_language",
     "ngram_repetition",
     "repeated_character_run",
     "math_only",
 )
+
+# Built-once lingua detectors, keyed by the configured language set. Detection is
+# thread-safe; only construction is guarded (the approver runs the gate across a
+# thread pool).
+_DETECTOR_LOCK = threading.Lock()
+_DETECTOR_CACHE = {}
+_LINGUA_WARNED = False
+
+
+def _warn_once(msg, *args):
+    global _LINGUA_WARNED
+    if not _LINGUA_WARNED:
+        logger.warning(msg, *args)
+        _LINGUA_WARNED = True
+
+
+def _get_detector(language_names):
+    """Build (once) and cache a lingua detector for ``language_names``.
+
+    Returns None — disabling the foreign-language rule — when lingua is
+    unavailable, the config lists an unknown language, or the set is unusable
+    (needs >=2 languages including English). Never raises.
+    """
+    if LanguageDetectorBuilder is None:
+        _warn_once(
+            "foreign_language_filter enabled but lingua-language-detector is not "
+            "importable (%s); rule skipped",
+            _LINGUA_IMPORT_ERROR,
+        )
+        return None
+
+    key = tuple(sorted(str(n).strip().upper() for n in language_names))
+    detector = _DETECTOR_CACHE.get(key)
+    if detector is not None:
+        return detector
+
+    with _DETECTOR_LOCK:
+        detector = _DETECTOR_CACHE.get(key)
+        if detector is not None:
+            return detector
+        try:
+            langs = [getattr(Language, name) for name in key]
+        except AttributeError as e:
+            _warn_once("Unknown lingua language in config: %s; rule skipped", e)
+            return None
+        if len(langs) < 2 or Language.ENGLISH not in langs:
+            _warn_once(
+                "foreign_language_filter needs >=2 languages including English; "
+                "rule skipped"
+            )
+            return None
+        detector = (
+            LanguageDetectorBuilder.from_languages(*langs)
+            .with_preloaded_language_models()
+            .build()
+        )
+        _DETECTOR_CACHE[key] = detector
+        return detector
 
 
 def en_is_short(en, cfg):
@@ -161,6 +236,38 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
         )
         if pp.char_ratio(pp.LATIN_RE, en) < min_en:
             return "low_english_latin_signal"
+
+    # --- foreign-language (non-English) source, lingua ---
+    # Bilingual standards (ISO/IEC ship en-fr / en-de) defeat the Latin-ratio
+    # check above: French and German are Latin-script, so their alphabet ratio
+    # is high. lingua classifies the actual language and rejects chunks whose
+    # dominant language is confidently not English. Guarded to longer chunks so
+    # short headings / symbol strings (which lingua guesses poorly) are left to
+    # the other rules. Optional dependency: the rule self-disables if absent.
+    if pp.is_enabled(cfg, "filters.foreign_language_filter"):
+        min_words = int(
+            pp.cfg_get(cfg, "filters.foreign_language_filter.min_words", 5)
+        )
+        if pp.word_count(en) >= min_words:
+            languages = pp.cfg_get(
+                cfg,
+                "filters.foreign_language_filter.languages",
+                ["English", "French", "German", "Spanish", "Italian"],
+            )
+            detector = _get_detector(languages)
+            if detector is not None:
+                min_conf = float(
+                    pp.cfg_get(
+                        cfg, "filters.foreign_language_filter.min_confidence", 0.65
+                    )
+                )
+                ranked = detector.compute_language_confidence_values(en)
+                if (
+                    ranked
+                    and ranked[0].language != Language.ENGLISH
+                    and ranked[0].value >= min_conf
+                ):
+                    return "non_english_language"
 
     # --- repetition, source side only ---
     if pp.is_enabled(cfg, "filters.repetition_filter"):

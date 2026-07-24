@@ -11,3 +11,9 @@ preprocess_report_*.json
 translate_fails.jsonl
 translate_rate_limit.jsonl
 .pytest_cache/
+# analysis scratch: extracted (copyrighted) standards text + reports
+analysis/out/
+# raw standards/manuals PDFs (copyrighted source material)
+stds/
+# repo snapshots
+*.tar.gz
