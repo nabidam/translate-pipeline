@@ -153,8 +153,12 @@ def main():
               f"lang_rej={rec['lang_rejected']}  pass={rec['pass']}")
         print(f"  gate reasons: {rec['gate_reasons'] or '(none)'}")
         print(f"  residual junk flags: {rec['residual_flags'] or '(none)'}")
+        approved = rec["pass"] or 1
         print(f"  CLEAN useful: {rec['clean_pass']}/{rec['total_chunks']} "
               f"({rec['clean_pass_pct']}%){base_str}")
+        print(f"  quality of APPROVED (what gets translated): "
+              f"{rec['clean_pass']}/{rec['pass']} "
+              f"({round(100 * rec['clean_pass'] / approved, 1)}%)")
 
     print(f"\n{'=' * 78}\nSTACK SUMMARY")
     print(f"  clean useful overall: {agg_clean}/{agg_total} "

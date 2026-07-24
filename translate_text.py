@@ -70,11 +70,14 @@ def _markdown_table_cells(block):
 def _pack_gated(units, max_chars, rejected):
     """Greedily pack a sequence of text ``units`` into <= ``max_chars`` chunks.
 
-    A unit is dropped when ``rejected(unit)`` is true, and a unit is merged into
-    the running chunk only while the merged text stays within ``max_chars`` AND
-    still passes the gate — so every emitted chunk is gate-clean and no dropped
-    junk taints a neighbour. Oversized units are sentence-split, each segment
-    gated. ``max_chars`` is never exceeded."""
+    ``rejected`` is a packing-BOUNDARY hint, never a drop: a rejected unit is
+    emitted as its OWN isolated chunk (so it can't taint a packed neighbour), and
+    a unit is merged into the running chunk only while the merged text stays
+    within ``max_chars`` AND would still pass the gate. This keeps every packed
+    chunk gate-clean and every junk unit on its own — but the actual keep/reject
+    decision is left to the approver (source_gate), which re-gates every chunk.
+    Nothing is discarded here. Oversized units are sentence-split. ``max_chars``
+    is never exceeded."""
     out = []
     current = ""
 
@@ -90,10 +93,13 @@ def _pack_gated(units, max_chars, rejected):
             continue
         if len(unit) > max_chars:
             flush()
-            out.extend(seg for seg in _split_paragraph(unit, max_chars)
-                       if not rejected(seg))
+            out.extend(_split_paragraph(unit, max_chars))
             continue
+        # Junk unit: isolate it as its own chunk (the approver makes the reject
+        # call). It neither merges into clean prose nor breaks the running clean
+        # pack — the surrounding prose keeps packing across it.
         if rejected(unit):
+            out.append(unit)
             continue
         if not current:
             current = unit
@@ -127,13 +133,14 @@ def split_markdown_into_chunks(md, max_chars, block_gate=None):
       - consecutive PROSE blocks are gate-packed together.
 
     ``block_gate`` (optional) is a callable ``text -> reason_or_None`` (typically
-    ``source_gate.source_gate_reason`` bound to a config). When given it is gate-
-    aware packing's core: each unit is gated individually so junk (URL lists,
-    numeric/symbol table cells, foreign snippets) is DROPPED without tainting
-    neighbours, and units are merged only while the merged text still passes the
-    gate — so every emitted chunk is guaranteed gate-clean and the gate's
-    per-chunk thresholds (too_many_urls, non_english_language, digit_dominated,
-    ...) hold on the packed output. ``max_chars`` is never exceeded."""
+    ``source_gate.source_gate_reason`` bound to a config) used ONLY as a packing
+    boundary hint, never to drop content: junk units (URL lists, numeric/symbol
+    table cells, foreign snippets) are isolated into their own chunks so they
+    can't taint packed prose, and units merge only while the merged text would
+    still pass the gate — so packed chunks stay approvable. The keep/reject
+    decision itself belongs to the approver, which re-gates every chunk with the
+    same source_gate; this function discards nothing. ``max_chars`` is never
+    exceeded."""
     if not md:
         return []
 

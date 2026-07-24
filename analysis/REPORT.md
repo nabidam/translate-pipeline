@@ -379,3 +379,33 @@ identical ones) — cosmetic, not content loss.
 **ISO/IEC still < 50%** because the remaining rejects are per-page publisher
 **boilerplate** (BSI/IEC license & "COPYRIGHT PROTECTED" stamps) that the gate has
 no rule for — the §5 boilerplate filter, independent of tables.
+
+---
+
+# 11. Stage-separation fix: ingester isolates, approver rejects
+
+§9-10 had the ingester **drop** gate-rejected units during chunking. That put an
+approval decision in the wrong stage — dropped junk never became a chunk, so the
+approver (the stage that owns keep/reject, before the syncer) never saw it.
+
+Constraint that shaped the fix: a chunk's identity (cache + `chunk_idx`) is frozen
+at ingest and the syncer translates `cache[chunk_idx]` for approved chunks, so
+**chunking/packing must stay at ingest** — only the reject decision can move.
+
+Fix (isolate-not-drop): `_pack_gated` now treats the gate as a packing-BOUNDARY
+hint only. A junk unit is emitted as its **own isolated chunk** (never merged into
+prose, and without breaking the surrounding clean pack) instead of being dropped;
+the approver's `source_gate` — already run on every chunk — makes the actual
+reject call before the syncer. `pdf_ingester` comment and `source_gate`/approver
+ownership are documented in `CONVENTIONS.md` ("Pipeline stage responsibilities").
+
+Result: the **approved set is byte-identical to §10** (ANIB 242/247, ISO 70/146,
+IEC 3/15, IUPAC 3795/3845, PDG 1/1 clean-of-approved) — same translation output,
+correct stage. The ingester now emits the junk as extra PENDING chunks that the
+approver rejects (more rows, deterministic gate, negligible cost). Tests: **157
+passed.**
+
+**Principle (now in CONVENTIONS.md):** any future rejecting / dropping / cleaning
+rule is a `source_gate` rule enforced by the **approver** — added to
+`source_gate.py` as the single source of truth, never as an ad-hoc drop in the
+ingester or syncer. The ingester may only consult the gate as a boundary hint.

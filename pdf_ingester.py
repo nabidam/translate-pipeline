@@ -60,10 +60,12 @@ class PdfIngesterWorker:
         # path is unchanged so articles/theses keep their exact behavior.
         self.extractor = source_cfg.get("extractor", "plain")
         self.extractor_options = dict(source_cfg.get("extractor_options", {}))
-        # Markdown backends need gate-aware packing: gate each block during
-        # chunking so junk is dropped without tainting packed neighbours and the
-        # gate's per-chunk thresholds hold on the packed output. The plain path
-        # does not pack and keeps its unchanged pool-based splitting.
+        # Markdown backends need gate-aware packing: the gate is used as a
+        # packing BOUNDARY hint so junk (tables/URLs/foreign) is isolated into
+        # its own chunk instead of tainting packed prose. It does NOT drop
+        # anything here — the keep/reject decision stays with the approver, which
+        # re-gates every chunk with the same source_gate before the syncer. The
+        # plain path does not pack and keeps its unchanged pool-based splitting.
         self._block_gate = None
         if self.extractor != "plain":
             self._block_gate = self._build_block_gate(cfg)

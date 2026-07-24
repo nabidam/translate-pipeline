@@ -79,15 +79,17 @@ def test_backends_registry_has_three():
     assert set(extractors._BACKENDS) == {"plain", "pymupdf4llm", "docling"}
 
 
-def test_block_gate_drops_junk_block_without_tainting_neighbours():
-    # Middle block is "junk"; a naive packer would merge all three and the gate
-    # would reject the whole chunk. Gate-aware packing drops only the junk block.
+def test_block_gate_isolates_junk_block_without_tainting_neighbours():
+    # Middle block is "junk". Isolate-not-drop: the junk is emitted as its OWN
+    # chunk (the approver rejects it later) and is never merged with good prose.
     md = "Good prose one.\n\nJUNKJUNK\n\nGood prose two."
     gate = lambda t: "junk" if "JUNK" in t else None  # noqa: E731
     chunks = split_markdown_into_chunks(md, 4000, block_gate=gate)
-    joined = "\n".join(chunks)
-    assert "JUNK" not in joined
-    assert "Good prose one." in joined and "Good prose two." in joined
+    junk = [c for c in chunks if "JUNK" in c]
+    good = [c for c in chunks if "JUNK" not in c]
+    assert junk == ["JUNKJUNK"]  # isolated, not dropped, not merged
+    joined_good = " ".join(good)
+    assert "Good prose one." in joined_good and "Good prose two." in joined_good
 
 
 def test_block_gate_flushes_before_a_merge_would_fail_the_gate():
@@ -125,9 +127,11 @@ def test_table_cells_are_recovered_not_dropped_wholesale():
         return None
 
     chunks = split_markdown_into_chunks(md, 4000, block_gate=gate)
-    joined = "\n".join(chunks)
-    assert "number of protons in an atomic nucleus" in joined
-    assert "10-1.1" not in joined  # numeric Item-No cell dropped
+    def_chunks = [c for c in chunks if "number of protons in an atomic nucleus" in c]
+    assert def_chunks, "definition cell must be recovered"
+    # numeric Item-No cell is isolated (approver rejects it), never merged into
+    # the definition chunk.
+    assert all("10-1.1" not in c for c in def_chunks)
 
 
 def test_table_separator_and_header_placeholders_ignored():

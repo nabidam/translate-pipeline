@@ -23,6 +23,30 @@ linter cannot infer.
 - Private helpers start with `_`. Add a new public abstraction only when two
   real callers need the same contract.
 
+## Pipeline stage responsibilities
+
+The pipeline is three stages with fixed ownership. A chunk's identity is frozen
+at ingest and everything downstream keys off it, so responsibilities must not
+leak across stages:
+
+- **Ingester** (`pdf_ingester.py`) — turns a PDF into chunks: extract text
+  (`extractors.py` backend), split/pack into `chunk_idx`-addressed units, write
+  the chunk cache and PENDING rows. It decides chunk *boundaries* and nothing
+  else. It may consult `source_gate` **only as a packing-boundary hint** (isolate
+  a junk unit into its own chunk so it can't taint packed prose) and must **never
+  drop or reject** content — everything it produces reaches the approver.
+- **Approver** (`worker_approver.py`) — the one place that keeps or rejects a
+  chunk (`approved` True/False), via `source_gate` (deterministic) plus optional
+  LLM. Runs before the syncer, so rejected chunks never translate.
+- **Syncer** (`worker_syncer.py`) — batches and translates approved chunks; it
+  neither re-chunks nor re-approves.
+
+Rule for future work: **any rejecting / dropping / cleaning / filtering rule is a
+`source_gate` rule enforced by the approver.** Add the rule to `source_gate.py`
+(single source of truth) — do not add ad-hoc drops in the ingester or syncer. The
+ingester automatically benefits (same gate as a boundary hint); the syncer stays
+dumb. `source_gate` reason strings are lowercase and append-only after release.
+
 ## Folder and dependency rules
 
 - Production modules stay at repository root; tests live in `tests/` and mirror
