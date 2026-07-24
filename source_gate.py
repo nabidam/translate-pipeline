@@ -49,10 +49,36 @@ GATE_REASONS = (
     "short_boilerplate_only",
     "low_english_latin_signal",
     "non_english_language",
+    "boilerplate",
+    "toc_index",
     "ngram_repetition",
     "repeated_character_run",
     "math_only",
 )
+
+# TOC / back-of-book index line: dotted leaders to a page number
+# ("Nominal risk coefficients . . . . 177") or a trailing "term, 41".
+_TOC_INDEX_LINE_RE = re.compile(r"(?:\.\s*){2,}\s*\d+\s*$|,\s*\d+\s*$")
+
+
+def _boilerplate_line_ratio(en, markers):
+    """(marker_line_ratio, marker_line_count) for lowercase publisher/legal
+    markers. Line-based so a stray copyright line inside real prose stays a small
+    fraction (prose survives) while a pure stamp block scores ~1.0."""
+    lines = [ln for ln in en.splitlines() if ln.strip()]
+    if not lines:
+        return 0.0, 0
+    hits = sum(1 for ln in lines if any(m in ln.casefold() for m in markers))
+    return hits / len(lines), hits
+
+
+def _index_line_ratio(en):
+    """(index_line_ratio, non_empty_line_count) for TOC/index detection."""
+    lines = [ln.strip() for ln in en.splitlines() if ln.strip()]
+    if not lines:
+        return 0.0, 0
+    hits = sum(1 for ln in lines if _TOC_INDEX_LINE_RE.search(ln))
+    return hits / len(lines), len(lines)
 
 # Built-once lingua detectors, keyed by the configured language set. Detection is
 # thread-safe; only construction is guarded (the approver runs the gate across a
@@ -211,6 +237,40 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
             # Preprocess counts markup on en+fa; en-only is a subset (safe).
             if len(pp.MARKUP_RE.findall(en)) >= 3:
                 return "markup_like"
+
+    # --- publisher / legal boilerplate (standards) ---
+    # Standards carry per-page license & copyright stamps ("COPYRIGHT PROTECTED
+    # DOCUMENT", "All rights reserved", "iTeh STANDARD PREVIEW"). Reject only when
+    # such lines DOMINATE the chunk, so a Foreword/scope paragraph that merely
+    # contains one "© ISO 2009" line is kept (dominance, not a naive substring
+    # drop). Config-driven markers + ratio.
+    if pp.is_enabled(cfg, "filters.boilerplate_filter"):
+        markers = [
+            str(m).casefold()
+            for m in pp.cfg_get(cfg, "filters.boilerplate_filter.markers", [])
+        ]
+        if markers:
+            ratio, hits = _boilerplate_line_ratio(en, markers)
+            if hits >= int(
+                pp.cfg_get(cfg, "filters.boilerplate_filter.min_marker_lines", 1)
+            ) and ratio >= float(
+                pp.cfg_get(
+                    cfg, "filters.boilerplate_filter.min_boilerplate_line_ratio", 0.5
+                )
+            ):
+                return "boilerplate"
+
+    # --- table-of-contents / back-of-book index ---
+    # Navigation, not translatable prose: lines of "term/title ... <page>".
+    # Dominance-based so a definition paragraph with one "(see item 10-5.1)"
+    # reference is not mistaken for an index.
+    if pp.is_enabled(cfg, "filters.toc_index_filter"):
+        min_lines = int(pp.cfg_get(cfg, "filters.toc_index_filter.min_lines", 4))
+        ratio, nlines = _index_line_ratio(en)
+        if nlines >= min_lines and ratio >= float(
+            pp.cfg_get(cfg, "filters.toc_index_filter.min_index_line_ratio", 0.6)
+        ):
+            return "toc_index"
 
     # --- short-text boilerplate, source side ---
     if short and pp.cfg_get(cfg, "filters.short_text_policy.enabled", True) and pp.cfg_get(

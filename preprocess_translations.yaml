@@ -93,6 +93,33 @@ filters:
       - Spanish
       - Italian
 
+  # Publisher / legal boilerplate common in standards & manuals. Reject only when
+  # marker lines DOMINATE the chunk (dominance, not a naive substring drop), so a
+  # Foreword/scope paragraph with one stray "© ISO 2009" line is kept.
+  boilerplate_filter:
+    enabled: true
+    min_marker_lines: 1
+    min_boilerplate_line_ratio: 0.5  # reject if marker-lines / lines >= this
+    markers:                         # casefolded substrings
+      - all rights reserved
+      - copyright protected
+      - no part of this publication
+      - without permission in writing
+      - no copying without
+      - permitted by copyright law
+      - licensed copy
+      - standard preview
+      - standards.iteh.ai
+      - this publication is copyright
+      - reproduced or utilized in any form
+
+  # Table-of-contents / back-of-book index: lines of "term/title ... <page>".
+  # Dominance-based so real prose with a stray page reference is not rejected.
+  toc_index_filter:
+    enabled: true
+    min_lines: 4
+    min_index_line_ratio: 0.6  # reject if index-like lines / lines >= this
+
   length_filter:
     enabled: true
     min_en_chars: 1

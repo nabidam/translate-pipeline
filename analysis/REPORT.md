@@ -409,3 +409,46 @@ passed.**
 rule is a `source_gate` rule enforced by the **approver** — added to
 `source_gate.py` as the single source of truth, never as an ad-hoc drop in the
 ingester or syncer. The ingester may only consult the gate as a boundary hint.
+
+---
+
+# 12. Implemented: boilerplate + TOC/index gate rules (smart, not naive)
+
+Two config-driven `source_gate` rules for the standards blind spots from §5,
+built **dominance-based** so they don't naively drop chunks that mix junk with
+useful prose (the lesson from table cells, §10).
+
+- **`boilerplate`** (`filters.boilerplate_filter`) — publisher/legal stamps
+  ("COPYRIGHT PROTECTED DOCUMENT", "All rights reserved", "iTeh STANDARD
+  PREVIEW", `standards.iteh.ai`). Rejects only when marker lines are a *majority*
+  of the chunk's lines (`min_boilerplate_line_ratio`, default 0.5). Config lists
+  the markers. A Foreword/scope paragraph carrying a single "© ISO 2009" line is
+  kept.
+- **`toc_index`** (`filters.toc_index_filter`) — navigation, not prose: lines of
+  "term/title ... `<page>`" (dotted leaders or trailing ", 41"). Rejects only
+  when index-like lines dominate (`min_index_line_ratio`, default 0.6, and
+  `min_lines`). A definition citing "(see item 10-5.1)" is kept.
+
+Both append their reason to `GATE_REASONS`; thresholds/markers live in
+`preprocess_translations.yaml` per the config-driven convention. Enforced by the
+approver on every chunk (and used as the ingester's packing-boundary hint).
+
+**Impact — quality of the APPROVED set (what actually gets translated):**
+
+| Doc | before | **after** | rejected |
+|---|---|---|---|
+| BS ISO 80000-10 | 47.9% | **96.5%** | boilerplate 78 |
+| IEC 80000-6 | 20.0% | **66.7%** | boilerplate 27, toc 1 |
+| IUPAC Goldbook | 98.7% | **99.8%** | toc_index 190 |
+| ANIB / ICRP | 98.0% | **99.6%** | toc_index 12, boilerplate 1 |
+| PDG elements | 100% | 100% | — |
+
+Verified the ISO Foreword prose ("ISO ... is a worldwide federation of national
+standards bodies ...") is **kept**, not rejected — dominance did its job. Tests:
+`tests/test_source_boilerplate_toc_gate.py`, suite **166 passed**.
+
+**Remaining known noise (separate, not these rules):** the ISO file is a pirated
+copy with an injected watermark (`标准分享网 www.bzfxw.com 免费下载`, `# www.bzfxw.com`)
+sprinkled into real prose. That's an *extraction artifact*, not publisher
+boilerplate — a candidate for a source-cleaning (line-strip) step later, distinct
+from the gate.
