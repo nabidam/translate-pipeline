@@ -3,6 +3,15 @@ source:
   # A PDF whose average extracted characters per page falls below this is
   # quarantined as scanned/no-text-layer (no OCR in this pipeline).
   min_chars_per_page: 100
+  # Text-extraction backend (see extractors.py):
+  #   plain        PyMuPDF get_text("text"). Default, zero extra deps.
+  #   pymupdf4llm  layout/table-aware Markdown, light & offline (no OCR).
+  #   docling      Docling TableFormer Markdown. HEAVY (torch + ~1-2GB weights);
+  #                validate on the production host, prefetch models first.
+  extractor: plain
+  # extractor_options:            # docling backend only
+  #   artifacts_path: /opt/docling-models   # locally prefetched weights
+  #   do_ocr: false
   # Explicit directory-name -> taxonomy-domain map. Directories not listed
   # here are skipped with a log line. Domains must match domains.json
   # top-level keys exactly (domain_clean_limits and the export use them).

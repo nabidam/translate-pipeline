@@ -26,8 +26,9 @@ import pymupdf
 from db_manager import DBManager
 from models import Document, DocumentStatus, Chunk, ChunkStatus
 from source_gate import en_dedup_hash
-from translate_text import split_into_chunks
+from translate_text import split_into_chunks, split_markdown_into_chunks
 from chunk_cache import cache_path
+from extractors import extract as extract_document
 
 logger = logging.getLogger("pdf_ingester")
 
@@ -53,6 +54,11 @@ class PdfIngesterWorker:
         self.cfg = cfg
         self.input_root = source_cfg["input_root"]
         self.min_chars_per_page = int(source_cfg.get("min_chars_per_page", 100))
+        # Extraction backend: plain (default) | pymupdf4llm | docling. See
+        # extractors.py. Markdown backends get the packing chunker; the plain
+        # path is unchanged so articles/theses keep their exact behavior.
+        self.extractor = source_cfg.get("extractor", "plain")
+        self.extractor_options = dict(source_cfg.get("extractor_options", {}))
         self.domain_dirs = dict(source_cfg.get("domain_dirs", {}))
         if not self.domain_dirs:
             raise ValueError("source.domain_dirs must map directory names to domains")
@@ -63,7 +69,8 @@ class PdfIngesterWorker:
         self._warned_unknown_dirs = set()
         logger.info(
             f"PDF ingester initialized: root={self.input_root}, "
-            f"{len(self.domain_dirs)} domain dir(s), split_workers={self.split_workers}"
+            f"{len(self.domain_dirs)} domain dir(s), extractor={self.extractor}, "
+            f"split_workers={self.split_workers}"
         )
 
     def _make_executor(self):
@@ -156,11 +163,12 @@ class PdfIngesterWorker:
         sha = sha256_file(abs_path)
 
         try:
-            full_text, page_count = extract_pdf_text(abs_path)
+            result = extract_document(abs_path, self.extractor, self.extractor_options)
         except Exception as e:
             self._quarantine(rel_path, sha, domain, None, f"extraction_error: {e}")
             return
 
+        full_text, page_count = result.text, result.page_count
         text_len = len(full_text.strip())
         if page_count == 0 or text_len < self.min_chars_per_page * max(page_count, 1):
             self._quarantine(
@@ -173,7 +181,10 @@ class PdfIngesterWorker:
             return
 
         # pysbd splitting is the CPU-heavy part; hand it to the process pool.
-        chunks = executor.submit(split_into_chunks, full_text, self.max_chars).result()
+        # Markdown output (layout backends) is block-heavy -> pack it; plain text
+        # keeps the original paragraph splitter.
+        chunker = split_markdown_into_chunks if result.is_markdown else split_into_chunks
+        chunks = executor.submit(chunker, full_text, self.max_chars).result()
         if not chunks:
             self._quarantine(rel_path, sha, domain, page_count, "no_chunks_after_split")
             return

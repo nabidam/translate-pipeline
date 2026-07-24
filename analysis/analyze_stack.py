@@ -34,14 +34,11 @@ from lib_analysis import (
     llm_gap_flags,
 )
 
-import pymupdf4llm
-# Classic table-aware markdown extractor (find_tables -> `| ... |` rows). The
-# 1.28 default `use_layout(True)` path invokes Tesseract OCR, which we neither
-# need (born-digital PDFs) nor have installed. False = pure text+table layout.
-pymupdf4llm.use_layout(False)
-
 import preprocess_translations as pp
-from translate_text import split_into_chunks
+# Exercise the SHIPPED code path: the pluggable extractor + markdown-aware
+# (packing) chunker + sci-tag strip, not a hand-rolled prototype.
+from extractors import extract as extract_document
+from translate_text import split_markdown_into_chunks
 from source_gate import source_gate_reason
 
 from lingua import Language, LanguageDetectorBuilder
@@ -78,15 +75,9 @@ def slug(rel_path):
     return re.sub(r"[^A-Za-z0-9]+", "_", rel_path).strip("_")[:80]
 
 
-def extract_markdown(abs_path):
-    """pymupdf4llm markdown for the whole document (single string)."""
-    return pymupdf4llm.to_markdown(abs_path, show_progress=False)
-
-
 def analyze_doc(rel_path, abs_path):
-    md = extract_markdown(abs_path)
-    text_len = len(md.strip())
-    chunks = split_into_chunks(md, MAX_CHARS)
+    md = extract_document(abs_path, "pymupdf4llm").text
+    chunks = split_markdown_into_chunks(md, MAX_CHARS)
 
     gate_reasons = Counter()
     lang_rejected = 0

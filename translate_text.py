@@ -30,6 +30,77 @@ def split_into_chunks(full_text, max_chars):
     return chunks
 
 
+_MD_TABLE_LINE_RE = re.compile(r"\|")
+
+
+def _is_structural_block(block):
+    """A Markdown block that must NOT be merged with prose: tables and fenced
+    code. Merging these into a prose chunk (a) hides the table from the gate's
+    table_like rule and (b) drags the surrounding prose down with it when the
+    gate rejects the merged chunk. Kept as its own chunk so the gate judges it
+    in isolation."""
+    lines = [ln for ln in block.splitlines() if ln.strip()]
+    if len(lines) >= 2 and sum(1 for ln in lines if _MD_TABLE_LINE_RE.search(ln)) >= 2:
+        return True
+    return block.lstrip().startswith("```")
+
+
+def split_markdown_into_chunks(md, max_chars):
+    """Chunk Markdown from a layout-aware extractor into <= ``max_chars`` units.
+
+    Markdown is block-heavy: layout extractors put every heading, table-row group
+    and list item in its own blank-line-separated block. Two failure modes to
+    avoid: feeding one-chunk-per-block to the gate explodes the chunk (and
+    translation) count ~10x, while greedily packing EVERYTHING merges tables,
+    URL-lists and foreign snippets into prose so a single artifact sinks a whole
+    chunk (and foreign text gets hidden from the language rule).
+
+    Compromise — type-aware packing:
+      - structural blocks (tables, code) are emitted as their OWN chunk so the
+        gate can reject them without taking neighbouring prose with them;
+      - consecutive PROSE blocks are packed together up to ``max_chars``;
+      - any single block larger than ``max_chars`` is sentence-split.
+    The ``max_chars`` bound is never exceeded."""
+    if not md:
+        return []
+
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", md) if b.strip()]
+
+    chunks = []
+    current = ""
+
+    def flush():
+        nonlocal current
+        if current:
+            chunks.append(current)
+            current = ""
+
+    for block in blocks:
+        if _is_structural_block(block):
+            flush()
+            if len(block) > max_chars:
+                chunks.extend(_split_paragraph(block, max_chars))
+            else:
+                chunks.append(block)
+            continue
+
+        if len(block) > max_chars:
+            flush()
+            chunks.extend(_split_paragraph(block, max_chars))
+            continue
+
+        if not current:
+            current = block
+        elif len(current) + 2 + len(block) <= max_chars:
+            current = f"{current}\n\n{block}"
+        else:
+            flush()
+            current = block
+
+    flush()
+    return chunks
+
+
 def _split_paragraph(paragraph, max_chars):
     """Split an oversized paragraph on sentence boundaries (pysbd), greedily
     packing whole sentences into chunks up to ``max_chars``. A single sentence

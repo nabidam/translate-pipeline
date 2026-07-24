@@ -210,3 +210,82 @@ Latin-ratio rule could never catch.
 **Still open (unchanged from §6, not yet implemented):** the pymupdf4llm
 extraction swap with its two companion fixes (markdown-aware chunking + strip
 `<sup>/<sub>/<u>`), and article/thesis regression re-measurement.
+
+---
+
+# 8. Implemented: pluggable extraction backend (step 2)
+
+Extraction is now a swappable backend, so pymupdf4llm and docling can be adopted
+(and docling validated on prod) without a rewrite, and with **zero forced change**
+to the live pipeline.
+
+**Code:**
+- `extractors.py` — `extract(path, backend, options) -> ExtractResult(text,
+  page_count, is_markdown)`. Backends: `plain` (PyMuPDF `get_text`, **default**),
+  `pymupdf4llm` (layout Markdown, `use_layout(False)`, no OCR, light/offline),
+  `docling` (TableFormer Markdown; **heavy — prod-only**, offline via prefetched
+  `artifacts_path`). Missing optional deps raise an actionable error; they are
+  never imported unless selected.
+- Both Markdown backends' `<sup>/<sub>/<u>` tags are unwrapped to inner text
+  (`unwrap_sci_tags`) so `markup_like` stops rejecting scientific prose (§6
+  regression #2 — **fixed**; verified `sup_tags=0` after extraction).
+- `pdf_ingester.py` dispatches to the configured backend and picks the chunker by
+  output type; the `plain` path is byte-for-byte unchanged (no article/thesis
+  regression).
+- `translate_text.split_markdown_into_chunks` — type-aware: table/code blocks are
+  isolated as their own chunk (so the gate judges them alone), consecutive prose
+  blocks pack up to `max_chars`, oversized blocks sentence-split. Solves §6
+  regression #1 (explosion): ANIB 4121 -> 251 chunks, IEC 204 -> 12.
+
+**Config — `config.yaml` -> `source.extractor: plain`** (+ commented
+`extractor_options` for docling `artifacts_path` / `do_ocr`).
+
+**Tests:** `tests/test_extractors.py` — plain backend on a generated PDF, default
+is plain, unknown backend raises, sci-tag unwrap, packer packs + respects
+`max_chars` + isolates oversized. `pymupdf4llm`/`docling` import-gated. Suite:
+**152 passed.**
+
+## Honest result: markdown extraction is NOT yet a net win — keep `plain`
+
+Both §6 regressions are fixed, but re-measuring the shipped path (`analyze_stack.py`)
+exposes a deeper, unresolved tension between Markdown chunking and the gate, which
+was tuned for **one-paragraph** chunks:
+
+- **Naive (one chunk/block):** fine gate granularity (~93% clean) but ~11x
+  translation units — real prose fragments into ~118-char pieces plus many
+  cover-page/heading fragments ("Editor", "PUBLISHED FOR") that pass the gate and
+  would be translated wastefully.
+- **Packing prose to `max_chars`:** good chunk sizes, but merging blocks trips
+  the gate's **per-chunk artifact thresholds** — e.g. IUPAC Goldbook collapses to
+  0.2% clean because packed definition entries each carry a source URL, so
+  `too_many_urls` (>2) fires on nearly every chunk; and merging foreign text with
+  English hides it from the lingua rule (`lang_rej` -> 0).
+
+Neither is acceptable as-is. The table/bilingual standards (IEC, ISO) do also
+genuinely contain little translatable prose (the IEC file is 15 pp of
+title/tables/legal), so their low clean-% is partly real — but the IUPAC collapse
+is purely a packing artifact and proves packing regresses the docs that already
+worked.
+
+**Conclusion:** the backend infrastructure is shippable and safe (default
+`plain`, nothing forced). Making a Markdown backend the *default* for any domain
+is blocked on work that needs real prod-scale data, not 5 files:
+1. Reconcile Markdown chunking with the gate — either retune the artifact
+   thresholds for packed chunks, or run the gate per-block *before* packing so a
+   URL/table/foreign block is dropped without tainting neighbours.
+2. Drop cover-page/front-matter fragments.
+3. Re-measure on BOTH standards and an article/thesis sample (the gate is global).
+
+## Prod checklist — validating the docling backend
+
+Do this on the production host; never on a dev box.
+
+1. Install: `uv add docling` (pulls torch + deps; large).
+2. Prefetch weights offline: `docling-tools models download` (or set
+   `artifacts_path` to a mounted model dir).
+3. Config: `source.extractor: docling`, `extractor_options: {artifacts_path: ...,
+   do_ocr: false}`.
+4. Measure on a representative sample: wall-time/page, RAM/VRAM, cold-start,
+   table-cell fidelity vs pymupdf4llm.
+5. Feed its Markdown through `analyze_stack.py` and resolve the §8 chunk/gate
+   tension before enabling it on live traffic.
