@@ -440,6 +440,46 @@ def test_pending_duplicate_waits_for_inflight_source_hash():
     assert DBManager.lock_pending_chunks(db, limit=10) == []
 
 
+def test_lock_pending_chunks_waits_for_approval_without_returning_none():
+    from db_manager import DBManager
+
+    db = FakeDB()
+    with db.get_session() as session:
+        document = Document(
+            rel_path="physics/wait.pdf", sha256="wait", domain="Physics"
+        )
+        session.add(document)
+        session.flush()
+        session.add_all(
+            [
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=0,
+                    domain="Physics",
+                    approved=True,
+                    status=ChunkStatus.PENDING,
+                ),
+                Chunk(
+                    document_id=document.id,
+                    chunk_idx=1,
+                    domain="Physics",
+                    approved=None,
+                    status=ChunkStatus.PENDING,
+                ),
+            ]
+        )
+        session.commit()
+
+    assert DBManager.lock_pending_chunks(db, limit=10) == []
+
+    with db.get_session() as session:
+        chunks = session.query(Chunk).order_by(Chunk.chunk_idx).all()
+        assert [chunk.status for chunk in chunks] == [
+            ChunkStatus.PENDING,
+            ChunkStatus.PENDING,
+        ]
+
+
 def test_lock_pending_chunks_selects_one_canonical_request_per_source_hash():
     from db_manager import DBManager
 

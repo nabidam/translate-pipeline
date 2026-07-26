@@ -503,7 +503,7 @@ class DBManager:
                         "the approver before submitting a partial batch",
                         len(chunk_ids),
                     )
-                    return None
+                    return []
                 logger.info(
                     "Approval queue drained; submitting final partial batch of %d chunks",
                     len(chunk_ids),
