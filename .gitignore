@@ -15,5 +15,6 @@ translate_rate_limit.jsonl
 analysis/out/
 # raw standards/manuals PDFs (copyrighted source material)
 stds/
+thesis/
 # repo snapshots
 *.tar.gz
