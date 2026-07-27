@@ -949,6 +949,23 @@ in `source_gate.py`, so the same acceptance boundary serves articles, theses, an
 standards. Default extractor stays `plain`; markdown backends are opt-in until a
 prod docling validation justifies changing the default.
 
+2026-07-27 — Fix glyph explosion with a per-document extraction fallback rather
+than by changing the default backend — every standards PDF measures 0.910–0.993
+single-char-line ratio under `plain` while articles/theses measure 0.00–0.19, and
+a global swap to `pymupdf4llm` regressed prose documents (rpp2024 lost 60% of its
+approved text). Keying the expensive backend to a measured per-document defect
+fixes the broken class without touching the healthy one. (§19.5)
+
+2026-07-27 — Evaluate docling on prod and do NOT adopt it — it resolves glyph
+explosion as effectively as `pymupdf4llm` but retains equal or less approved text
+across all four measured documents at 2.5x the runtime, plus torch and ~1–2 GB of
+weights. Kept as a selectable backend for future table-fidelity work. (§19.7)
+
+2026-07-27 — Quarantine duplicate PDFs by sha256 instead of skipping them
+silently — `rel_path` uniqueness let 20.9% of the standards corpus in twice, and a
+quarantine row keeps a durable record of which file was skipped and what it
+duplicated, where a log line would not. (§19.6)
+
 ## 19. Standards/manuals PDF support
 
 ### 19.1 The new document class
@@ -1021,9 +1038,79 @@ block_gate)` consults `source_gate` **only as a packing-boundary hint**:
 Isolate-not-drop keeps the approved set identical to prior behavior; isolated junk
 becomes PENDING chunks the approver then rejects with the reasons above.
 
-### 19.5 Status
+### 19.5 Glyph explosion: the extraction-integrity defect
 
-Default extractor stays `plain`. Open before making a markdown backend the default:
-(1) article/thesis regression re-measure — the gate is global, so the new rules
-apply to all documents; (2) docling backend validated on prod. Tracked in
-`analysis/REPORT.md` §6–12.
+Measured on production standards (`analysis/REPORT.md` §13): `plain` extraction of
+a typeset standard emits **one character per line** — `"S\nt\na\nte"` — because
+the PDF text layer places glyphs as individual spans. The single-char-line ratio
+is **0.910–0.993 on every standards PDF measured**, against 0.00–0.19 for
+documents that extract correctly. There is no overlap between the populations.
+
+Why it defeated every existing defence:
+
+- the shredded text is **valid Latin script**, so `low_english_latin_signal` passes it;
+- it tokenizes into word-ish pieces, so length/short-text rules pass it;
+- **lingua cannot classify it**, so `foreign_language_filter` goes inert — a
+  trilingual IEV vocabulary yields 30 `non_english_language` rejects under `plain`
+  against 542 under a layout-aware backend on the same document;
+- consequently **100% of the 100,187 untranslated rows in the standards export
+  passed the source gate**, and the translator echoed the source back verbatim
+  (64% of exported rows had `fa` byte-identical to `en`).
+
+Two config-driven defences, in the phase each belongs to:
+
+**Ingest — `source.extraction_fallback` (`config.yaml`).** After the primary
+extraction the ingester measures the document's explosion ratio; at or above
+`max_doc_explosion` it re-extracts with `backend` and keeps whichever output is
+less exploded. `plain` stays the default for everyone, so article/thesis behavior
+is untouched and the layout-aware backend's cost is paid only where the primary
+output is provably broken. A fallback backend that is missing or raises is logged
+and the primary result is kept — a missing optional dependency must never abort
+ingestion. If the fallback **ran** and the text is still exploded, the document is
+quarantined (`extraction_exploded (ratio=X)`, `quarantine_when_unresolved`): no
+recoverable text layer exists and this pipeline has no OCR. Quarantine is keyed on
+the fallback having actually run, so an unavailable dependency cannot silently
+quarantine a corpus.
+
+**Approval — `filters.extraction_integrity_filter` (`preprocess_translations.yaml`).**
+Gate rule `extraction_exploded`, evaluated **first** in `source_gate_reason`
+because shredded text is an extraction failure rather than content, and it
+otherwise masks every other rule. Dominance-based (`min_lines`,
+`max_single_char_line_ratio`) so an equation laid out one symbol per line beside
+prose is kept. This is the per-chunk backstop for anything the ingest fallback
+did not resolve.
+
+### 19.6 Content-level duplicate detection
+
+`documents.rel_path` is unique but `sha256`, though computed and stored since the
+first version, was never consulted — so the same PDF under two names ingested
+twice. Measured: 20.9% of the standards export was redundant (corpus pairs at
+jaccard 1.0), and 18 duplicate-sha256 rows existed in production. Translation cost
+was not doubled (`worker_extractor` dedupes by `Chunk.source_hash`), but the
+export was polluted and copies filed under two domain directories produced
+identical text under conflicting domain labels.
+
+`source.duplicate_detection.enabled` (default true): a PDF whose sha256 matches an
+**ACTIVE** document is recorded as a QUARANTINED document with reason
+`duplicate_sha256: already ingested as document <id> (<rel_path>)` and produces no
+chunks. Comparison is against ACTIVE rows only — a quarantine record must never
+shadow a later distinct file, and two quarantined copies are not each other's
+duplicate.
+
+### 19.7 Status
+
+Default extractor stays `plain`; the markdown backend is reached only through the
+per-document fallback above. Open:
+
+1. **Article/thesis regression re-measure — DEFERRED.** The gate is global, so the
+   new rules apply to every document class. Samples exist at `thesis/physics/`;
+   run `scripts/smoke_extractor_compare.py --pdf-dir thesis`. Deferred by decision
+   on 2026-07-27: prod runs two independent instances (theses, standards), and the
+   standards restart was not blocked on the thesis measurement. The
+   extraction-integrity gate rule is the one change that touches both instances —
+   it is dominance-based and inert on documents whose explosion ratio is ~0, which
+   is every thesis document measured so far, but this has not been measured
+   across the thesis corpus.
+2. **docling** — evaluated on prod (§13) and **not adopted**: it fixes explosion as
+   well as `pymupdf4llm` but retains equal-or-less text at 2.5x the runtime plus
+   torch and ~1–2 GB of weights. It remains a selectable backend.

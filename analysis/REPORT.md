@@ -452,3 +452,149 @@ copy with an injected watermark (`标准分享网 www.bzfxw.com 免费下载`, `
 sprinkled into real prose. That's an *extraction artifact*, not publisher
 boilerplate — a candidate for a source-cleaning (line-strip) step later, distinct
 from the gate.
+
+---
+
+# 13. Postprocess reject investigation → glyph explosion (2026-07-27)
+
+Trigger: 87.3% of translated standards chunks were rejected by the postprocess
+pass, *after* they had been approved by the source gate and the approver. This
+section records the full path from that symptom to the fix, including the two
+wrong turns, because both are easy to repeat.
+
+Scripts (standalone, read-only, no DB/pipeline state — run from repo root):
+`scripts/analyze_translation_rejections.py`, `scripts/analyze_reject_causes.py`,
+`scripts/analyze_corpus_duplication.py`, `scripts/smoke_extractor_compare.py`,
+`scripts/dump_gate_samples.py`.
+
+## 13.1 What the export actually contained
+
+`analyze_translation_rejections.py` replays the real `preprocess_translations`
+FILTERS over `final_translations_stds.csv` (137,708 rows), so attribution is what
+the pipeline decided, not a reimplementation.
+
+| reason | first-match | sole-cause |
+|---|---|---|
+| `low_persian_script_signal` | 100,027 (72.6%) | 99,793 |
+| `duplicate_exact_pair` | 18,483 (13.4%) | 18,483 |
+| `duplicate_normalized_pair` | 1,220 | 1,220 |
+| everything else | 464 | — |
+
+Accepted 17,514 / 137,708 = **12.7%**.
+
+`analyze_reject_causes.py` then bucketed the *upstream* condition:
+
+- **64.0%** of rows: `fa` byte-identical to `en` — the translator returned the
+  source untranslated.
+- **8.3%**: `fa` contains zero Persian characters.
+- **0.41%**: genuinely near the `min_fa_arabic_ratio` threshold — the only rows
+  any threshold change could recover.
+
+So this was never a gate-tuning problem. Per-domain: Electrical/Electronic 15.3%
+translated (103,081 rows), Mathematics 24.5%, against Physics 93.8% and Materials
+Science 95.8%.
+
+## 13.2 Root cause
+
+49.8% of rows had source text that was ≥50% single-character lines. Per corpus,
+exploded-source share tracks reject rate 1:1 (corpora 1/2/45/46/43: 85–92%
+exploded, 8–14% translated). `plain` extraction (`get_text("text")`) on a PDF
+whose text layer places glyphs as individual spans emits one character per line.
+The translator cannot translate `W i n d i n g   a r r a ng e m ent s` and either
+echoes it or hallucinates (`توافقات برنده`, "winning agreements" — which *passes*
+postprocess and silently poisons the dataset).
+
+Replaying `source_gate` over all 100,187 untranslated rows: **100% returned
+`gate_would_accept`**. No existing rule sees glyph explosion — the text is valid
+Latin script with word-ish tokens. Worse, **explosion disables the lingua rule**:
+the trilingual IEV vocabulary yields 30 `non_english_language` rejects under
+`plain` against 542 under docling on the same file.
+
+## 13.3 Wrong turn #1 — "just switch to pymupdf4llm"
+
+The first recommendation was a global backend swap, on a single-document
+measurement (0.19 → 0.00 explosion). §6 and §8 of this report had already
+rejected that, and re-measuring on `stds/physics` confirmed it: chunks 2561 →
+5895, clean% 91.9 → 71.5, and rpp2024 losing 60% of its approved prose. §8's
+stated blocker (packing/gate tension) had in fact been resolved by 179f38d, but
+its *conclusion* — keep `plain` as the global default — still held for documents
+where `plain` works. Corrected to a per-document fallback.
+
+## 13.4 Wrong turn #2 — measuring with the wrong metric
+
+`clean%` and `approved_words` are both invalid for this comparison:
+
+- **`clean%`** — markdown backends decompose tables into cells, so hundreds of
+  junk cells ("12.4", "Bq") enter the denominator and are correctly rejected.
+  §6 flagged this ("not comparable"); the trap was walked into again anyway.
+- **`approved_words` / `approved_chars`** — glyph explosion inflates both:
+  `S\nt\na\nte` counts as 4 words and 8 characters for one 5-letter word. `plain`
+  appeared to "retain more text" purely because its output was shredded.
+
+The only sound comparator is **approved non-whitespace characters**
+(`dense_chars` in `smoke_extractor_compare.py`). Under it, `pymupdf4llm` retains
+parity or better on documents with real prose.
+
+## 13.5 Prod three-way measurement
+
+11 standards PDFs, 24–256 pages, current shipped code path.
+
+**Every document explodes under `plain`: doc_explosion 0.910–0.993.** Aggregate
+over the 9 documents all backends processed:
+
+| | plain | pymupdf4llm |
+|---|---|---|
+| chunks | 334,223 | 32,742 |
+| approved chunks | 268,968 | **2,273** |
+| exploded-and-approved | **177,176** (53% of all chunks) | 22 (0.07%) |
+| approved dense chars | 1,855,548 | 1,443,759 |
+| extraction time | 71.8s | 728.6s |
+
+`plain`'s larger dense-char total is not a lead: two thirds of its approved chunks
+are shredded, so most of those characters are unusable. ISO 690 retains *more*
+under `pymupdf4llm` (401,233 vs 389,644).
+
+docling (4-document subset) fixes explosion equally (0.000–0.009) but retains
+**less** text than `pymupdf4llm` on all four documents (52,962/69,533/34,862/26,821
+vs 54,581/70,523/37,907/28,137) at 2.5x the runtime plus torch and ~1–2 GB of
+weights. Not adopted; still selectable.
+
+**Low `clean%` under markdown is expected, not a regression.**
+`dump_gate_samples.py` on IEC-80000-6 shows the rejects are bare symbols (`σ`),
+running headers (`IEC 80000-6:2022`), electropedia URLs and copyright lines, while
+approved chunks carry the prose mass — approved median 1,573 chars against 8–53
+for rejected ones.
+
+## 13.6 Duplicate documents
+
+`analyze_corpus_duplication.py`: corpus pairs 45≡46, 1≡2, 6≡7, 18≡19, 35≡308 at
+jaccard 1.0 with identical row counts — 28,797 rows, 20.9% of the export.
+Confirmed on prod: 18 duplicate-sha256 rows. Cause is not a read-twice bug:
+`ingest_new_pdfs` skips by `rel_path` only and never consults the `sha256` it
+stores. Intra-corpus duplication is a further 70.2% (corpus 43: 24,954 rows →
+2,968 distinct chunks), most of which is the shredding, and resolves with the
+extraction fix.
+
+## 13.7 What shipped
+
+Durable contract in ARCHITECTURE.md §19.5–19.7. Everything is config-driven and
+stays in its own phase:
+
+- **Ingest** — `source.extraction_fallback` (`enabled`, `max_doc_explosion`,
+  `backend`, `backend_options`, `quarantine_when_unresolved`). Threshold 0.5 sits
+  in a ~0.7-wide empty band between the two populations.
+- **Ingest** — `source.duplicate_detection.enabled`; duplicates become QUARANTINED
+  rows with the id of the document they duplicate.
+- **Approval** — `filters.extraction_integrity_filter` → gate reason
+  `extraction_exploded`, evaluated first, dominance-based.
+
+Nothing was added to the extractor/syncer submission or polling cycle.
+
+## 13.8 Still open
+
+- **Article/thesis regression re-measure — DEFERRED** (decision 2026-07-27). Prod
+  runs two independent instances; the standards restart was not blocked on it.
+  Run `scripts/smoke_extractor_compare.py --pdf-dir thesis`. The
+  extraction-integrity gate rule is the only change touching both instances.
+- Cover-page/front-matter fragment dropping (§8 item 2).
+- Source-cleaning line-strip for the pirated-ISO watermark (§12).

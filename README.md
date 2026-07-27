@@ -96,6 +96,12 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `domain_dirs` | Explicit `dir_name: Taxonomy Domain` map. |
 | | `extractor` | PDF text backend: `plain` (default), `pymupdf4llm`, or `docling` (prod-only). See ARCHITECTURE §19. |
 | | `extractor_options` | Per-backend options (e.g. docling `artifacts_path`, `do_ocr`). |
+| | `extraction_fallback.enabled` | Re-extract a document whose text came out glyph-exploded (default true). ARCHITECTURE §19.5. |
+| | `extraction_fallback.max_doc_explosion` | Single-char-line ratio that triggers the fallback (default 0.5; broken docs measure 0.910–0.993, healthy ones 0.00–0.19). |
+| | `extraction_fallback.backend` | Backend used for the retry (default `pymupdf4llm`). |
+| | `extraction_fallback.backend_options` | Options passed to that backend. |
+| | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — no OCR exists to recover it. |
+| | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
 | `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings. |
 | | `api_key_envs` | Ordered env-var names; each is one account in the rotation pool. |
 | | `disabled_keys` | Keys blocked from **new** submissions (still poll their in-flight batches). |
@@ -118,6 +124,12 @@ the approval cap logic, and the exported `domain` column all use them.
 `preprocess_translations.yaml` holds all normalization/filter/dedup thresholds
 used both by the pre-translation source gate and the post-translation cleaning
 pass. Keep the two pipelines agreeing by editing only this file.
+
+Standards-specific gate rules live there too, each with an `enabled` flag and
+thresholds (ARCHITECTURE §19): `foreign_language_filter` (lingua, non-English
+source), `boilerplate_filter` and `toc_index_filter` (dominance-based), and
+`extraction_integrity_filter` — the backstop for glyph-exploded text, whose
+primary defence is `source.extraction_fallback` in `config.yaml`.
 
 ### Mathematics and LaTex training pairs
 
@@ -165,6 +177,44 @@ normal approver (which reruns the current gate and optional approval LLM):
 ```bash
 uv run python reapprove_rejected_chunks.py --apply
 ```
+
+Note: this re-gates the **cached** chunk text. It cannot help when the cached
+text itself is damaged (glyph explosion) — that needs re-ingestion, below.
+
+### Analysis and investigation scripts (`scripts/`)
+
+Standalone, read-only, no DB or pipeline state. Run from the repo root against
+exported CSVs and PDFs — safe on a workstation with prod exports copied over.
+
+| Script | Purpose |
+|---|---|
+| `analyze_translation_rejections.py` | Replays the real postprocess filters over a final-translations CSV: reason counts (first-match / any-match / sole-cause), per-domain and per-corpus breakdown, samples. |
+| `analyze_reject_causes.py` | Upstream cause buckets (untranslated passthrough, no-Persian, glyph-exploded source) plus `--gate-replay` to re-run `source_gate` on the English side. |
+| `analyze_corpus_duplication.py` | Separates whole documents ingested twice from repeats inside one document. |
+| `smoke_extractor_compare.py` | Compares extraction backends end-to-end (`--backends plain,pymupdf4llm,docling`). Read `dense_chars` and `expl+appr`, never `clean%` — see ARCHITECTURE §19.5 and REPORT §13.4. |
+| `dump_gate_samples.py` | Prints and writes the actual chunk text per gate verdict, so "why did the gate drop 4,308 chunks" is answerable by reading them. |
+| `reset_pipeline.py` | Clears DB rows and on-disk artifacts together for a clean re-ingest (below). |
+| `review_non_approved_sources.py` | Reviews chunks the gate did not approve. |
+
+### Restarting a corpus from scratch
+
+Needed after an extraction fix: the chunk cache holds the damaged text, so
+re-gating cannot repair it. `reset_pipeline.py` is a dry run unless `--apply`,
+and refuses to run while any provider batch is in flight (truncating then would
+orphan work already paid for).
+
+```bash
+uv run python scripts/reset_pipeline.py                     # dry run, everything
+uv run python scripts/reset_pipeline.py --domain "Physics"  # dry run, one domain
+uv run python scripts/reset_pipeline.py --apply
+```
+
+It clears `documents`, `chunks`, `api_batches`, `translation_requests`,
+`dataset_metrics` **and** `translate_chunks/doc_*.chunks.jsonl` +
+`translate_batches/*` in one operation. Doing only half is unsafe: cache files
+are keyed by document id, so truncating with `RESTART IDENTITY` while leaving the
+files behind lets a stale file be read as a new document's text. Exported CSVs
+are never touched — copy out anything you want to keep first.
 
 ## Running
 

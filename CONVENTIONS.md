@@ -34,7 +34,15 @@ leak across stages:
   the chunk cache and PENDING rows. It decides chunk *boundaries* and nothing
   else. It may consult `source_gate` **only as a packing-boundary hint** (isolate
   a junk unit into its own chunk so it can't taint packed prose) and must **never
-  drop or reject** content — everything it produces reaches the approver.
+  drop or reject** content — every chunk it produces reaches the approver.
+  The one thing it does own is **document admission**: whether a PDF becomes a
+  document at all (`DocumentStatus.QUARANTINED` + `quarantine_reason`, no chunks
+  written) — `no_text_layer`, `extraction_error`, `extraction_exploded`,
+  `duplicate_sha256`. That is not chunk filtering: it is a whole-file decision
+  that must happen before chunk identity exists, and it stays auditable as a
+  documents row. The boundary: **per-chunk keep/reject is the approver's, per-file
+  admission is the ingester's.** A rule that inspects chunk text to decide its
+  fate belongs in `source_gate`, never here.
 - **Approver** (`worker_approver.py`) — the one place that keeps or rejects a
   chunk (`approved` True/False), via `source_gate` (deterministic) plus optional
   LLM. Runs before the syncer, so rejected chunks never translate.
