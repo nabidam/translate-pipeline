@@ -942,3 +942,88 @@ Append-only. Add future entries as `YYYY-MM-DD — decision — why`; never dele
 provider batch — local preparation or submission can fail before the provider
 creates a batch, and that failure must remain durably auditable without
 fabricating batch linkage.
+
+2026-07-27 — Add standards/manuals support (§19) as gate rules + a pluggable
+extractor, not a separate pipeline — the reject/keep decision stays single-source
+in `source_gate.py`, so the same acceptance boundary serves articles, theses, and
+standards. Default extractor stays `plain`; markdown backends are opt-in until a
+prod docling validation justifies changing the default.
+
+## 19. Standards/manuals PDF support
+
+### 19.1 The new document class
+
+Science standards and manuals (IEC/ISO 80000, IUPAC Goldbook, PDG element tables,
+ICRP/ANIB) are structurally unlike the articles/theses the pipeline was built for.
+Four properties defeat a gate tuned for running prose:
+
+- **Linearized unit/quantity tables.** `plain` extraction (`PyMuPDF get_text("text")`)
+  shreds multi-column tables into interleaved lines; the article `table_like` regex
+  never matches, so table junk passes.
+- **Bilingual text.** ISO/IEC publish en-fr / en-de side by side. The
+  `language_validation` rule is a Latin-alphabet ratio, so French/German pass it.
+- **Publisher/legal boilerplate.** Copyright stamps, "all rights reserved", iTeh
+  standard-preview watermarks.
+- **Table of contents / back-of-book index.** Dotted-leader and "term, page" lines.
+
+Full measured analysis lives in `analysis/REPORT.md`; this section is the durable
+contract for what shipped.
+
+### 19.2 What shipped
+
+All acceptance logic is a `source_gate.py` rule (single source of truth, enforced by
+the approver) and is **config-driven** — an `enabled` flag plus thresholds under
+`filters.<rule>` in `preprocess_translations.yaml`, read via `pp.is_enabled` /
+`pp.cfg_get`, tunable without code change. New `GATE_REASONS` (append-only):
+`non_english_language`, `boilerplate`, `toc_index`.
+
+- **`foreign_language_filter`** — classifies the dominant language with
+  lingua-language-detector and rejects a chunk confidently not English. Optional
+  import: if lingua is absent the rule silently self-disables. Guarded by
+  `min_words` (skip headings/symbol strings) and `min_confidence`; candidate
+  `languages` must include English.
+- **`boilerplate_filter`** — dominance-based. Rejects only when marker lines are a
+  majority (`min_marker_lines`, `min_boilerplate_line_ratio`), so a Foreword
+  paragraph carrying one stray "© ISO 2009" line is kept, not naively dropped.
+  Markers are casefolded substrings.
+- **`toc_index_filter`** — dominance-based. Rejects when index-like lines
+  (dotted leaders, "term, page") dominate (`min_lines`, `min_index_line_ratio`),
+  so prose with a single page reference is kept.
+
+### 19.3 Pluggable extraction backend
+
+`extractors.py` — `extract(path, backend, options)`. Backends:
+
+- **`plain`** (DEFAULT) — unchanged `get_text` path; byte-for-byte identical to
+  pre-standards behavior. Zero forced change for existing article/thesis runs.
+- **`pymupdf4llm`** — layout-aware Markdown, light and offline. Runs with
+  `use_layout(False)` to stay on the classic table-aware path and avoid Tesseract
+  OCR.
+- **`docling`** — TableFormer, heavy (torch + ~1-2 GB weights), **PROD-ONLY**,
+  offline via a prefetched `artifacts_path`. Never validated on the dev box.
+
+Selected by `source.extractor` in `config.yaml` (+ optional `extractor_options`).
+`pdf_ingester` dispatches on it. `<sup>/<sub>/<u>` sci tags are unwrapped so they
+don't trip `markup_like`.
+
+### 19.4 Gate-aware packing and table-cell recovery (ingest-time, boundary hint only)
+
+Per §11 stage separation, the ingester **never drops** — chunk identity (cache +
+`chunk_idx`) is frozen at ingest, and reject/keep belongs to the approver. When a
+markdown backend is active, `translate_text.split_markdown_into_chunks(md, max_chars,
+block_gate)` consults `source_gate` **only as a packing-boundary hint**:
+
+- isolate a junk block into its own chunk instead of merging it into clean prose;
+- merge blocks only while the merged text still passes the gate;
+- decompose tables into cells (`_markdown_table_cells`) and gate-pack them, keeping
+  Name/Definition/Remarks prose cells and isolating numeric/symbol/foreign cells.
+
+Isolate-not-drop keeps the approved set identical to prior behavior; isolated junk
+becomes PENDING chunks the approver then rejects with the reasons above.
+
+### 19.5 Status
+
+Default extractor stays `plain`. Open before making a markdown backend the default:
+(1) article/thesis regression re-measure — the gate is global, so the new rules
+apply to all documents; (2) docling backend validated on prod. Tracked in
+`analysis/REPORT.md` §6–12.

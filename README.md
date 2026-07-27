@@ -94,6 +94,8 @@ the approval cap logic, and the exported `domain` column all use them.
 | `source` | `input_root` | Root of the domain-categorized PDF tree. |
 | | `min_chars_per_page` | Below this average, a PDF is quarantined as scanned (no OCR). |
 | | `domain_dirs` | Explicit `dir_name: Taxonomy Domain` map. |
+| | `extractor` | PDF text backend: `plain` (default), `pymupdf4llm`, or `docling` (prod-only). See ARCHITECTURE §19. |
+| | `extractor_options` | Per-backend options (e.g. docling `artifacts_path`, `do_ocr`). |
 | `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings. |
 | | `api_key_envs` | Ordered env-var names; each is one account in the rotation pool. |
 | | `disabled_keys` | Keys blocked from **new** submissions (still poll their in-flight batches). |
