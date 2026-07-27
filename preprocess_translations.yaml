@@ -113,6 +113,20 @@ filters:
       - this publication is copyright
       - reproduced or utilized in any form
 
+  # Extraction integrity: glyph-exploded text ("S\nt\na\nte", one character per
+  # line) from a PDF text layer that places glyphs as individual spans. It is
+  # valid Latin script, tokenizes into word-ish pieces and reads as English to
+  # lingua, so EVERY other rule here approves it — 100% of the 100,187
+  # untranslated rows in the standards export passed the gate. The translator
+  # cannot translate it and echoes the source back verbatim. Dominance-based, so
+  # an equation laid out one symbol per line beside prose is kept.
+  # Primary defence is source.extraction_fallback in config.yaml (re-extract the
+  # document); this rule is the per-chunk backstop.
+  extraction_integrity_filter:
+    enabled: true
+    min_lines: 4                     # skip short symbol runs / equations
+    max_single_char_line_ratio: 0.5  # reject if single-char lines / lines >= this
+
   # Table-of-contents / back-of-book index: lines of "term/title ... <page>".
   # Dominance-based so real prose with a stray page reference is not rejected.
   toc_index_filter:

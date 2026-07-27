@@ -54,6 +54,7 @@ GATE_REASONS = (
     "ngram_repetition",
     "repeated_character_run",
     "math_only",
+    "extraction_exploded",
 )
 
 # TOC / back-of-book index line: dotted leaders to a page number
@@ -139,6 +140,21 @@ def _get_detector(language_names):
         return detector
 
 
+def glyph_explosion_ratio(text):
+    """Share of non-empty lines holding exactly one character.
+
+    PyMuPDF `get_text("text")` on a PDF whose text layer places glyphs as
+    individual spans emits one character per line ("S\\nt\\na\\nte"). Measured on
+    production standards this ratio is 0.910-0.993, while documents that extract
+    correctly sit at 0.00-0.19 — a wide, unambiguous separation.
+    """
+    lines = [line.strip() for line in (text or "").splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return 0.0
+    return sum(1 for line in lines if len(line) == 1) / len(lines)
+
+
 def en_is_short(en, cfg):
     """Approximate short-text detection from the source alone.
 
@@ -160,6 +176,24 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
     if en is None:
         return None
     short = en_is_short(en, cfg)
+
+    # --- extraction integrity (glyph explosion) ---
+    # Runs FIRST: shredded text is an extraction failure, not content, and it
+    # defeats every other rule here (it is valid Latin script, tokenizes into
+    # word-ish pieces, and lingua reads it as English). Dominance-based, so an
+    # equation laid out one symbol per line beside prose is kept.
+    if pp.is_enabled(cfg, "filters.extraction_integrity_filter"):
+        lines = [line for line in (line.strip() for line in en.splitlines()) if line]
+        if len(lines) >= int(
+            pp.cfg_get(cfg, "filters.extraction_integrity_filter.min_lines", 4)
+        ) and glyph_explosion_ratio(en) >= float(
+            pp.cfg_get(
+                cfg,
+                "filters.extraction_integrity_filter.max_single_char_line_ratio",
+                0.5,
+            )
+        ):
+            return "extraction_exploded"
 
     if pp.is_enabled(cfg, "filters.math_policy") and pp.cfg_get(
         cfg, "filters.math_policy.reject_math_only", True

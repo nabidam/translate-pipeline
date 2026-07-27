@@ -12,6 +12,33 @@ source:
   # extractor_options:            # docling backend only
   #   artifacts_path: /opt/docling-models   # locally prefetched weights
   #   do_ocr: false
+  # Per-document extraction fallback. `plain` shreds typeset standards into one
+  # glyph per line ("S\nt\na\nte"): measured 0.910-0.993 on every standards PDF
+  # on prod, against 0.00-0.19 for documents that extract correctly. Such text
+  # is valid Latin script, so every source_gate rule approves it and the
+  # translator echoes it back untranslated (64% of the standards export).
+  # Instead of changing the default backend for everyone — which regresses
+  # article/thesis prose, see analysis/REPORT.md §13 — a document whose primary
+  # extraction is exploded is re-extracted with `backend` and the less exploded
+  # output wins. Costs nothing on healthy documents: the ratio check is on text
+  # already in memory and the fallback never runs.
+  extraction_fallback:
+    enabled: true
+    # Re-extract when the single-char-line ratio reaches this. The two
+    # populations are separated by ~0.7, so anything in 0.3-0.5 works.
+    max_doc_explosion: 0.5
+    backend: pymupdf4llm
+    backend_options: {}
+    # Both backends shredded it => no recoverable text layer (no OCR in this
+    # pipeline). Quarantine instead of ingesting thousands of junk chunks.
+    quarantine_when_unresolved: true
+  # Content-level duplicate detection. Documents are keyed by rel_path, so the
+  # same PDF under two names ingested twice: 20.9% of the standards export was
+  # redundant, and copies filed under two domain dirs produced identical text
+  # with conflicting domain labels. A duplicate is recorded as a QUARANTINED
+  # document (audit trail) and produces no chunks.
+  duplicate_detection:
+    enabled: true
   # Explicit directory-name -> taxonomy-domain map. Directories not listed
   # here are skipped with a log line. Domains must match domains.json
   # top-level keys exactly (domain_clean_limits and the export use them).
