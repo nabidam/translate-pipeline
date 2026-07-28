@@ -225,6 +225,9 @@ the current `source.input_root` and `translate_chunks/doc_<id>.chunks.jsonl`.
 Therefore a request for `N` produces `N` annotated PDFs when `N` eligible
 documents exist; otherwise it prints an explicit shortfall warning. This avoids
 sampling historical database rows whose input tree is no longer configured.
+The shortfall output separately reports `missing_pdf`, `missing_cache`, and
+`missing_both`, with representative expected paths, so a source-root mismatch
+can be distinguished from absent `doc_<id>.chunks.jsonl` files immediately.
 
 ```bash
 uv run python scripts/investigate_pdf_flow.py 10 --seed 17

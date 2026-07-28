@@ -107,6 +107,19 @@ class ChunkLocation:
     line_rects: dict[int, list[tuple[float, float, float, float]]] | None = None
 
 
+@dataclass
+class DocumentSample:
+    """Selected documents plus asset-eligibility evidence for operator output."""
+
+    documents: list[Document]
+    candidates: int
+    missing_pdf: int
+    missing_cache: int
+    missing_both: int
+    missing_pdf_examples: list[str]
+    missing_cache_examples: list[str]
+
+
 def enum_value(value: Any) -> str:
     return value.value if hasattr(value, "value") else str(value)
 
@@ -370,6 +383,18 @@ def select_documents(
     source_root: Path | None = None,
     chunks_dir: Path | None = None,
 ) -> list[Document]:
+    return select_document_sample(
+        db, count, seed, source_root=source_root, chunks_dir=chunks_dir
+    ).documents
+
+
+def select_document_sample(
+    db: DBManager,
+    count: int,
+    seed: int | None,
+    source_root: Path | None = None,
+    chunks_dir: Path | None = None,
+) -> DocumentSample:
     """Sample documents, optionally requiring their current investigation assets.
 
     A database can retain documents from an older input tree (for example a
@@ -397,27 +422,56 @@ def select_documents(
             rows = query.order_by(Document.id).all()
             random.Random(seed).shuffle(rows)
         selected: list[Document] = []
+        missing_pdf = missing_cache = missing_both = 0
+        missing_pdf_examples: list[str] = []
+        missing_cache_examples: list[str] = []
         for row in rows:
-            if source_root is not None and not (source_root / row.rel_path).is_file():
+            pdf_path = source_root / row.rel_path if source_root is not None else None
+            cache_file = (
+                Path(cache_path(str(chunks_dir), row.id)) if chunks_dir is not None else None
+            )
+            has_pdf = pdf_path is None or pdf_path.is_file()
+            has_cache = cache_file is None or cache_file.is_file()
+            if not has_pdf and not has_cache:
+                missing_both += 1
+                if len(missing_pdf_examples) < 3:
+                    missing_pdf_examples.append(f"document {row.id}: {pdf_path}")
+                if len(missing_cache_examples) < 3:
+                    missing_cache_examples.append(f"document {row.id}: {cache_file}")
                 continue
-            if chunks_dir is not None and not Path(cache_path(str(chunks_dir), row.id)).is_file():
+            if not has_pdf:
+                missing_pdf += 1
+                if len(missing_pdf_examples) < 3:
+                    missing_pdf_examples.append(f"document {row.id}: {pdf_path}")
+                continue
+            if not has_cache:
+                missing_cache += 1
+                if len(missing_cache_examples) < 3:
+                    missing_cache_examples.append(f"document {row.id}: {cache_file}")
                 continue
             # Copy scalar fields while the session is alive; relationship loading is
             # intentionally avoided outside this function.
-            selected.append(
-                Document(
-                    id=row.id,
-                    rel_path=row.rel_path,
-                    sha256=row.sha256,
-                    domain=row.domain,
-                    status=row.status,
-                    quarantine_reason=row.quarantine_reason,
-                    page_count=row.page_count,
+            if len(selected) < count:
+                selected.append(
+                    Document(
+                        id=row.id,
+                        rel_path=row.rel_path,
+                        sha256=row.sha256,
+                        domain=row.domain,
+                        status=row.status,
+                        quarantine_reason=row.quarantine_reason,
+                        page_count=row.page_count,
+                    )
                 )
-            )
-            if len(selected) >= count:
-                break
-        return selected
+        return DocumentSample(
+            documents=selected,
+            candidates=len(rows),
+            missing_pdf=missing_pdf,
+            missing_cache=missing_cache,
+            missing_both=missing_both,
+            missing_pdf_examples=missing_pdf_examples,
+            missing_cache_examples=missing_cache_examples,
+        )
 
 
 def fetch_chunk_rows(db: DBManager, document_id: int) -> list[dict[str, Any]]:
@@ -711,7 +765,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         db = DBManager(db_url)
-        selected = select_documents(db, args.count, args.seed, source_root, chunks_dir)
+        selection = select_document_sample(
+            db, args.count, args.seed, source_root, chunks_dir
+        )
+        selected = selection.documents
         if not selected:
             print(
                 "error: no ACTIVE documents with chunks and accessible source PDF/cache found "
@@ -773,6 +830,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "config_path": str(config_path), "source_root": str(source_root), "chunks_dir": str(chunks_dir),
         "raw_csv": str(raw_csv), "clean_csv": str(clean_csv), "seed": args.seed,
+        "selection": {
+            "candidates": selection.candidates,
+            "selected": len(documents),
+            "missing_pdf": selection.missing_pdf,
+            "missing_cache": selection.missing_cache,
+            "missing_both": selection.missing_both,
+            "missing_pdf_examples": selection.missing_pdf_examples,
+            "missing_cache_examples": selection.missing_cache_examples,
+        },
         "source_rejection_reasons": dict(sorted(source_reasons.items())),
         "summary": {
             "documents": len(documents), "chunks": len(all_chunks),
@@ -793,6 +859,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"Warning: requested {args.count} PDFs but found only {len(documents)} with both a source PDF "
             "and chunk cache under the configured paths."
         )
+        print(
+            "Eligibility: "
+            f"candidates={selection.candidates}, missing_pdf={selection.missing_pdf}, "
+            f"missing_cache={selection.missing_cache}, missing_both={selection.missing_both}"
+        )
+        for example in selection.missing_pdf_examples:
+            print(f"  expected PDF missing: {example}")
+        for example in selection.missing_cache_examples:
+            print(f"  expected cache missing: {example}")
     return 0
 
 

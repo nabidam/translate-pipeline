@@ -16,6 +16,7 @@ from scripts.investigate_pdf_flow import (
     build_document_record,
     load_csv_ids,
     replay_postprocess,
+    select_document_sample,
     select_documents,
 )
 
@@ -126,19 +127,26 @@ def test_document_sampler_uses_active_documents_with_chunks_without_duplicates(t
             rel_path="physics/sample.pdf", sha256="c" * 64, domain="Physics",
             status=DocumentStatus.ACTIVE,
         )
-        session.add_all([empty, sampled])
+        unavailable = Document(
+            rel_path="physics/unavailable.pdf", sha256="d" * 64, domain="Physics",
+            status=DocumentStatus.ACTIVE,
+        )
+        session.add_all([empty, sampled, unavailable])
         session.flush()
         session.add_all(
             [
                 Chunk(document_id=sampled.id, chunk_idx=0, domain="Physics", status=ChunkStatus.PENDING),
                 Chunk(document_id=sampled.id, chunk_idx=1, domain="Physics", status=ChunkStatus.PENDING),
+                Chunk(document_id=unavailable.id, chunk_idx=0, domain="Physics", status=ChunkStatus.PENDING),
             ]
         )
         session.commit()
         sampled_id = sampled.id
 
     selected = select_documents(FakeDB(), 5, seed=None)
-    assert [document.rel_path for document in selected] == ["physics/sample.pdf"]
+    assert {document.rel_path for document in selected} == {
+        "physics/sample.pdf", "physics/unavailable.pdf"
+    }
 
     source_root = tmp_path / "pdfs"
     source_pdf = source_root / "physics" / "sample.pdf"
@@ -149,3 +157,7 @@ def test_document_sampler_uses_active_documents_with_chunks_without_duplicates(t
     (chunks_dir / f"doc_{sampled_id}.chunks.jsonl").touch()
     asset_backed = select_documents(FakeDB(), 5, seed=None, source_root=source_root, chunks_dir=chunks_dir)
     assert [document.rel_path for document in asset_backed] == ["physics/sample.pdf"]
+    sample = select_document_sample(FakeDB(), 5, seed=None, source_root=source_root, chunks_dir=chunks_dir)
+    assert sample.candidates == 2
+    assert sample.missing_pdf == sample.missing_cache == 0
+    assert sample.missing_both == 1
