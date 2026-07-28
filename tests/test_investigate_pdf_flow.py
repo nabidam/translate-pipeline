@@ -129,7 +129,7 @@ def test_document_sampler_uses_active_documents_with_chunks_without_duplicates(t
         )
         unavailable = Document(
             rel_path="physics/unavailable.pdf", sha256="d" * 64, domain="Physics",
-            status=DocumentStatus.ACTIVE,
+            status=DocumentStatus.COMPLETED,
         )
         session.add_all([empty, sampled, unavailable])
         session.flush()

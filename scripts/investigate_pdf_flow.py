@@ -407,7 +407,9 @@ def select_document_sample(
         query = (
             session.query(Document)
             .filter(
-                Document.status == DocumentStatus.ACTIVE,
+                # Completed documents retain their chunks and translations;
+                # they are primary investigation candidates, not stale rows.
+                Document.status.in_((DocumentStatus.ACTIVE, DocumentStatus.COMPLETED)),
                 # Use EXISTS instead of JOIN + DISTINCT: PostgreSQL requires
                 # every ORDER BY expression to be selected with DISTINCT, so
                 # ``ORDER BY random()`` rejects the old random sampler.

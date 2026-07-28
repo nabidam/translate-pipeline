@@ -220,8 +220,8 @@ to choose the report location, and `--source-root`, `--chunks-dir`,
 `--raw-csv`, or `--clean-csv` only when analysing copied or relocated prod
 artifacts. `--db-url` overrides `POSTGRES_URL` without changing `.env`.
 
-Sampling considers only ACTIVE documents that have both a matching PDF under
-the current `source.input_root` and `translate_chunks/doc_<id>.chunks.jsonl`.
+Sampling considers ACTIVE and COMPLETED documents that have both a matching PDF
+under the current `source.input_root` and `translate_chunks/doc_<id>.chunks.jsonl`.
 Therefore a request for `N` produces `N` annotated PDFs when `N` eligible
 documents exist; otherwise it prints an explicit shortfall warning. This avoids
 sampling historical database rows whose input tree is no longer configured.
