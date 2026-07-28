@@ -4,16 +4,19 @@ import sys
 from pathlib import Path
 
 import pymupdf
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import preprocess_translations as preprocess
-from models import Document, DocumentStatus
+from models import Base, Chunk, ChunkStatus, Document, DocumentStatus
 from scripts.investigate_pdf_flow import (
     annotate_pdf,
     build_document_record,
     load_csv_ids,
     replay_postprocess,
+    select_documents,
 )
 
 
@@ -103,3 +106,35 @@ def test_casebook_replays_outcomes_and_annotates_confident_pdf_matches(tmp_path)
     assert (highlighted, unmatched) == (3, 0)
     with pymupdf.open(annotated) as result:
         assert result[0].first_annot is not None
+
+
+def test_document_sampler_uses_active_documents_with_chunks_without_duplicates():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+
+    class FakeDB:
+        def get_session(self):
+            return factory()
+
+    with factory() as session:
+        empty = Document(
+            rel_path="physics/empty.pdf", sha256="b" * 64, domain="Physics",
+            status=DocumentStatus.ACTIVE,
+        )
+        sampled = Document(
+            rel_path="physics/sample.pdf", sha256="c" * 64, domain="Physics",
+            status=DocumentStatus.ACTIVE,
+        )
+        session.add_all([empty, sampled])
+        session.flush()
+        session.add_all(
+            [
+                Chunk(document_id=sampled.id, chunk_idx=0, domain="Physics", status=ChunkStatus.PENDING),
+                Chunk(document_id=sampled.id, chunk_idx=1, domain="Physics", status=ChunkStatus.PENDING),
+            ]
+        )
+        session.commit()
+
+    selected = select_documents(FakeDB(), 5, seed=None)
+    assert [document.rel_path for document in selected] == ["physics/sample.pdf"]

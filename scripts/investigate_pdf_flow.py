@@ -367,9 +367,13 @@ def select_documents(db: DBManager, count: int, seed: int | None) -> list[Docume
     with db.get_session() as session:
         query = (
             session.query(Document)
-            .join(Chunk, Chunk.document_id == Document.id)
-            .filter(Document.status == DocumentStatus.ACTIVE)
-            .distinct()
+            .filter(
+                Document.status == DocumentStatus.ACTIVE,
+                # Use EXISTS instead of JOIN + DISTINCT: PostgreSQL requires
+                # every ORDER BY expression to be selected with DISTINCT, so
+                # ``ORDER BY random()`` rejects the old random sampler.
+                Document.chunks.any(),
+            )
         )
         if seed is None:
             rows = query.order_by(func.random()).limit(count).all()
