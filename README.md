@@ -196,6 +196,54 @@ exported CSVs and PDFs — safe on a workstation with prod exports copied over.
 | `reset_pipeline.py` | Clears DB rows and on-disk artifacts together for a clean re-ingest (below). |
 | `review_non_approved_sources.py` | Reviews chunks the gate did not approve. |
 
+### Visual PDF investigation casebook
+
+Generate a read-only visual dossier for a random sample of whole documents:
+
+```bash
+uv run python scripts/investigate_pdf_flow.py 5
+```
+
+The command reads the configured PostgreSQL database, chunk cache, PDF input
+tree, raw export, and cleaned export. It never updates any of them. Its only
+writes are a new timestamped directory under `scripts/out/`, containing:
+
+| Output | Purpose |
+|---|---|
+| `index.html` | Searchable casebook: source/Persian text, pipeline state, reason, and mapping confidence for every chunk in the sampled PDFs. |
+| `annotated-pdfs/*.pdf` | Source PDFs with highlighted chunks. Source-gate rejections receive a reason-specific colour; final clean chunks are green; postprocess rejections have a purple underline marker. |
+| `chunks.csv` | Flat, spreadsheet-friendly chunk audit with stage outcomes, reasons, page range, and map confidence. |
+| `report.json` | Full machine-readable report, including per-line PDF rectangles used to annotate the source pages. |
+
+Use `--seed 17` for a repeatable sample, `--output /path/to/new-directory`
+to choose the report location, and `--source-root`, `--chunks-dir`,
+`--raw-csv`, or `--clean-csv` only when analysing copied or relocated prod
+artifacts. `--db-url` overrides `POSTGRES_URL` without changing `.env`.
+
+```bash
+uv run python scripts/investigate_pdf_flow.py 10 --seed 17
+uv run python scripts/investigate_pdf_flow.py 3 \
+  --source-root /srv/pipeline/thesis \
+  --raw-csv /srv/pipeline/final_translations.csv \
+  --clean-csv /srv/pipeline/preprocessed_translations.csv
+```
+
+The chunk cache stores text, not page coordinates. The casebook therefore
+re-aligns each cached chunk against words extracted from the source PDF and
+draws a highlight only when at least 70% of normalized words align in source
+order. The HTML and CSV expose that confidence; an unmatched chunk is never
+painted as if it were known to occur at a particular location. PDFs extracted
+with a different backend or changed after ingestion can therefore have lower
+coverage. A missing PDF is reported in the dossier without preventing review
+of its chunk states and translations.
+
+Source-gate reason attribution is replayed from the current deterministic gate
+configuration. That is exact for the current default (LLM approval disabled).
+If an earlier semantic approval LLM rejected a chunk, its reason was not stored
+by the pipeline and cannot be recovered by this tool. Postprocess reasons are
+replayed from the raw CSV in its original order, preserving stateful duplicate
+rules; final-set membership comes from the cleaned CSV.
+
 ### Restarting a corpus from scratch
 
 Needed after an extraction fix: the chunk cache holds the damaged text, so
