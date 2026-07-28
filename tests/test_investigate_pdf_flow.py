@@ -108,7 +108,7 @@ def test_casebook_replays_outcomes_and_annotates_confident_pdf_matches(tmp_path)
         assert result[0].first_annot is not None
 
 
-def test_document_sampler_uses_active_documents_with_chunks_without_duplicates():
+def test_document_sampler_uses_active_documents_with_chunks_without_duplicates(tmp_path):
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
@@ -135,6 +135,17 @@ def test_document_sampler_uses_active_documents_with_chunks_without_duplicates()
             ]
         )
         session.commit()
+        sampled_id = sampled.id
 
     selected = select_documents(FakeDB(), 5, seed=None)
     assert [document.rel_path for document in selected] == ["physics/sample.pdf"]
+
+    source_root = tmp_path / "pdfs"
+    source_pdf = source_root / "physics" / "sample.pdf"
+    source_pdf.parent.mkdir(parents=True)
+    source_pdf.touch()
+    chunks_dir = tmp_path / "chunks"
+    chunks_dir.mkdir()
+    (chunks_dir / f"doc_{sampled_id}.chunks.jsonl").touch()
+    asset_backed = select_documents(FakeDB(), 5, seed=None, source_root=source_root, chunks_dir=chunks_dir)
+    assert [document.rel_path for document in asset_backed] == ["physics/sample.pdf"]

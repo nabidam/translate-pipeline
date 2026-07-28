@@ -363,7 +363,21 @@ def _read_source_chunks(chunks_dir: Path, document_id: int) -> list[str]:
     return [chunk if isinstance(chunk, str) else "" for chunk in chunks]
 
 
-def select_documents(db: DBManager, count: int, seed: int | None) -> list[Document]:
+def select_documents(
+    db: DBManager,
+    count: int,
+    seed: int | None,
+    source_root: Path | None = None,
+    chunks_dir: Path | None = None,
+) -> list[Document]:
+    """Sample documents, optionally requiring their current investigation assets.
+
+    A database can retain documents from an older input tree (for example a
+    standards run after ``source.input_root`` has moved back to theses).  Such a
+    row is useful operational history, but it cannot produce an annotated PDF.
+    When roots are supplied, continue through the randomized candidate order
+    until ``count`` documents have both their source PDF and cache file.
+    """
     with db.get_session() as session:
         query = (
             session.query(Document)
@@ -376,25 +390,34 @@ def select_documents(db: DBManager, count: int, seed: int | None) -> list[Docume
             )
         )
         if seed is None:
-            rows = query.order_by(func.random()).limit(count).all()
+            # Do not LIMIT before checking filesystem-backed eligibility: five
+            # random historical rows may otherwise yield only one PDF report.
+            rows = query.order_by(func.random()).all()
         else:
             rows = query.order_by(Document.id).all()
             random.Random(seed).shuffle(rows)
-            rows = rows[:count]
-        # Copy scalar fields while the session is alive; relationship loading is
-        # intentionally avoided outside this function.
-        return [
-            Document(
-                id=row.id,
-                rel_path=row.rel_path,
-                sha256=row.sha256,
-                domain=row.domain,
-                status=row.status,
-                quarantine_reason=row.quarantine_reason,
-                page_count=row.page_count,
+        selected: list[Document] = []
+        for row in rows:
+            if source_root is not None and not (source_root / row.rel_path).is_file():
+                continue
+            if chunks_dir is not None and not Path(cache_path(str(chunks_dir), row.id)).is_file():
+                continue
+            # Copy scalar fields while the session is alive; relationship loading is
+            # intentionally avoided outside this function.
+            selected.append(
+                Document(
+                    id=row.id,
+                    rel_path=row.rel_path,
+                    sha256=row.sha256,
+                    domain=row.domain,
+                    status=row.status,
+                    quarantine_reason=row.quarantine_reason,
+                    page_count=row.page_count,
+                )
             )
-            for row in rows
-        ]
+            if len(selected) >= count:
+                break
+        return selected
 
 
 def fetch_chunk_rows(db: DBManager, document_id: int) -> list[dict[str, Any]]:
@@ -688,9 +711,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         db = DBManager(db_url)
-        selected = select_documents(db, args.count, args.seed)
+        selected = select_documents(db, args.count, args.seed, source_root, chunks_dir)
         if not selected:
-            print("error: no ACTIVE documents with chunks found", file=sys.stderr)
+            print(
+                "error: no ACTIVE documents with chunks and accessible source PDF/cache found "
+                "under the configured paths",
+                file=sys.stderr,
+            )
             return 1
         all_chunk_rows = {document.id: fetch_chunk_rows(db, document.id) for document in selected}
         wanted_ids = {f"{document.id}:{row['chunk_idx']}" for document in selected for row in all_chunk_rows[document.id]}
@@ -761,6 +788,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     (output / "index.html").write_text(build_html(report), encoding="utf-8")
     print(f"Wrote {output}")
     print(f"Sampled {len(documents)} PDF(s), {len(all_chunks)} chunk(s); open {output / 'index.html'}")
+    if len(documents) < args.count:
+        print(
+            f"Warning: requested {args.count} PDFs but found only {len(documents)} with both a source PDF "
+            "and chunk cache under the configured paths."
+        )
     return 0
 
 
