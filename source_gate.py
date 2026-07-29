@@ -62,6 +62,7 @@ GATE_REASONS = (
 _TOC_INDEX_LINE_RE = re.compile(r"(?:\.\s*){2,}\s*\d+\s*$|,\s*\d+\s*$")
 
 
+
 def _boilerplate_line_ratio(en, markers):
     """(marker_line_ratio, marker_line_count) for lowercase publisher/legal
     markers. Line-based so a stray copyright line inside real prose stays a small
@@ -242,14 +243,6 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
         ):
             return "digit_dominated"
 
-        if pp.cfg_get(cfg, "filters.artifact_filter.reject_reference_like", True):
-            lower = en.casefold()
-            reference_hits = len(
-                re.findall(r"\[[0-9,\s-]+\]|\([A-Z][A-Za-z-]+,\s*\d{4}\)", en)
-            )
-            if lower.startswith(("references", "bibliography")) or reference_hits >= 3:
-                return "reference_like"
-
         if pp.cfg_get(cfg, "filters.artifact_filter.reject_affiliation_like", True):
             lower_words = set(pp.token_words(en))
             keywords = set(
@@ -271,6 +264,18 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
             # Preprocess counts markup on en+fa; en-only is a subset (safe).
             if len(pp.MARKUP_RE.findall(en)) >= 3:
                 return "markup_like"
+
+    # --- bibliography / reference list ---
+    # Dominance-based, like the boilerplate and TOC rules. The question is not
+    # "does this text cite things?" -- review prose cites in every paragraph --
+    # but "IS this text a reference list?". Measured on the PDG Electroweak
+    # review: body prose scores 0-1 bibliography entries per chunk, the
+    # reference section 33-38. An absolute count of citations cannot separate
+    # those (it rejected 45 of 64 chunks, of which 13 were the bibliography);
+    # entry density can. Shared with the post-translation pass, one rule.
+    reference_reason = pp.reject_references({"en": en}, cfg)
+    if reference_reason:
+        return reference_reason
 
     # --- publisher / legal boilerplate (standards) ---
     # Standards carry per-page license & copyright stamps ("COPYRIGHT PROTECTED

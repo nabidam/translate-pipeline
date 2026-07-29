@@ -1,0 +1,107 @@
+22
+10. Electroweak Model and Constraints on New Physics
+Table 10.4: Non-Z pole observables, compared with the SM best ﬁt predictions. The SM pre-
+diction for ΓH is without electroweak corrections as in Ref. [293]. The ﬁrst and second MW and
+ΓW values are from LEP 2 [294] and ATLAS [295], respectively. The remaining MW values are
+from LHCb [296], DØ [297], and CDF [289], respectively, adjusted according to Ref. [298], and
+where the last one [in brackets] is omitted from the ﬁts (see text and Sec. 10.8). The third ΓW is
+the Tevatron combination [299], shifted to correspond to the current SM prediction of MW (what
+is actually measured is a linear combination containing an MW term). The hadronic branching
+ratio for W decays combines LEP 2 [294] and CMS [300] and assumes lepton ﬂavor universality.
+The world averages for gνe
+V,A are dominated by the CHARM II [139] results, gνe
+V = −0.035 ± 0.017
+and gνe
+A = −0.503 ± 0.017. The ττ value is the τ lifetime world average computed by combining
+the direct measurements with values derived from the leptonic branching ratios [60]; in this case,
+the theory error is included in the SM prediction. In all other SM predictions, the uncertainty
+is parametric from MZ, MH, mt, mb, mc, bα(MZ), and αs, and theoretical from unknown higher
+orders [83], where correlations due to both types have been accounted for. The column denoted by
+Pull gives the standard deviations.
+Quantity
+Value
+Standard Model
+Pull
+mt [GeV]
+172.61 ± 0.58
+172.85 ± 0.55
+−0.4
+MH [GeV]
+125.10 ± 0.09
+125.10 ± 0.09
+0.0
+ΓH [MeV]
+3.5 ± 1.5
+4.09 ± 0.05
+−0.4
+MW [GeV]
+80.376 ± 0.033
+80.356 ± 0.005
+0.6
+80.355 ± 0.016
+−0.1
+80.347 ± 0.033
+−0.3
+80.372 ± 0.026
+0.6
+[80.432 ± 0.016]
+—
+ΓW [GeV]
+2.195 ± 0.083
+2.089 ± 0.001
+1.3
+2.198 ± 0.049
+2.2
+2.059 ± 0.049
+−0.6
+B(W →hadrons)
+0.6736 ± 0.0018
+0.6751 ± 0.0001
+−0.8
+gνe
+V
+−0.040 ± 0.015
+−0.0395 ± 0.0001
+0.0
+gνe
+A
+−0.507 ± 0.014
+−0.5063
+0.0
+QW (e)
+−0.0403 ± 0.0053
+−0.0469 ± 0.0002
+1.3
+QW (p)
+0.0719 ± 0.0045
+0.0705 ± 0.0002
+0.3
+QW (Cs)
+−72.41 ± 0.42
+−73.26 ± 0.01
+2.0
+QW (Tl)
+−116.4 ± 3.6
+−116.93 ± 0.01
+0.1
+bs 2
+Z(eDIS)
+0.2299 ± 0.0043
+0.23129 ± 0.00004
+−0.3
+ττ [fs]
+290.75 ± 0.36
+288.59 ± 2.31
+0.9
+1
+2(gµ −2 −α
+π)
+(4510.86 ± 0.35) × 10−9
+(4509.73 ± 0.03) × 10−9
+3.2
+the Tevatron width result [299] and the SM prediction. To include it in the global ﬁt, instead
+of employing (10.62) verbatim, we combine (i) the adjusted results for DØ and LHCb quoted
+in Ref. [298], (ii) LEP [294], (iii) the new ATLAS results [295], and (iv) the Tevatron width
+determination [299], keeping the approximate 49% PDF anticorrelation between ATLAS and LHCb.
+Including further small correlations between DØ and the LHC experiments, this results in the
+31st May, 2024

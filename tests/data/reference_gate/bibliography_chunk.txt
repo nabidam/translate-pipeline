@@ -1,0 +1,47 @@
+41
+10. Electroweak Model and Constraints on New Physics
+[12] S. G. Karshenboim, Phys. Rept. 422, 1 (2005), [hep-ph/0509010].
+[13] J. Erler and S. Su, Prog. Part. Nucl. Phys. 71, 119 (2013), [arXiv:1303.5522].
+[14] I. Brivio et al. (2021), [arXiv:2111.12515].
+[15] D. Webber et al. (MuLan), Phys. Rev. Lett. 106, 041803 (2011), [arXiv:1010.0991].
+[16] T. Kinoshita and A. Sirlin, Phys. Rev. 113, 1652 (1959).
+[17] T. van Ritbergen and R. G. Stuart, Nucl. Phys. B 564, 343 (2000), [hep-ph/9904240].
+[18] M. Steinhauser and T. Seidensticker, Phys. Lett. B 467, 271 (1999), [hep-ph/9909436].
+[19] Y. Nir, Phys. Lett. B 221, 184 (1989).
+[20] A. Pak and A. Czarnecki, Phys. Rev. Lett. 100, 241807 (2008), [arXiv:0803.0960].
+[21] A. Ferroglia, G. Ossola and A. Sirlin, Nucl. Phys. B 560, 23 (1999), [hep-ph/9905442].
+[22] M. Fael, K. Schönwald and M. Steinhauser, Phys. Rev. D 104, 1, 016003 (2021),
+[arXiv:2011.13654].
+[23] M. Czakon,
+A. Czarnecki and M. Dowling,
+Phys. Rev. D 103,
+L111301 (2021),
+[arXiv:2104.05804].
+[24] X. Fan et al., Phys. Rev. Lett. 130, 7, 071801 (2023), [arXiv:2209.13084].
+[25] T. Aoyama et al., Phys. Rev. Lett. 109, 111808 (2012), [arXiv:1205.5370].
+[26] T. Aoyama, T. Kinoshita and M. Nio, Atoms 7, 1, 28 (2019).
+[27] S. Volkov (2024), [arXiv:2404.00649].
+[28] L. Morel et al., Nature 588, 7836, 61 (2020).
+[29] R. H. Parker et al., Science 360, 191 (2018), [arXiv:1812.04130].
+[30] G. Abbiendi et al. (OPAL), Eur. Phys. J. C 45, 1 (2006), [hep-ex/0505072].
+[31] P. Achard et al. (L3), Phys. Lett. B 623, 26 (2005), [hep-ex/0507078].
+[32] S. Fanchiotti, B. A. Kniehl and A. Sirlin, Phys. Rev. D 48, 307 (1993), [hep-ph/9212285].
+[33] J. Erler, Phys. Rev. D 59, 054008 (1999), [hep-ph/9803453].
+[34] J. Erler (1999), [hep-ph/0005084].
+[35] M. Steinhauser, Phys. Lett. B 429, 158 (1998), [hep-ph/9803313].
+[36] C. Sturm, Nucl. Phys. B 874, 698 (2013), [arXiv:1305.0581].
+[37] K. Chetyrkin, J. H. Kuhn and M. Steinhauser, Nucl. Phys. B 482, 213 (1996), [hep-
+ph/9606230].
+[38] A. V. Nesterenko, Strong interactions in spacelike and timelike domains: dispersive approach,
+Elsevier (2016), ISBN 978-0-12-803448-4.
+[39] J. Erler and R. Ferro-Hernández, JHEP 03, 196 (2018), [arXiv:1712.09146].
+[40] A. Blondel et al., editors, Theory for the FCC-ee: Report on the 11th FCC-ee Workshop
+Theory and Experiments, volume 3/2020 of CERN Yellow Reports: Monographs, CERN,
+Geneva (2019), [arXiv:1905.05078].
+[41] M. Davier et al., Eur. Phys. J. C 80, 3, 241 (2020), [arXiv:1908.00921].
+[42] A. Keshavarzi, D. Nomura and T. Teubner, Phys. Rev. D 101, 1, 014029 (2020),
+[arXiv:1911.00367].
+[43] M. Davier et al., Eur. Phys. J. C 71, 1515 (2011), [Erratum: Eur.Phys.J.C 72, 1874 (2012)],
+[arXiv:1010.4180].
+[44] K. Ackerstaﬀet al. (OPAL), Eur. Phys. J. C 7, 571 (1999), [hep-ex/9808019].
+31st May, 2024

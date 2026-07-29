@@ -966,6 +966,14 @@ silently — `rel_path` uniqueness let 20.9% of the standards corpus in twice, a
 quarantine row keeps a durable record of which file was skipped and what it
 duplicated, where a log line would not. (§19.6)
 
+2026-07-29 — Score `reference_like` on bibliography ENTRIES and their density,
+not on a count of citation mentions — the count-based test asked "does this text
+cite things?", which scientific review prose always does. On the PDG Electroweak
+review it rejected 45 of 64 chunks where 13 were the bibliography. Entry shape
+plus dominance separates the populations with no measured overlap, and the rule
+moved to its own config block alongside `boilerplate_filter` / `toc_index_filter`.
+(§19.8)
+
 ## 19. Standards/manuals PDF support
 
 ### 19.1 The new document class
@@ -1114,3 +1122,42 @@ per-document fallback above. Open:
 2. **docling** — evaluated on prod (§13) and **not adopted**: it fixes explosion as
    well as `pymupdf4llm` but retains equal-or-less text at 2.5x the runtime plus
    torch and ~1–2 GB of weights. It remains a selectable backend.
+
+### 19.8 `reference_like`: entries, not citations
+
+The rule inherited from the articles pipeline rejected a chunk that started with
+`references`/`bibliography` or matched at least 3 citation patterns
+(`[11,12]`, `(Smith, 2004)`). Both halves misfire on scientific source text:
+
+- **Citation mentions are not a bibliography.** Review prose cites in every
+  paragraph. On `stds/physics/rpp2024-rev-standard-model.pdf` (PDG "Electroweak
+  Model and Constraints on New Physics") the rule rejected **45 of 64** chunks
+  under `plain` at `max_chars: 4000`, leaving 14 approved. Only **13** were the
+  reference section; the other 32 were body prose and result tables.
+- **`startswith` was an unanchored prose match.** ISO 80000-10's "References are
+  dated or undated. For dated references, only the edition cited applies…" is a
+  scope paragraph, not a heading.
+
+An absolute count cannot separate the two populations — the false positives run
+to 24 citation hits while the real bibliography starts at 33. What separates them
+is *entry shape*: a bibliography line is `[253] A. Czarnecki, …` or
+`Wakeford, R. and Little, M. P. (2003). …`, a shape inline citations never take.
+Measured on that document, body prose scores 0–1 entries per chunk against 33–38
+for the reference section (0.4 vs 11–13 entries per 1000 characters).
+
+So the rule is now dominance-based like its neighbours, under its own
+`filters.reference_filter` block (`enabled`, `min_reference_entries`,
+`min_entry_density_per_1k`, `heading_only_max_words`); the old
+`artifact_filter.reject_reference_like` key is gone. The heading branch is
+anchored and capped at 3 words, so only a bare heading matches.
+
+Measured effect across `stds/` at `max_chars: 4000`, both backends: 51 → 13
+`reference_like` rejects, every survivor a genuine reference section. The PDG
+review goes 45 → 12 rejects, 14 → 47 approved chunks; the ANIB/ICRP report 4 → 0;
+IUPAC 1 → 0; the ISO 80000-10 bibliography is still rejected.
+
+The rule lives in `preprocess_translations.reject_references` and is called by
+both `source_gate` (pre-translation) and the post-translation `FILTERS` chain.
+It has to be one implementation: the two stages share the reason name and the
+config block, and a chunk the gate approves but postprocess discards is a
+translation already paid for.

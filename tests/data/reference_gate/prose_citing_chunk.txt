@@ -1,0 +1,56 @@
+5
+10. Electroweak Model and Constraints on New Physics
+and where the ﬁrst entry of the lowest order term is from fermions and the other two are from W ±
+loops, which are usually excluded from the on-shell deﬁnition. Fermion mass eﬀects and corrections
+of O(α2) contributing to Eq. (10.13) are small, partly cancel each other and are not included here.
+The ﬁrst error in Eq. (10.13) is parametric (from αs) and the second is from the truncation of
+the perturbative expansion. The most recent results of ∆α(5)
+had(MZ) [39–42] typically assume the
+validity of perturbative QCD (PQCD) at scales of ∼2 GeV and above and are in good agreement
+with each other. In regions where PQCD is not trusted, one can use e+e−→hadrons cross-section
+data (for a list of references see, e.g., Ref. [41]) and isospin rotated information derived from
+τ decay spectral functions [43], where the latter derive from OPAL [44], CLEO [45], ALEPH [46],
+and Belle [47]. Very recently new results appeared from the CMD-3 experiment [48] at the e+e−
+collider VEPP-2000. There is noticeable spread in the results, with lattice QCD [49] and CMD-3
+(KLOE) suggesting stronger (weaker) running. While VEPP-2000 and VEPP-4M scanned center-
+of-mass (CM) energies up to 2 GeV and between about 3 and 4 GeV, respectively, the BaBar
+collaboration studied multi-hadron events radiatively returned from the Υ(4S), reconstructing the
+radiated photon and normalizing to µ±γ ﬁnal states.
+We include all of this information by using as actual input (ﬁt constraint) instead of ∆α(5)
+had(MZ)
+the low energy contribution by the three light quarks,
+∆α(3)
+had(2.0 GeV) = (60.30 ± 0.43) × 10−4 ,
+(10.14)
+which we obtained relying on the analysis in Ref. [41], with τ decay data and the latest CMD-3
+results added following Ref. [50]. Its correlation (86% [51]) with aµ discussed in Sec. 10.4.2, is
+included in the ﬁts. The non-linear αs dependence of bα(MZ) and the resulting correlation with
+the input variable αs are fully taken into account by calculating the perturbative and heavy quark
+contributions to bα(MZ) in each call of the ﬁts according to Ref. [33].
+Part of the uncertainty
+(±0.37 × 10−4) in ∆α(5)
+had(MZ) is from the combination of e+e−annihilation data, τ decays into
+two-pion ﬁnal states, and constraints from lattice QCD (LQCD), but un-calculated higher order
+perturbative QCD corrections (±0.21 × 10−4) and the MS quark mass values (see below) also
+contribute.
+10.2.3 Quark masses
+Further free parameters entering into Eq. (10.2) are the quark and lepton masses, where mi is
+the mass of the ith fermion ψi. For the light quarks, as described in Section 60 on “Quark Masses” in
+this Review, bmu = 2.16+0.49
+−0.26 MeV, bmd = 4.67+0.48
+−0.17 MeV, and bms = 93.4+8.6
+−3.4 MeV. These are running
+MS masses evaluated at the scale µ = 2 GeV. For the charm mass we use the constraint [58],
+bmc( bmc) = 1274 ± 8 + 2616 [αs(MZ) −0.1182] MeV ,
+(10.15)
+which is based on QCD sum rules [59,60], and recalculate bmc in each call of our ﬁts to account for
+its αs dependence. Similarly, for the bottom quark mass we use [61],
+bmb( bmb) = 4180 ± 8 −108 [αs(MZ) −0.1182] MeV ,
+(10.16)
+with a theoretical correlation of about 60% arising from the PQCD truncation uncertainty which is
+similar for bmc( bmc) and bmb( bmb). To improve the precisions in bmc( bmc) and bmb( bmb) in the future it
+would help to remeasure the threshold regions of the heavy quarks, as well as the electronic decay
+widths of the narrow c¯c and b¯b resonances. It would also be important to obtain data on the R-ratio
+in e+e−annihilation for center-of-mass energies ≳11.2 GeV, as in this region QCD perturbation
+theory cannot be suﬃciently relied upon for b quarks [61].
+31st May, 2024

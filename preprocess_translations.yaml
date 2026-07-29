@@ -43,7 +43,6 @@ filters:
     # A DOI retained verbatim in Persian appears once in each side of the pair.
     max_doi_count: 2
     max_digit_ratio: 0.45
-    reject_reference_like: true
     reject_affiliation_like: true
     reject_table_like: true
     reject_mostly_markup: true
@@ -126,6 +125,19 @@ filters:
     enabled: true
     min_lines: 4                     # skip short symbol runs / equations
     max_single_char_line_ratio: 0.5  # reject if single-char lines / lines >= this
+
+  # Bibliography / reference list. Dominance-based, and scored on reference
+  # ENTRIES ("[253] A. Czarnecki, ...", "Wakeford, R. and Little, M. P. (2003)")
+  # rather than citation MENTIONS: scientific review prose cites in every
+  # paragraph, so counting mentions rejected 45 of 64 chunks of the PDG
+  # Electroweak review while only 13 were the bibliography. Measured on that
+  # document, body prose scores 0-1 entries against 33-38 for the reference
+  # section, at 0.4 vs 11-13 entries per 1000 characters.
+  reference_filter:
+    enabled: true
+    min_reference_entries: 3      # floor: a 2-line fragment cannot score a ratio
+    min_entry_density_per_1k: 6.0 # reject at/above this; prose peaks near 0.4
+    heading_only_max_words: 3     # bare "References", not "References are dated..."
 
   # Table-of-contents / back-of-book index: lines of "term/title ... <page>".
   # Dominance-based so real prose with a stray page reference is not rejected.
