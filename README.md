@@ -181,6 +181,19 @@ uv run python reapprove_rejected_chunks.py --apply
 Note: this re-gates the **cached** chunk text. It cannot help when the cached
 text itself is damaged (glyph explosion) — that needs re-ingestion, below.
 
+Note: `approved=false` has two possible authors — the source gate and the
+approval LLM — and no reason is stored on the row, so a query cannot tell them
+apart. If the approval LLM was enabled when the corpus was approved, resetting
+reinstates its *semantic* rejections as well; with `approval.llm.enabled: false`
+they then reach translation ungated. Confirm which authored them before
+`--apply`. `approved=false → NULL` is not reconstructible afterwards, so snapshot
+the ids first:
+
+```sql
+CREATE TABLE reapprove_backup AS
+SELECT id FROM chunks WHERE status = 'PENDING' AND approved = false;
+```
+
 ### Analysis and investigation scripts (`scripts/`)
 
 Standalone, read-only, no DB or pipeline state. Run from the repo root against
@@ -195,6 +208,8 @@ exported CSVs and PDFs — safe on a workstation with prod exports copied over.
 | `dump_gate_samples.py` | Prints and writes the actual chunk text per gate verdict, so "why did the gate drop 4,308 chunks" is answerable by reading them. |
 | `reset_pipeline.py` | Clears DB rows and on-disk artifacts together for a clean re-ingest (below). |
 | `review_non_approved_sources.py` | Reviews chunks the gate did not approve. |
+| `export_gate_bundle.py` | Packages one or more documents' gate evidence for another machine: chunk cache, DB rows, a gate replay done on that box, both YAML snapshots, git revision, PDF hashes. Needs the DB; SELECTs only. |
+| `compare_gate_bundle.py` | Diffs a bundle against the local checkout and attributes any divergence to data, config, or code. No DB. |
 
 ### Visual PDF investigation casebook
 

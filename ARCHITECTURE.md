@@ -1156,6 +1156,15 @@ Measured effect across `stds/` at `max_chars: 4000`, both backends: 51 → 13
 review goes 45 → 12 rejects, 14 → 47 approved chunks; the ANIB/ICRP report 4 → 0;
 IUPAC 1 → 0; the ISO 80000-10 bibliography is still rejected.
 
+Measured on prod (2026-07-29, `reapprove_rejected_chunks.py` dry run over 78,767
+rejected `PENDING` chunks): **3,293** now pass the gate and are recoverable
+without re-ingestion, and **390** remain `reference_like` — genuine
+bibliographies. Because the rule also moved after `affiliation_like` /
+`table_like` / `markup_like` in the evaluation order, part of the old
+`reference_like` population is now attributed to those reasons instead. The
+remaining 69,958 rejects (89%) are the glyph-explosion and foreign-language
+population of §19.5, unrelated to this rule.
+
 The rule lives in `preprocess_translations.reject_references` and is called by
 both `source_gate` (pre-translation) and the post-translation `FILTERS` chain.
 It has to be one implementation: the two stages share the reason name and the

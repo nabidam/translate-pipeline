@@ -49,6 +49,15 @@ leak across stages:
 - **Syncer** (`worker_syncer.py`) — batches and translates approved chunks; it
   neither re-chunks nor re-approves.
 
+`translate_text.py` stays free of gate *vocabulary*. Its only gate awareness is
+the generic `block_gate` callable it is handed — a predicate it never
+interprets. Do not teach the chunker what any individual rule looks for (no
+reference-heading regex, no boilerplate markers): a rule expressed there is a
+second implementation of the gate in the one stage that must not reject
+anything, and it drifts from the real rule silently. Decided 2026-07-29 after an
+attempt to split chunks at a `References` heading to stop a bibliography from
+being packed together with the prose before it.
+
 Rule for future work: **any rejecting / dropping / cleaning / filtering rule is a
 `source_gate` rule enforced by the approver.** Add the rule to `source_gate.py`
 (single source of truth) — do not add ad-hoc drops in the ingester or syncer. The
