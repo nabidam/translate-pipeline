@@ -262,10 +262,13 @@ class ExtractorWorker:
         valid_chunks = []
         prepared_request_ids = []
         prepared_chunk_ids = set()
+        unpreparable_chunks = []
         failed_chunk_ids = [chunk.id for chunk in missing_text_chunks]
         failed_count = len(failed_chunk_ids)
         env = None
         batch_job = None
+        build_complete = False
+        submission_linked = False
         protection_counts = {"protected": 0, "plain": 0}
 
         try:
@@ -273,44 +276,62 @@ class ExtractorWorker:
                 for chunk in chunks:
                     en_text = source_by_chunk_id[chunk.id]
 
-                    if self.math_protection["enabled"]:
-                        prepared = prepare_protected_batch_line(
+                    # One unpreparable row must not cost the other 4,999 their
+                    # cycle: a per-chunk failure here (stale request envelope, a
+                    # lock timeout, a row that moved under us) is local and
+                    # recoverable, so skip that chunk, release it below, and keep
+                    # filling the file.
+                    try:
+                        if self.math_protection["enabled"]:
+                            prepared = prepare_protected_batch_line(
+                                chunk.corpus_id,
+                                chunk.chunk_idx,
+                                en_text,
+                                self.cfg["llm"]["model"],
+                                self.system_prompt,
+                                contract_version=self.math_protection[
+                                    "contract_version"
+                                ],
+                            )
+                            request_id = self.db.prepare_translation_request(
+                                chunk_id=chunk.id,
+                                custom_id=prepared.line["custom_id"],
+                                contract_version=self.math_protection[
+                                    "contract_version"
+                                ],
+                                protection_mode=TranslationProtectionMode(
+                                    prepared.protection_mode.value
+                                ),
+                                source_sha256=prepared.source_sha256,
+                                masked_sha256=prepared.masked_sha256,
+                                manifest_json=prepared.manifest_json,
+                            )
+                            line_data = prepared.line
+                        else:
+                            line_data = build_batch_line(
+                                chunk.corpus_id,
+                                chunk.chunk_idx,
+                                en_text,
+                                self.cfg["llm"]["model"],
+                                self.system_prompt,
+                            )
+                    except Exception as prepare_error:
+                        logger.error(
+                            "Skipping chunk %s (%s:%s), cannot prepare request: %s",
+                            chunk.id,
                             chunk.corpus_id,
                             chunk.chunk_idx,
-                            en_text,
-                            self.cfg["llm"]["model"],
-                            self.system_prompt,
-                            contract_version=self.math_protection[
-                                "contract_version"
-                            ],
+                            prepare_error,
                         )
-                        request_id = self.db.prepare_translation_request(
-                            chunk_id=chunk.id,
-                            custom_id=prepared.line["custom_id"],
-                            contract_version=self.math_protection[
-                                "contract_version"
-                            ],
-                            protection_mode=TranslationProtectionMode(
-                                prepared.protection_mode.value
-                            ),
-                            source_sha256=prepared.source_sha256,
-                            masked_sha256=prepared.masked_sha256,
-                            manifest_json=prepared.manifest_json,
-                        )
+                        unpreparable_chunks.append(chunk)
+                        continue
+
+                    if self.math_protection["enabled"]:
                         prepared_request_ids.append(request_id)
                         prepared_chunk_ids.add(chunk.id)
                         protection_counts[
                             prepared.protection_mode.value
                         ] += 1
-                        line_data = prepared.line
-                    else:
-                        line_data = build_batch_line(
-                            chunk.corpus_id,
-                            chunk.chunk_idx,
-                            en_text,
-                            self.cfg["llm"]["model"],
-                            self.system_prompt,
-                        )
 
                     if isinstance(line_data, dict):
                         line_str = json.dumps(line_data, ensure_ascii=False)
@@ -319,6 +340,15 @@ class ExtractorWorker:
                     f.write(line_str + "\n")
 
                     valid_chunks.append(chunk)
+
+            if unpreparable_chunks:
+                self._rollback_chunks(unpreparable_chunks)
+                logger.warning(
+                    "Released %d chunk(s) that could not be prepared this cycle",
+                    len(unpreparable_chunks),
+                )
+
+            build_complete = True
 
             if not valid_chunks:
                 logger.warning("No valid chunks to submit after cache resolution.")
@@ -371,6 +401,9 @@ class ExtractorWorker:
                     status=BatchStatus(batch_job.status),
                     input_file_id=input_file.id,
                 )
+                # Requests and chunks are SUBMITTED from here on: the rollback
+                # path must not touch them, only report the bookkeeping gap.
+                submission_linked = True
                 with self.db.get_session() as session:
                     if waiting_ids:
                         session.query(Chunk).filter(
@@ -475,6 +508,7 @@ class ExtractorWorker:
                         )
 
                     session.commit()
+                submission_linked = True
 
             logger.info(f"Successfully submitted batch {batch_job.id} via {env}")
             return len(valid_chunks)
@@ -495,23 +529,77 @@ class ExtractorWorker:
                     f"Account '{env}' exhausted for {today} "
                     f"(rate/queue/billing limit): {e}"
                 )
-            logger.error(
-                f"Submission failed, rolling back {len(valid_chunks)} chunks: {e}"
+            # Report what actually gets undone, not how far the write loop got:
+            # `valid_chunks` only counts lines already written, so a failure while
+            # building request N of a 5,000-row file logged "rolling back N" while
+            # the rollback really covered every locked row.
+            stage = (
+                f"while building request {len(valid_chunks) + 1}/{len(chunks)}"
+                if not build_complete
+                else f"during submission of {len(valid_chunks)} request(s)"
             )
-            if self.math_protection["enabled"] and batch_job is None:
-                if prepared_request_ids:
-                    self.db.abandon_translation_requests(
-                        prepared_request_ids
-                    )
-                self._rollback_chunks(
-                    [
-                        chunk
-                        for chunk in chunks
-                        if chunk.id not in prepared_chunk_ids
-                    ]
+            if submission_linked:
+                # Provider batch and DB linkage both landed; only the trailing
+                # source_hash / deferred bookkeeping is missing. Nothing may be
+                # released here or the syncer would lose its in-flight rows.
+                logger.error(
+                    "Submission of batch %s succeeded but post-commit "
+                    "bookkeeping failed for %d chunk(s); source_hash reuse data "
+                    "may be incomplete: %s",
+                    batch_job.id,
+                    len(valid_chunks),
+                    e,
                 )
-            elif not self.math_protection["enabled"]:
-                self._rollback_chunks(valid_chunks)
+            else:
+                logger.error(
+                    "Submission failed %s, releasing %d locked chunk(s) to PENDING "
+                    "(%d prepared request(s) abandoned, %d duplicate deferred) and "
+                    "failing %d chunk(s) without source text: %s",
+                    stage,
+                    len(chunks) + len(waiting_chunks),
+                    len(prepared_request_ids),
+                    len(waiting_chunks),
+                    len(missing_text_chunks),
+                    e,
+                )
+                if batch_job is not None:
+                    # The provider accepted a batch we never recorded. Without an
+                    # api_batches row the syncer will never poll it, so its results
+                    # are lost and the chunks must go back to PENDING for a fresh
+                    # submission. Log the identifiers so the spend is traceable.
+                    logger.critical(
+                        "Orphaned provider batch %s (input_file=%s, account=%s): "
+                        "created upstream but not recorded locally, its results "
+                        "will be ignored and the chunks resubmitted",
+                        batch_job.id,
+                        getattr(input_file, "id", None),
+                        env,
+                    )
+                if self.math_protection["enabled"]:
+                    # Abandoning is best-effort: it enforces its own preconditions
+                    # and must never mask the submission error or skip the release
+                    # of the chunks that were never prepared.
+                    if prepared_request_ids:
+                        try:
+                            self.db.abandon_translation_requests(
+                                prepared_request_ids
+                            )
+                        except Exception as abandon_error:
+                            logger.error(
+                                "Could not abandon %d prepared request(s); "
+                                "startup recovery will release them: %s",
+                                len(prepared_request_ids),
+                                abandon_error,
+                            )
+                    self._rollback_chunks(
+                        [
+                            chunk
+                            for chunk in chunks
+                            if chunk.id not in prepared_chunk_ids
+                        ]
+                    )
+                else:
+                    self._rollback_chunks(valid_chunks)
             # Refill rounds lock more rows than the request file carries: the
             # deferred ones must never be left in SUBMITTING.
             self._release_deferred_chunks(waiting_chunks, missing_text_chunks)

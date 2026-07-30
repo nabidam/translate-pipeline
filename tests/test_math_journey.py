@@ -1191,3 +1191,102 @@ def test_concurrent_duplicate_state_change_makes_fanout_a_noop(tmp_path, monkeyp
         assert canonical.status == ChunkStatus.DONE
         assert duplicate.status == ChunkStatus.FAILED
         assert duplicate.fa_text == "__CONCURRENT_RESULT__"
+
+
+def test_unpreparable_chunk_is_skipped_without_losing_the_batch(
+    tmp_path, monkeypatch
+):
+    """One poisoned row must cost only itself, not the whole submission."""
+    extractor, db, fake, cfg, chunk_ids = _multi_submission_journey(
+        tmp_path,
+        [
+            r"First measured value is \(x = 1\) in the setup.",
+            r"Second measured value is \(y = 2\) in the setup.",
+            r"Third measured value is \(z = 3\) in the setup.",
+        ],
+    )
+    real_prepare = DBManager.prepare_translation_request
+    poisoned = chunk_ids[1]
+
+    def refuse_second(self, *, chunk_id, **kwargs):
+        if chunk_id == poisoned:
+            raise ValueError("chunk already has a prepared translation request")
+        return real_prepare(self, chunk_id=chunk_id, **kwargs)
+
+    monkeypatch.setattr(DBManager, "prepare_translation_request", refuse_second)
+
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 2
+
+    with db.get_session() as session:
+        assert session.query(APIBatch).count() == 1
+        assert session.query(TranslationRequest).count() == 2
+        assert {
+            request.chunk_id for request in session.query(TranslationRequest)
+        } == {chunk_ids[0], chunk_ids[2]}
+        skipped = session.get(Chunk, poisoned)
+        assert skipped.status == ChunkStatus.PENDING
+        assert skipped.attempts == 0
+        for chunk_id in (chunk_ids[0], chunk_ids[2]):
+            assert session.get(Chunk, chunk_id).status == ChunkStatus.SUBMITTED
+
+
+def test_unrecorded_provider_batch_releases_chunks_for_resubmission(
+    tmp_path, monkeypatch
+):
+    """A batch created upstream but never linked must not strand its chunks."""
+    extractor, db, fake, cfg, chunk_ids = _multi_submission_journey(
+        tmp_path, [r"Only measured value is \(x = 1\) here."]
+    )
+
+    def fail_linking(self, request_ids, **kwargs):
+        raise RuntimeError("linking transaction lost")
+
+    monkeypatch.setattr(DBManager, "link_translation_requests", fail_linking)
+
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 0
+
+    with db.get_session() as session:
+        assert session.query(APIBatch).count() == 0
+        request = session.query(TranslationRequest).one()
+        chunk = session.get(Chunk, chunk_ids[0])
+        assert request.status == TranslationRequestStatus.ABANDONED
+        assert request.batch_id is None
+        assert chunk.status == ChunkStatus.PENDING
+        assert chunk.attempts == 0
+
+
+def test_post_commit_bookkeeping_failure_keeps_submitted_rows_in_flight(
+    tmp_path, monkeypatch
+):
+    """After linking, the rollback path must never release in-flight rows."""
+    import worker_extractor
+
+    extractor, db, fake, cfg, chunk_ids = _multi_submission_journey(
+        tmp_path, [r"Only measured value is \(x = 1\) here."]
+    )
+    linked = []
+    real_link = DBManager.link_translation_requests
+
+    def record_link(self, request_ids, **kwargs):
+        batch_id = real_link(self, request_ids, **kwargs)
+        linked.append(batch_id)
+        return batch_id
+
+    def fail_after_link(value):
+        if linked:
+            raise RuntimeError("bookkeeping query failed")
+        return "c" * 64
+
+    monkeypatch.setattr(DBManager, "link_translation_requests", record_link)
+    monkeypatch.setattr(worker_extractor, "en_dedup_hash", fail_after_link)
+
+    assert extractor.run_submission_cycle(date(2026, 7, 18)) == 0
+
+    with db.get_session() as session:
+        assert session.query(APIBatch).count() == 1
+        request = session.query(TranslationRequest).one()
+        chunk = session.get(Chunk, chunk_ids[0])
+        assert request.status == TranslationRequestStatus.SUBMITTED
+        assert request.batch_id is not None
+        assert chunk.status == ChunkStatus.SUBMITTED
+        assert chunk.source_hash is None

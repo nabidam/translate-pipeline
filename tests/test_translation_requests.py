@@ -450,6 +450,102 @@ def test_local_submission_failure_abandons_and_recovers_chunk():
         assert chunk.attempts == 0
 
 
+def test_startup_recovery_settles_orphaned_prepared_requests():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+    # A killed extractor leaves the request committed and the chunk locked.
+    request_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+
+    assert db.reset_submitting_chunks() == (1, 1)
+
+    with db.get_session() as session:
+        assert (
+            session.get(TranslationRequest, request_id).status
+            == TranslationRequestStatus.ABANDONED
+        )
+        chunk = session.get(Chunk, chunk_id)
+        assert chunk.status == ChunkStatus.PENDING
+        assert chunk.batch_id is None
+        assert chunk.attempts == 0
+        chunk.status = ChunkStatus.SUBMITTING
+        session.commit()
+
+    # The recovered chunk must be preparable again, not poisoned forever.
+    retry_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    with db.get_session() as session:
+        assert session.get(TranslationRequest, retry_id).request_no == 2
+
+
+def test_recovery_settles_prepared_requests_left_on_released_chunks():
+    """Incomplete earlier recoveries released the chunk but not the request."""
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+    request_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    with db.get_session() as session:
+        session.get(Chunk, chunk_id).status = ChunkStatus.PENDING
+        session.commit()
+
+    assert db.reset_submitting_chunks() == (0, 1)
+
+    with db.get_session() as session:
+        assert (
+            session.get(TranslationRequest, request_id).status
+            == TranslationRequestStatus.ABANDONED
+        )
+
+
+def test_recovery_never_touches_submitted_requests():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+    request_id = db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    db.link_translation_requests(
+        [request_id],
+        api_batch_id="batch_live",
+        env_key="TEST_KEY",
+        status=BatchStatus.IN_PROGRESS,
+        input_file_id="file_live",
+    )
+
+    assert db.reset_submitting_chunks() == (0, 0)
+
+    with db.get_session() as session:
+        request = session.get(TranslationRequest, request_id)
+        assert request.status == TranslationRequestStatus.SUBMITTED
+        assert request.batch_id is not None
+        assert session.get(Chunk, chunk_id).status == ChunkStatus.SUBMITTED
+
+
 def test_translation_request_submitted_links_only_canonical_chunk_atomically():
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
