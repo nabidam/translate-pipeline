@@ -261,6 +261,18 @@ class TranslationRequest(Base):
             postgresql_where=batch_id.is_not(None),
             sqlite_where=batch_id.is_not(None),
         ),
+        # A chunk may accumulate many requests over retries but only one may be
+        # open at a time. prepare_translation_request already checks this, and
+        # the check is racy across extractor threads; the index makes the
+        # invariant the database's job so a leftover PREPARED row can never
+        # silently coexist with a new one.
+        Index(
+            "uq_translation_request_open_prepared",
+            "chunk_id",
+            unique=True,
+            postgresql_where=status == TranslationRequestStatus.PREPARED.value,
+            sqlite_where=status == TranslationRequestStatus.PREPARED.value,
+        ),
         Index(
             "ix_translation_requests_batch_status",
             "batch_id",

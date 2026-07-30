@@ -156,6 +156,7 @@ def test_base_metadata_contract_and_lifecycle_shape():
     }
     assert {
         "uq_translation_request_batch_custom",
+        "uq_translation_request_open_prepared",
         "ix_translation_requests_batch_status",
         "ix_translation_requests_chunk_created",
     } <= index_names
@@ -544,6 +545,26 @@ def test_recovery_never_touches_submitted_requests():
         assert request.status == TranslationRequestStatus.SUBMITTED
         assert request.batch_id is not None
         assert session.get(Chunk, chunk_id).status == ChunkStatus.SUBMITTED
+
+
+def test_open_prepared_index_rejects_a_second_prepared_row():
+    """The invariant holds even when the ORM guard is bypassed."""
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = _repository(engine)
+    with db.get_session() as session:
+        chunk = _add_chunk(session)
+        session.commit()
+        chunk_id = chunk.id
+    db.prepare_translation_request(
+        chunk_id=chunk_id,
+        custom_id=f"{chunk_id}:0",
+        **_prepared_contract(),
+    )
+    with db.get_session() as session:
+        session.add(_protected_request(chunk_id, request_no=2))
+        with pytest.raises(IntegrityError):
+            session.commit()
 
 
 def test_translation_request_submitted_links_only_canonical_chunk_atomically():

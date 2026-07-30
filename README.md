@@ -337,6 +337,14 @@ durable request envelope. The migration is idempotent:
 uv run python migrate_translation_requests.py
 ```
 
+Re-run that migration once on a database that predates the
+one-open-request-per-chunk index. **Stop the daemon first**: it settles every
+unlinked `prepared` request before creating the index, which is only correct
+when no extractor is mid-batch. Requests left `prepared` by a killed extractor
+would otherwise block their chunk from ever being prepared again ("chunk
+already has a prepared translation request"); startup recovery clears that
+debris on every boot, and the index keeps it from recurring.
+
 To pause or reverse rollout, disable `translate.math_protection.enabled` and
 restart the daemon. Do not run the down migration for feature disablement:
 existing protected batches still need their durable manifests to synchronize.
