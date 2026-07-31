@@ -507,6 +507,9 @@ class SyncerWorker:
                                 continue
                             canonical_fa = fa
 
+                        # PostgreSQL text/varchar cannot store NUL bytes returned by a provider.
+                        canonical_fa = canonical_fa.replace("\x00", "")
+                        
                         if request is not None:
                             chunk = self.db.apply_accepted_translation_result(
                                 session,
