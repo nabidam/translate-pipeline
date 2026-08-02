@@ -1,0 +1,183 @@
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from catalog.export import SaltMismatchError, export, main, select_rows
+from catalog.freeze_eval import freeze, load_frozen
+from catalog.split import split_of
+from catalog.store import append_rows, init_catalog, read_manifest
+
+
+def seed(root, count=400, tgt_lang="fa", domain="math"):
+    init_catalog(root, salt="salt-v1", test_bp=500)
+    records = []
+    for index in range(count):
+        src_key = f"src-{index}"
+        records.append(
+            {
+                "row_key": f"row-{index}-{tgt_lang}",
+                "src_key": src_key,
+                "split_key": src_key,
+                "src_lang": "en",
+                "tgt_lang": tgt_lang,
+                "src_text": f"source {index}",
+                "tgt_text": f"target {index}",
+                "domain": domain,
+                "source_instance": "a",
+                "source_id": f"{index}:0",
+                "source_doc": str(index),
+                "source_sha256": "",
+                "created_at": "2026-08-02T12:00:00+00:00",
+                "ingest_run": "run-1",
+                "curation_note": "",
+                "pipeline_version": "",
+                "gate_reason": "approved",
+            }
+        )
+    append_rows(root, "run-1", records)
+    manifest = read_manifest(root)
+    manifest["ingest_runs"].append({"ingest_run": "run-1", "new_rows": len(records)})
+    from catalog.store import write_manifest
+
+    write_manifest(root, manifest)
+    return records
+
+
+def test_select_rows_partitions_by_split(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    train = select_rows(root, "train")
+    test = select_rows(root, "test")
+    assert len(train) + len(test) == 400
+    assert train and test
+
+
+def test_select_rows_matches_split_function(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    for record in select_rows(root, "test"):
+        assert split_of(record["split_key"], "salt-v1") == "test"
+
+
+def test_select_rows_filters_by_domain(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root, domain="physics")
+    assert select_rows(root, "train", domain="biology") == []
+    assert select_rows(root, "train", domain="physics")
+
+
+def test_select_rows_filters_by_target_language(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root, tgt_lang="fa")
+    assert select_rows(root, "train", tgt_lang="ar") == []
+    assert select_rows(root, "train", tgt_lang="fa")
+
+
+def test_export_writes_jsonl_and_manifest(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    out = tmp_path / "out"
+    written = export(root, out, "train", run_id="ft-001")
+    lines = (out / "train.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert written == len(lines)
+    record = json.loads(lines[0])
+    assert {"src_text", "tgt_text", "src_lang", "tgt_lang"} <= set(record)
+    export_manifest = json.loads((out / "export_manifest.json").read_text(encoding="utf-8"))
+    assert export_manifest["run_id"] == "ft-001"
+    assert export_manifest["salt"] == "salt-v1"
+    assert export_manifest["rows"] == written
+
+
+def test_export_records_usage_events(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    written = export(root, tmp_path / "out", "train", run_id="ft-001")
+    assert (root / "usage" / "run_id=ft-001").is_dir()
+
+    import duckdb
+
+    pattern = str(root / "usage" / "*" / "*.parquet")
+    count = duckdb.sql(f"SELECT count(*) FROM read_parquet('{pattern}')").fetchone()[0]
+    assert count == written
+
+
+def test_export_refuses_salt_mismatch(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    with pytest.raises(SaltMismatchError):
+        export(root, tmp_path / "out", "train", run_id="ft-001", salt="different-salt")
+
+
+def test_freeze_eval_snapshots_rows(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    count = freeze(root, name="eval_v1")
+    assert count > 0
+    assert len(load_frozen(root, "eval_v1")) == count
+
+
+def test_frozen_eval_rows_are_excluded_from_exports(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    freeze(root, name="eval_v1")
+    frozen = load_frozen(root, "eval_v1")
+    exported = {r["row_key"] for r in select_rows(root, "train")} | {
+        r["row_key"] for r in select_rows(root, "test")
+    }
+    assert frozen & exported == set()
+
+
+def test_split_is_stable_when_catalog_grows(tmp_path):
+    """The central property: adding rows never moves an existing row."""
+    root = tmp_path / "catalog"
+    seed(root, count=200)
+    before = {r["row_key"]: "train" for r in select_rows(root, "train")}
+    before.update({r["row_key"]: "test" for r in select_rows(root, "test")})
+
+    extra = []
+    for index in range(200, 400):
+        src_key = f"src-late-{index}"
+        extra.append(
+            {
+                "row_key": f"row-late-{index}",
+                "src_key": src_key,
+                "split_key": src_key,
+                "src_lang": "en",
+                "tgt_lang": "fa",
+                "src_text": f"late {index}",
+                "tgt_text": f"late target {index}",
+                "domain": "math",
+                "source_instance": "b",
+                "source_id": f"{index}:0",
+                "source_doc": str(index),
+                "source_sha256": "",
+                "created_at": "2026-09-01T12:00:00+00:00",
+                "ingest_run": "run-2",
+                "curation_note": "",
+                "pipeline_version": "",
+                "gate_reason": "approved",
+            }
+        )
+    append_rows(root, "run-2", extra)
+
+    after = {r["row_key"]: "train" for r in select_rows(root, "train")}
+    after.update({r["row_key"]: "test" for r in select_rows(root, "test")})
+
+    for row_key, split in before.items():
+        assert after[row_key] == split, f"{row_key} moved from {split} to {after[row_key]}"
+
+
+def test_main_exports_train(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    out = tmp_path / "out"
+    code = main(
+        ["--catalog", str(root), "--out", str(out), "--split", "train", "--run-id", "ft-002"]
+    )
+    assert code == 0
+    assert (out / "train.jsonl").is_file()

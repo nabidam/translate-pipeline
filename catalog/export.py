@@ -1,0 +1,162 @@
+"""Emit fine-tuning files and record what was used.
+
+Splits are computed here, never read from storage. Frozen eval rows are
+subtracted from both sides because an explicit list must beat the hash
+function.
+
+This is the only module that writes usage events.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from catalog.freeze_eval import load_frozen
+from catalog.split import split_of
+from catalog.store import (
+    CatalogError,
+    append_usage,
+    catalog_lock,
+    read_manifest,
+    read_rows,
+    utc_now_iso,
+)
+
+EXPORT_FIELDS = (
+    "row_key",
+    "src_key",
+    "src_lang",
+    "tgt_lang",
+    "src_text",
+    "tgt_text",
+    "domain",
+)
+
+
+class SaltMismatchError(CatalogError):
+    """Configured salt differs from the stored one, which would reshuffle splits."""
+
+
+def select_rows(root, split, domain=None, tgt_lang=None, salt=None, frozen_name="eval_v1"):
+    """Return catalog rows on the requested side, minus the frozen eval set."""
+    manifest = read_manifest(root)
+    effective_salt = manifest["salt"] if salt is None else salt
+    if effective_salt != manifest["salt"]:
+        raise SaltMismatchError(
+            f"configured salt {effective_salt!r} differs from the catalog's "
+            f"{manifest['salt']!r}; exporting would reshuffle every split"
+        )
+    test_bp = manifest["test_bp"]
+    frozen = load_frozen(root, frozen_name)
+
+    selected = []
+    for record in read_rows(root).to_pylist():
+        if record["row_key"] in frozen:
+            continue
+        if domain is not None and record["domain"] != domain:
+            continue
+        if tgt_lang is not None and record["tgt_lang"] != tgt_lang:
+            continue
+        if split_of(record["split_key"], effective_salt, test_bp) == split:
+            selected.append(record)
+    return selected
+
+
+def export(
+    root,
+    out_dir,
+    split,
+    run_id,
+    model_tag="",
+    domain=None,
+    tgt_lang=None,
+    salt=None,
+    record_usage=True,
+):
+    """Write `<split>.jsonl` plus a manifest; return the row count."""
+    rows = select_rows(root, split, domain=domain, tgt_lang=tgt_lang, salt=salt)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    target = out_dir / f"{split}.jsonl"
+    with target.open("w", encoding="utf-8") as handle:
+        for record in rows:
+            payload = {field: record[field] for field in EXPORT_FIELDS}
+            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+    used_at = utc_now_iso()
+    (out_dir / "export_manifest.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "split": split,
+                "rows": len(rows),
+                "salt": read_manifest(root)["salt"],
+                "domain": domain,
+                "tgt_lang": tgt_lang,
+                "model_tag": model_tag,
+                "exported_at": used_at,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    if record_usage and rows:
+        append_usage(
+            root,
+            run_id,
+            [
+                {
+                    "row_key": record["row_key"],
+                    "run_id": run_id,
+                    "purpose": split,
+                    "used_at": used_at,
+                    "model_tag": model_tag,
+                }
+                for record in rows
+            ],
+        )
+    return len(rows)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Export a split for fine-tuning.")
+    parser.add_argument("--catalog", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--split", required=True, choices=["train", "test"])
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--model-tag", default="")
+    parser.add_argument("--domain", default=None)
+    parser.add_argument("--tgt-lang", default=None)
+    parser.add_argument("--salt", default=None)
+    parser.add_argument(
+        "--accept-split-regeneration",
+        action="store_true",
+        help="allow a salt differing from the catalog's (reshuffles every split)",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        with catalog_lock(args.catalog):
+            count = export(
+                args.catalog,
+                args.out,
+                args.split,
+                run_id=args.run_id,
+                model_tag=args.model_tag,
+                domain=args.domain,
+                tgt_lang=args.tgt_lang,
+                salt=None if args.accept_split_regeneration else args.salt,
+            )
+    except CatalogError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"exported {count} {args.split} rows to {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
