@@ -3,6 +3,7 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -14,7 +15,13 @@ from catalog.ingest import (
     main,
     parse_instance,
 )
-from catalog.store import existing_row_keys, init_catalog, read_manifest, read_rows
+from catalog.store import (
+    IngestRunExistsError,
+    existing_row_keys,
+    init_catalog,
+    read_manifest,
+    read_rows,
+)
 
 
 def write_csv(path, rows):
@@ -191,6 +198,69 @@ def test_default_ingest_run_is_collision_resistant():
     assert first != second
     assert all(ch.isalnum() or ch in "-_" for ch in first)
     assert all(ch.isalnum() or ch in "-_" for ch in second)
+
+
+def test_ingest_rejects_reused_ingest_run(tmp_path):
+    """Finding 2: an explicit --ingest-run reuse must fail loudly, not
+    silently delete the prior run's rows."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    ingest(root, [spec], "run-1")
+
+    other = instance(
+        tmp_path,
+        "b",
+        [{"id": "2:0", "en": "second", "fa": "دوم", "domain": "math"}],
+    )
+    with pytest.raises(IngestRunExistsError):
+        ingest(root, [other], "run-1")
+
+    assert read_rows(root).num_rows == 1
+
+
+def test_main_init_on_existing_catalog_fails_and_preserves_rows(tmp_path):
+    """Finding 1: `--init` on an existing catalog must not regenerate the
+    salt or wipe the ingest history -- reachable by copy-pasting the
+    operator guide's "Creating a catalog" block a second time."""
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-one",
+        ]
+    )
+    assert code == 0
+    original_manifest = read_manifest(root)
+
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-two",
+        ]
+    )
+    assert code != 0
+    after = read_manifest(root)
+    assert after["salt"] == original_manifest["salt"] == "salt-one"
+    assert after["ingest_runs"] == original_manifest["ingest_runs"]
+    assert read_rows(root).num_rows == 1
 
 
 def test_main_rejects_unknown_language(tmp_path):

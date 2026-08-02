@@ -26,6 +26,7 @@ from catalog.store import (
     CatalogError,
     append_rows,
     catalog_lock,
+    check_ingest_run_available,
     check_normalizer_version,
     existing_row_keys,
     init_catalog,
@@ -86,6 +87,10 @@ def ingest(root, instances, ingest_run, filename=DEFAULT_FILENAME):
     """Append rows not already present; return per-instance statistics."""
     manifest = read_manifest(root)
     check_normalizer_version(manifest)
+    # Fail before reading any CSVs: append_rows enforces this too, but
+    # checking here avoids doing all the instance parsing work only to
+    # discover the run id is already taken.
+    check_ingest_run_available(root, ingest_run)
 
     pre_existing = existing_row_keys(root)
     seen = set(pre_existing)

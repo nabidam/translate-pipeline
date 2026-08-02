@@ -261,13 +261,46 @@ break the catalog. Mitigations:
 
 **Interrupted ingest.** Write to `rows/.tmp-<run>/` and `os.replace` into the
 final partition directory on success. A crash leaves a `.tmp-` directory that
-readers ignore and the next run removes. A half-written partition is never
-visible.
+readers ignore (the read glob is `*=*/*.parquet`, which only matches a real
+`key=value` partition directory — duckdb's `*` also matches dot-prefixed
+names, so a looser `*/*.parquet` glob would have picked the staging directory
+up too). A half-written partition is never visible to a reader.
+
+A crashed write is only auto-removed if the exact same `ingest_run` id is
+retried before the partition was ever finalized — `_write_partition` rmtree's
+its own `.tmp-<value>` before rewriting it. Because ids default to a random
+suffix and an explicit reuse of an id that already has a finalized partition
+is now a hard error (see "Ingest-run reuse" below), a `.tmp-` directory left
+by a crash under a *different* id (the common case) is not cleaned up by any
+later run. `catalog verify` reports these as leftover staging directories so
+an interrupted ingest stays visible to an operator instead of accumulating
+silently; removing them is a manual, deliberate action.
+
+**Ingest-run reuse.** `append_rows` refuses an `ingest_run` id that already
+has a partition on disk or an entry in the manifest's `ingest_runs`, raising
+`IngestRunExistsError`. This is not idempotence protection — idempotence
+already comes from `existing_row_keys` deduping incoming rows before they
+reach `append_rows` — it exists because a second write under an id that was
+already finalized would, after that dedup, contain only the handful of
+genuinely new rows, and `_write_partition`'s replace semantics would delete
+every row the first write under that id produced. The default id is
+random-suffixed and effectively collision-free; this only fires on an
+explicit `--ingest-run` reuse, which must fail loudly rather than silently
+drop data.
+
+**Catalog re-init.** `init_catalog` refuses to run against a root that
+already has a `manifest.json`, raising `CatalogExistsError`. The salt is
+baked into every row's train/test bucket
+(`sha256(f"{salt}:{src_key}")[:8] % 10000`); regenerating it in place would
+silently reshuffle every existing row's split while leaving the `rows/`
+partitions untouched, and would erase `ingest_runs` history. There is no
+in-place re-init; starting over means removing the catalog directory first.
 
 **Manifest / data divergence.** A `catalog verify` command checks that
 partition directories match manifest runs, row counts agree, no `row_key`
-appears in two partitions, and every `usage.row_key` exists in `rows`. Runs in
-CI and after every ingest.
+appears in two partitions, every `usage.row_key` exists in `rows`, and no
+`.tmp-` staging directory is left over from an interrupted write. Runs in CI
+and after every ingest.
 
 **Concurrent ingest.** The single-writer assumption is enforced with `flock` on
 `catalog/.lock`. A second aggregator fails loudly instead of interleaving

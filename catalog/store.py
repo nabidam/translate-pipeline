@@ -69,13 +69,37 @@ class CatalogLockedError(CatalogError):
     """Another process holds the catalog write lock."""
 
 
+class CatalogExistsError(CatalogError):
+    """`init_catalog` was called against a root that already has a manifest."""
+
+
+class IngestRunExistsError(CatalogError):
+    """An `ingest_run` id was reused; the prior partition would be destroyed."""
+
+
 def utc_now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
 def init_catalog(root, salt, test_bp):
-    """Create the catalog layout and manifest; return the manifest."""
+    """Create the catalog layout and manifest; return the manifest.
+
+    Refuses to run against a root that already has a manifest: overwriting it
+    would mint a new salt, and the salt is baked into every row's train/test
+    bucket (`sha256(f"{salt}:{src_key}")[:8] % 10000`). Re-initialising in
+    place would silently reshuffle every existing row's split while leaving
+    all prior `rows/` partitions on disk, and would wipe `ingest_runs`
+    history along with it.
+    """
     root = Path(root)
+    if (root / "manifest.json").is_file():
+        raise CatalogExistsError(
+            f"catalog already exists at {root}; re-initialising would "
+            "regenerate the salt and reshuffle every row's train/test split, "
+            "and would erase the ingest history. Drop --init to add data to "
+            "the existing catalog, or remove the catalog directory first if "
+            "you really mean to start over."
+        )
     (root / "rows").mkdir(parents=True, exist_ok=True)
     (root / "usage").mkdir(parents=True, exist_ok=True)
     (root / "rejects").mkdir(parents=True, exist_ok=True)
@@ -135,12 +159,18 @@ def catalog_lock(root):
 
 
 def _write_partition(root, table_dir, partition_key, partition_value, records, schema):
-    """Write one partition atomically, replacing any prior partition of the same
-    key; return the number of rows written.
+    """Write one partition atomically; return the number of rows written.
 
-    This REPLACE semantic is correct for the rows table: re-running an ingest
-    with the same ingest_run is meant to overwrite that run's rows (idempotence).
-    It is wrong for logs that must never lose history — see `_append_partition`.
+    This REPLACES any existing directory at the target partition path. That
+    is NOT an idempotence mechanism: callers (`append_rows`) already dedup
+    incoming records against `existing_row_keys` before calling this, so a
+    second call under a partition value that was already written would only
+    contain the handful of genuinely new rows -- and replacing the directory
+    with just those rows would destroy every row from the first call. Callers
+    MUST guarantee the partition value is unused before calling this; see
+    `check_ingest_run_available`, which `append_rows` calls for that reason.
+    The replace-on-write behavior exists only to make a retried write of the
+    *same* partition value, before anything else observed it, safe to retry.
     """
     if not records:
         return 0
@@ -161,12 +191,14 @@ def _write_partition(root, table_dir, partition_key, partition_value, records, s
 def _append_partition(root, table_dir, partition_key, partition_value, records, schema):
     """Add a new part file to a partition without disturbing existing part files.
 
-    Unlike `_write_partition` (which replaces a whole partition directory — the
-    correct behavior for re-running an ingest run), this is for append-only logs:
-    usage events must accumulate across every write under the same partition
-    key, so exporting train and then test under the same run_id must not erase
-    the first export's events. Each part file is still written via a
-    tmp-then-`os.replace` so a crash cannot leave a half-written part visible.
+    Unlike `_write_partition` (which replaces a whole partition directory),
+    this is for append-only logs: usage events must accumulate across every
+    write under the same partition key, so exporting train and then test
+    under the same run_id must not erase the first export's events. Each part
+    file is staged under a name that does NOT end in `.parquet` (so a reader
+    globbing `*.parquet` can never pick up a half-written file even though
+    duckdb's `*` also matches dot-prefixed names) and moved into place with
+    `os.replace`, so a crash cannot leave a half-written part visible.
     """
     if not records:
         return 0
@@ -185,13 +217,51 @@ def _append_partition(root, table_dir, partition_key, partition_value, records, 
         next_index = max(indices) + 1
 
     columns = {name: [record.get(name) for record in records] for name in schema.names}
-    tmp = final / f".tmp-part-{next_index}.parquet"
+    # The staging name must NOT end in `.parquet`: duckdb's glob `*` matches
+    # dot-prefixed names too, so a name like `.tmp-part-N.parquet` would still
+    # be picked up by a `*.parquet` read glob if a reader raced this write.
+    tmp = final / f"part-{next_index}.parquet.tmp"
     pq.write_table(pa.table(columns, schema=schema), tmp)
     os.replace(tmp, final / f"part-{next_index}.parquet")
     return len(records)
 
 
+def check_ingest_run_available(root, ingest_run):
+    """Refuse an `ingest_run` id that was already used.
+
+    `_write_partition` replaces whatever directory already sits at the
+    target partition path. Because `existing_row_keys` already dedups
+    previously-stored rows out of the records passed to a second call, that
+    replace would keep only the newly-added rows and silently delete every
+    row the first call under this id wrote. The default id
+    (`_default_ingest_run`) is random per run and effectively never
+    collides; this only fires on an explicit `--ingest-run` reuse, which
+    must be a loud error rather than a silent partial data loss.
+    """
+    root = Path(root)
+    partition_dir = root / "rows" / f"ingest_run={ingest_run}"
+    if partition_dir.is_dir():
+        raise IngestRunExistsError(
+            f"ingest_run {ingest_run!r} already has a partition on disk at "
+            f"{partition_dir}; reusing it would delete those rows and keep "
+            "only the newly added ones. Choose a new --ingest-run id."
+        )
+    manifest_path = root / "manifest.json"
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        known_runs = {
+            entry.get("ingest_run") for entry in manifest.get("ingest_runs", [])
+        }
+        if ingest_run in known_runs:
+            raise IngestRunExistsError(
+                f"ingest_run {ingest_run!r} is already recorded in the "
+                "manifest; reusing it would risk destroying that run's rows. "
+                "Choose a new --ingest-run id."
+            )
+
+
 def append_rows(root, ingest_run, records):
+    check_ingest_run_available(root, ingest_run)
     return _write_partition(
         root, "rows", "ingest_run", ingest_run, records, ROWS_SCHEMA
     )
@@ -202,11 +272,19 @@ def append_usage(root, run_id, records):
 
 
 def _parquet_glob(root, table_dir):
-    """Return a glob for a table, or None when it holds no partitions yet."""
+    """Return a glob for a table, or None when it holds no partitions yet.
+
+    Must use `*=*/*.parquet`, not `*/*.parquet`: duckdb's `*` matches
+    dot-prefixed names, so the looser pattern would also match a leftover
+    `.tmp-<value>/part-0.parquet` staging directory from an interrupted
+    ingest (see `_write_partition`) -- pulling half-committed or truncated
+    rows into every read. `*=*` only matches a real `key=value` partition
+    directory, never a `.tmp-` one.
+    """
     base = Path(root) / table_dir
     if not base.is_dir() or not any(base.glob("*=*/*.parquet")):
         return None
-    return str(base / "*" / "*.parquet")
+    return str(base / "*=*" / "*.parquet")
 
 
 def read_rows(root):
@@ -266,5 +344,21 @@ def verify(root):
         problems.append(f"partition {missing} on disk is absent from the manifest")
     for missing in sorted(manifest_runs - disk_runs):
         problems.append(f"manifest run {missing} has no partition on disk")
+
+    for table_dir in ("rows", "usage"):
+        base = Path(root) / table_dir
+        if not base.is_dir():
+            continue
+        for tmp_dir in sorted(base.glob(".tmp-*")):
+            problems.append(
+                f"leftover staging directory {tmp_dir} from an interrupted "
+                "write; readers ignore it, but it will never be cleaned up "
+                "on its own -- remove it by hand once you've confirmed the "
+                "corresponding ingest did not complete"
+            )
+        for tmp_file in sorted(base.glob("*/*.parquet.tmp")):
+            problems.append(
+                f"leftover staging file {tmp_file} from an interrupted write"
+            )
 
     return problems

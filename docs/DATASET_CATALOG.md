@@ -28,6 +28,12 @@ uv run python -m catalog.ingest \
 
 Record the salt. Changing it reshuffles every split.
 
+`--init` only works once: if `manifest.json` already exists at `--catalog`,
+it fails with a non-zero exit code and leaves the existing salt, rows, and
+ingest history untouched instead of silently regenerating the salt in place.
+Running the block above a second time against the same `--catalog` path is a
+mistake, not a way to add more data — use "Adding data" below for that.
+
 ## Adding data
 
 ```bash
@@ -37,8 +43,13 @@ uv run python -m catalog.ingest \
   --instance biology=/srv/qp-biology
 ```
 
-Re-running against unchanged inputs is a no-op. Rows already present are
-counted as `dup_existing` and skipped.
+Re-running against unchanged inputs is a no-op *as long as you omit
+`--ingest-run` or pass a fresh one*: rows already present are counted as
+`dup_existing` and skipped. Idempotence comes from that dedup, not from
+partition replacement — do NOT pass the same `--ingest-run` id twice on
+purpose. Reusing an id that already has a partition on disk or a manifest
+entry fails loudly (non-zero exit, no rows touched) instead of silently
+deleting that run's previously-written rows.
 
 ## Language pairs
 
@@ -86,8 +97,11 @@ by creating `eval_v2`.
 ```bash
 uv run python -c "
 import duckdb
-rows = '/srv/catalog/rows/*/*.parquet'
-usage = '/srv/catalog/usage/*/*.parquet'
+# Use '*=*/*.parquet', not '*/*.parquet': duckdb's '*' also matches
+# dot-prefixed names, so the looser pattern can pick up a leftover
+# '.tmp-<run>/' staging directory from an interrupted ingest.
+rows = '/srv/catalog/rows/*=*/*.parquet'
+usage = '/srv/catalog/usage/*=*/*.parquet'
 print(duckdb.sql(f'''
   SELECT r.domain, r.tgt_lang, count(*) AS never_used
   FROM read_parquet(\"{rows}\") r
@@ -111,6 +125,14 @@ problems = verify(Path('/srv/catalog'))
 print('\n'.join(problems) if problems else 'healthy')
 "
 ```
+
+Besides duplicate `row_key`s, orphan usage events, and manifest/disk
+divergence, `verify` also reports leftover `.tmp-` staging directories from
+an ingest that crashed after writing rows but before the final
+`os.replace`. Readers already ignore these, but they are not cleaned up
+automatically unless the exact same `--ingest-run` id is retried, so treat a
+report here as a signal to investigate and remove the stale directory by
+hand.
 
 ## Known limitations
 

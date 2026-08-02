@@ -6,10 +6,16 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 from catalog.identity import NORMALIZER_VERSION
 from catalog.store import (
+    CatalogExistsError,
     CatalogLockedError,
+    IngestRunExistsError,
     NormalizerVersionError,
+    ROWS_SCHEMA,
     append_rows,
     append_usage,
     catalog_lock,
@@ -200,6 +206,108 @@ def test_verify_detects_duplicate_row_key_across_partitions(tmp_path):
     append_rows(tmp_path, "run-2", [make_row("dup")])
     problems = verify(tmp_path)
     assert any("duplicate row_key" in p for p in problems)
+
+
+def test_init_catalog_refuses_when_manifest_already_exists(tmp_path):
+    """Finding 1: re-running --init must not regenerate the salt in place.
+
+    A fresh salt changes every row's train/test bucket
+    (sha256(f"{salt}:{src_key}")[:8] % 10000), so re-initialising an existing
+    catalog would silently reshuffle every split while leaving the old rows/
+    partitions on disk and wiping the ingest history.
+    """
+    init_catalog(tmp_path, salt="original-salt", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1")])
+    manifest = read_manifest(tmp_path)
+    manifest["ingest_runs"].append({"ingest_run": "run-1", "new_rows": 1})
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(CatalogExistsError):
+        init_catalog(tmp_path, salt="different-salt", test_bp=500)
+
+    # Original salt and rows must survive the failed re-init untouched.
+    after = read_manifest(tmp_path)
+    assert after["salt"] == "original-salt"
+    assert after["ingest_runs"][0]["ingest_run"] == "run-1"
+    assert read_rows(tmp_path).num_rows == 1
+
+
+def test_append_rows_rejects_reused_ingest_run_recorded_in_manifest(tmp_path):
+    """Finding 2: reusing an ingest_run id must not destroy the prior partition.
+
+    `existing_row_keys` already dedups previously-stored rows out of
+    incoming records, so a second call under the same ingest_run would only
+    contain the new rows -- and `_write_partition`'s replace would delete
+    the originals rather than "overwrite" them.
+    """
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row(f"k{i}") for i in range(5)])
+    manifest = read_manifest(tmp_path)
+    manifest["ingest_runs"].append({"ingest_run": "run-1", "new_rows": 5})
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(IngestRunExistsError):
+        append_rows(tmp_path, "run-1", [make_row("k-new")])
+
+    assert read_rows(tmp_path).num_rows == 5
+
+
+def test_append_rows_rejects_reused_ingest_run_on_disk_only(tmp_path):
+    """Same as above, but the partition exists on disk with no manifest entry
+    yet (e.g. an ingest that wrote rows but crashed before the manifest
+    write) -- the disk check alone must still catch the reuse."""
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1")])
+
+    with pytest.raises(IngestRunExistsError):
+        append_rows(tmp_path, "run-1", [make_row("k2")])
+
+    assert read_rows(tmp_path).num_rows == 1
+
+
+def test_read_rows_ignores_leftover_tmp_staging_directory(tmp_path):
+    """Finding 3a/3b: `_parquet_glob`'s `*/*.parquet` pattern let duckdb's `*`
+    match dot-prefixed staging dirs from an interrupted ingest, so a leftover
+    `.tmp-<run>/part-0.parquet` polluted every read."""
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1")])
+
+    tmp_dir = tmp_path / "rows" / ".tmp-run-2"
+    tmp_dir.mkdir()
+    pq.write_table(
+        pa.table(
+            {name: [make_row("k2")[name]] for name in ROWS_SCHEMA.names},
+            schema=ROWS_SCHEMA,
+        ),
+        tmp_dir / "part-0.parquet",
+    )
+
+    assert read_rows(tmp_path).num_rows == 1
+    assert existing_row_keys(tmp_path) == {"k1"}
+
+
+def test_verify_reports_leftover_tmp_staging_directory(tmp_path):
+    """Finding 3c: an interrupted ingest must be visible to an operator."""
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1")])
+    manifest = read_manifest(tmp_path)
+    manifest["ingest_runs"].append({"ingest_run": "run-1", "new_rows": 1})
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    tmp_dir = tmp_path / "rows" / ".tmp-run-2"
+    tmp_dir.mkdir()
+    pq.write_table(
+        pa.table(
+            {name: [make_row("k2")[name]] for name in ROWS_SCHEMA.names},
+            schema=ROWS_SCHEMA,
+        ),
+        tmp_dir / "part-0.parquet",
+    )
+
+    problems = verify(tmp_path)
+    assert any(
+        "leftover staging directory" in p and ".tmp-run-2" in p for p in problems
+    )
 
 
 def test_verify_detects_orphan_usage(tmp_path):

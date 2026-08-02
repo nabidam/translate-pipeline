@@ -72,11 +72,44 @@ def test_normalizer_version_is_one():
 def test_en_dedup_hash_is_pinned():
     """Guard: editing the shared normalizer invalidates every stored src_key.
 
-    If this fails, someone changed preprocess_translations.normalize_for_hash.
-    That is a pipeline migration (Chunk.source_hash) plus a catalog
-    `migrate --rehash`, not a routine edit. Do not update this constant to
-    make the test pass without doing both.
+    This asserts LITERAL hex digests, not a call to the normalizer itself --
+    `src_key_of` IS `source_gate.en_dedup_hash`, so comparing the two against
+    each other (as an earlier version of this test did) is tautological and
+    can never fail no matter how the normalizer changes.
+
+    If this test fails, someone changed
+    `preprocess_translations.normalize_for_hash` (directly, or indirectly
+    through a dependency such as the invisible-character stripping the spec
+    anticipates adding later). That is NOT a routine edit: every
+    `Chunk.source_hash` already persisted in the live pipeline database, and
+    every catalog `src_key` already written to `rows/`, was computed with the
+    old normalizer and is now wrong. Fixing it requires, in order: (1) a
+    `Chunk.source_hash` migration that rehashes the pipeline database, (2)
+    bumping `catalog.identity.NORMALIZER_VERSION`, and (3) running the
+    catalog's `migrate --rehash` to rewrite every stored `src_key`. Do NOT
+    just recompute these constants from the new implementation and paste them
+    in to make the test pass -- that silently defeats the guard.
     """
+    expected = {
+        "The quick brown fox jumps over the lazy dog.": (
+            "6d3412836adab14249a587c7bd2711524151c517a1b7d96b7440f6e91f374670"
+        ),
+        # Arabic yeh/kaf must fold to their Persian forms before hashing.
+        "كتاب ي": "259b3ad2420c8889e3c91d5bd47de3d67b5d77830aae07ead9d81f8e5d6d1178",
+        "کتاب ی": "259b3ad2420c8889e3c91d5bd47de3d67b5d77830aae07ead9d81f8e5d6d1178",
+        # Zero-width non-joiner inside a Persian word.
+        "می‌روم": "f2e4b1fc292a7d8f999d3566452c1d5d2d0651400066b64f33aed52ff5eb4419",
+        # Collapsing internal whitespace.
+        "Hello   World": "7b05f008ec2a71526c46c1094ad39fe3c7911d093770f7605bdf4b3038dc72f6",
+    }
+    for text, digest in expected.items():
+        assert src_key_of(text) == digest, (
+            f"src_key_of({text!r}) changed -- see this test's docstring "
+            "before touching the expected constants"
+        )
+
+    # Still exercise the behavioral guarantee that src_key_of IS the shared
+    # pipeline normalizer, so the two never drift apart from each other.
     assert src_key_of(
         "The quick brown fox jumps over the lazy dog."
     ) == source_gate.en_dedup_hash("The quick brown fox jumps over the lazy dog.")
