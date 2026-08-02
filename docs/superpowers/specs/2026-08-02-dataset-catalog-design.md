@@ -277,10 +277,18 @@ partitions.
 already screened by `export_translations.py`. Dropped at ingest, counted in the
 manifest, and sampled into `rejects/<run>.parquet` so drops stay auditable.
 
-**Salt change.** `export.py` refuses to run when the configured salt differs
-from the manifest salt unless `--accept-split-regeneration` is passed. This
-prevents the worst outcome: a quiet reshuffle moving previously-trained rows
-into test.
+**Salt change.** `export.py` raises `SaltMismatchError` when a caller passes a
+salt differing from the stored one. `--salt` is a pure assertion: pass it to
+verify the catalog is the one you think it is, omit it to use the stored salt.
+This prevents the worst outcome: a quiet reshuffle moving previously-trained
+rows into test.
+
+An earlier draft of this design gave export an `--accept-split-regeneration`
+escape hatch. It was removed during implementation: the flag discarded the
+operator's explicit salt, exported under the stored one anyway, and wrote a
+manifest asserting the stored salt had been used — so an operator who believed
+they had regenerated the split silently received the old one. Regenerating a
+split is a deliberate, separate operation, not a flag on the most-run command.
 
 ## Testing
 
