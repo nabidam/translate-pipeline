@@ -1,7 +1,6 @@
 import json
 import os
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -88,7 +87,9 @@ def test_export_writes_jsonl_and_manifest(tmp_path):
     assert written == len(lines)
     record = json.loads(lines[0])
     assert {"src_text", "tgt_text", "src_lang", "tgt_lang"} <= set(record)
-    export_manifest = json.loads((out / "export_manifest.json").read_text(encoding="utf-8"))
+    export_manifest = json.loads(
+        (out / "export_manifest.json").read_text(encoding="utf-8")
+    )
     assert export_manifest["run_id"] == "ft-001"
     assert export_manifest["salt"] == "salt-v1"
     assert export_manifest["rows"] == written
@@ -170,7 +171,9 @@ def test_split_is_stable_when_catalog_grows(tmp_path):
     after.update({r["row_key"]: "test" for r in select_rows(root, "test")})
 
     for row_key, split in before.items():
-        assert after[row_key] == split, f"{row_key} moved from {split} to {after[row_key]}"
+        assert after[row_key] == split, (
+            f"{row_key} moved from {split} to {after[row_key]}"
+        )
 
 
 def test_main_exports_train(tmp_path):
@@ -178,7 +181,16 @@ def test_main_exports_train(tmp_path):
     seed(root)
     out = tmp_path / "out"
     code = main(
-        ["--catalog", str(root), "--out", str(out), "--split", "train", "--run-id", "ft-002"]
+        [
+            "--catalog",
+            str(root),
+            "--out",
+            str(out),
+            "--split",
+            "train",
+            "--run-id",
+            "ft-002",
+        ]
     )
     assert code == 0
     assert (out / "train.jsonl").is_file()
@@ -233,7 +245,16 @@ def test_export_main_nonexistent_catalog_returns_error_not_traceback(tmp_path):
     missing = tmp_path / "does-not-exist"
     out = tmp_path / "out"
     code = main(
-        ["--catalog", str(missing), "--out", str(out), "--split", "train", "--run-id", "ft-004"]
+        [
+            "--catalog",
+            str(missing),
+            "--out",
+            str(out),
+            "--split",
+            "train",
+            "--run-id",
+            "ft-004",
+        ]
     )
     assert code == 1
 

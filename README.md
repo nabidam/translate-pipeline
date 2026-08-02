@@ -536,3 +536,14 @@ The focused suite maps the product acceptance criteria to these named checks:
 | AC-V8–V10 | `test_self_test_parser_boundary_has_deterministic_report_and_exit`, `test_cache_audit_bounds_chunks_and_reports_only_safe_identifiers`, `test_plain_operator_record_has_stable_order_and_meaning` |
 | AC-V11 | The literal-TeX/compiled-PDF limitation documented in this README. |
 | AC-V12 | The documented development verification sequence (`pytest`, both read-only dry runs, and `git diff --check`). |
+
+## Dataset catalog
+
+Aggregates fine-tuning data from multiple pipeline instances with stable
+train/test splits that never move as the corpus grows. See
+[docs/DATASET_CATALOG.md](docs/DATASET_CATALOG.md).
+
+```bash
+uv run python -m catalog.ingest --catalog /srv/catalog --instance physics=/srv/qp-physics
+uv run python -m catalog.export --catalog /srv/catalog --out ./ft-004 --split train --run-id ft-004
+```

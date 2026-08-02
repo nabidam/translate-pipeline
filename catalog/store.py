@@ -192,7 +192,9 @@ def _append_partition(root, table_dir, partition_key, partition_value, records, 
 
 
 def append_rows(root, ingest_run, records):
-    return _write_partition(root, "rows", "ingest_run", ingest_run, records, ROWS_SCHEMA)
+    return _write_partition(
+        root, "rows", "ingest_run", ingest_run, records, ROWS_SCHEMA
+    )
 
 
 def append_usage(root, run_id, records):

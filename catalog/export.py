@@ -38,7 +38,15 @@ class SaltMismatchError(CatalogError):
     """Configured salt differs from the stored one, which would reshuffle splits."""
 
 
-def select_rows(root, split, domain=None, tgt_lang=None, salt=None, frozen_name="eval_v1", _manifest=None):
+def select_rows(
+    root,
+    split,
+    domain=None,
+    tgt_lang=None,
+    salt=None,
+    frozen_name="eval_v1",
+    _manifest=None,
+):
     """Return catalog rows on the requested side, minus the frozen eval set.
 
     `_manifest`, when given, skips the extra `read_manifest` call — `export`
@@ -89,11 +97,15 @@ def export(
     """
     root = Path(root)
     if not root.is_dir():
-        raise CatalogError(f"no catalog directory at {root}; run `catalog.ingest --init` first")
+        raise CatalogError(
+            f"no catalog directory at {root}; run `catalog.ingest --init` first"
+        )
 
     with catalog_lock(root):
         manifest = read_manifest(root)
-        rows = select_rows(root, split, domain=domain, tgt_lang=tgt_lang, salt=salt, _manifest=manifest)
+        rows = select_rows(
+            root, split, domain=domain, tgt_lang=tgt_lang, salt=salt, _manifest=manifest
+        )
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 

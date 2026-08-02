@@ -3,12 +3,17 @@ import os
 import sys
 from pathlib import Path
 
-import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from catalog.identity import row_key_of, src_key_of
-from catalog.ingest import InstanceSpec, _default_ingest_run, ingest, main, parse_instance
+from catalog.ingest import (
+    InstanceSpec,
+    _default_ingest_run,
+    ingest,
+    main,
+    parse_instance,
+)
 from catalog.store import existing_row_keys, init_catalog, read_manifest, read_rows
 
 
@@ -43,7 +48,9 @@ def test_parse_instance_accepts_language_pair():
 def test_ingest_writes_new_rows(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
-    spec = instance(tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}])
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
     stats = ingest(root, [spec], "run-1")
     assert stats["a"].new == 1
     assert read_rows(root).num_rows == 1
@@ -65,7 +72,9 @@ def test_ingest_deduplicates_across_instances(tmp_path):
 def test_ingest_is_idempotent(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
-    spec = instance(tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}])
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
     ingest(root, [spec], "run-1")
     stats = ingest(root, [spec], "run-2")
     assert stats["a"].new == 0
@@ -78,7 +87,9 @@ def test_ingest_keeps_language_pairs_as_distinct_rows(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
     text = "shared source"
-    fa = instance(tmp_path, "fa-inst", [{"id": "1:0", "en": text, "fa": "متن", "domain": "math"}])
+    fa = instance(
+        tmp_path, "fa-inst", [{"id": "1:0", "en": text, "fa": "متن", "domain": "math"}]
+    )
     ar = instance(
         tmp_path,
         "ar-inst",
@@ -112,7 +123,9 @@ def test_ingest_drops_malformed_rows(tmp_path):
 def test_ingest_records_run_in_manifest(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
-    spec = instance(tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}])
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
     ingest(root, [spec], "run-1")
     runs = read_manifest(root)["ingest_runs"]
     assert len(runs) == 1
@@ -123,7 +136,9 @@ def test_ingest_records_run_in_manifest(tmp_path):
 def test_ingest_row_keys_match_identity_functions(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
-    spec = instance(tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}])
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
     ingest(root, [spec], "run-1")
     expected_src = src_key_of("hello")
     assert existing_row_keys(root) == {row_key_of(expected_src, "en", "fa")}
@@ -132,7 +147,9 @@ def test_ingest_row_keys_match_identity_functions(tmp_path):
 def test_ingest_stamps_provenance(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
-    spec = instance(tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}])
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
     ingest(root, [spec], "run-1")
     record = read_rows(root).to_pylist()[0]
     assert record["source_instance"] == "a"
@@ -150,10 +167,13 @@ def test_main_initialises_and_ingests(tmp_path):
     )
     code = main(
         [
-            "--catalog", str(root),
-            "--instance", f"a={directory}",
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
             "--init",
-            "--salt", "salt-v1",
+            "--salt",
+            "salt-v1",
         ]
     )
     assert code == 0
@@ -181,7 +201,5 @@ def test_main_rejects_unknown_language(tmp_path):
         directory / "final_translations.csv",
         [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
     )
-    code = main(
-        ["--catalog", str(root), "--instance", f"a={directory}:en:klingon"]
-    )
+    code = main(["--catalog", str(root), "--instance", f"a={directory}:en:klingon"])
     assert code != 0

@@ -57,7 +57,9 @@ def test_invalid_test_bp_raises(bad_bp):
 
 @settings(max_examples=200)
 @given(
-    keys=st.lists(st.text(min_size=1, max_size=40), min_size=2, max_size=30, unique=True),
+    keys=st.lists(
+        st.text(min_size=1, max_size=40), min_size=2, max_size=30, unique=True
+    ),
     salt=st.text(min_size=1, max_size=10),
 )
 def test_split_is_order_independent(keys, salt):

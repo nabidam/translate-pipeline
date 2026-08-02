@@ -150,9 +150,7 @@ def ingest(root, instances, ingest_run, filename=DEFAULT_FILENAME):
             "ingest_run": ingest_run,
             "at": created_at,
             "new_rows": len(records),
-            "instances": {
-                name: vars(counters) for name, counters in stats.items()
-            },
+            "instances": {name: vars(counters) for name, counters in stats.items()},
         }
     )
     write_manifest(root, manifest)
@@ -179,7 +177,9 @@ def _default_ingest_run():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Ingest instance CSVs into the catalog.")
+    parser = argparse.ArgumentParser(
+        description="Ingest instance CSVs into the catalog."
+    )
     parser.add_argument("--catalog", required=True, type=Path)
     parser.add_argument(
         "--instance",

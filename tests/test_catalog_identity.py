@@ -77,9 +77,8 @@ def test_en_dedup_hash_is_pinned():
     `migrate --rehash`, not a routine edit. Do not update this constant to
     make the test pass without doing both.
     """
-    assert (
-        src_key_of("The quick brown fox jumps over the lazy dog.")
-        == source_gate.en_dedup_hash("The quick brown fox jumps over the lazy dog.")
-    )
+    assert src_key_of(
+        "The quick brown fox jumps over the lazy dog."
+    ) == source_gate.en_dedup_hash("The quick brown fox jumps over the lazy dog.")
     # Persian normalization must fold Arabic yeh/kaf to Persian forms.
     assert src_key_of("كتاب ي") == src_key_of("کتاب ی")

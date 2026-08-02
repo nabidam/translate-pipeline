@@ -54,7 +54,12 @@ def freeze(root, name="eval_v1", domain=None):
 
     path.write_text(
         json.dumps(
-            {"name": name, "salt": salt, "test_bp": test_bp, "row_keys": sorted(row_keys)},
+            {
+                "name": name,
+                "salt": salt,
+                "test_bp": test_bp,
+                "row_keys": sorted(row_keys),
+            },
             indent=2,
         ),
         encoding="utf-8",
