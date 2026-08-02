@@ -159,6 +159,86 @@ def advisory_flags(text: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# backend preflight
+# ---------------------------------------------------------------------------
+
+
+def backend_probe(backend: str) -> dict:
+    """Report whether ``backend``'s optional dependency imports HERE.
+
+    Module-level so it can be submitted to the process pool: workers are started
+    with `spawn`, which launches a fresh `sys.executable`, so the interpreter
+    that must import the backend is NOT necessarily the one the user tested on
+    the command line (`uv run --with ...`, an activated venv whose python is not
+    the project venv, a PYTHONPATH that only the parent shell had).
+    """
+    info = {"backend": backend, "executable": sys.executable, "ok": True, "error": None}
+    try:
+        if backend == "pymupdf4llm":
+            import pymupdf4llm  # noqa: F401
+        elif backend == "docling":
+            from docling.document_converter import DocumentConverter  # noqa: F401
+    except Exception as e:
+        info["ok"] = False
+        info["error"] = f"{type(e).__name__}: {e}"
+    return info
+
+
+def preflight_backends(source_cfg: dict, jobs: int) -> None:
+    """Fail fast when a configured backend cannot be imported where it runs.
+
+    Without this a missing optional dependency produces one RuntimeError per
+    document and a summary reporting zero approved chunks — a result that looks
+    like a corpus verdict but is only a broken environment.
+    """
+    needed = []
+    extractor = source_cfg.get("extractor", "plain")
+    if extractor != "plain":
+        needed.append(extractor)
+    fallback = source_cfg.get("extraction_fallback", {}) or {}
+    if fallback.get("enabled", True):
+        fb = fallback.get("backend", "pymupdf4llm")
+        if fb != "plain" and fb not in needed:
+            needed.append(fb)
+    if not needed:
+        return
+
+    for backend in needed:
+        here = backend_probe(backend)
+        # Probe a real worker too: the pool interpreter is what actually runs
+        # the extraction, and it can differ from this one.
+        there = here
+        if jobs > 1:
+            with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as ex:
+                there = ex.submit(backend_probe, backend).result()
+
+        if here["ok"] and there["ok"]:
+            continue
+        required = backend == extractor
+        where = "this process" if not here["ok"] else "the worker processes"
+        detail = here["error"] if not here["ok"] else there["error"]
+        message = (
+            f"backend '{backend}' is not importable in {where}: {detail}\n"
+            f"  this interpreter : {here['executable']}\n"
+            f"  worker interpreter: {there['executable']}\n"
+            f"  VIRTUAL_ENV      : {os.environ.get('VIRTUAL_ENV', '(unset)')}"
+        )
+        if here["ok"] and not there["ok"]:
+            message += (
+                "\n  Workers are started with spawn, so they re-launch the "
+                "interpreter above rather than inheriting this process's "
+                "imports. Install the package into THAT interpreter's "
+                "environment (uv add pymupdf4llm / uv sync), not with a "
+                "one-off `uv run --with`."
+            )
+        if required:
+            raise SystemExit(f"ERROR: {message}")
+        # Only the fallback needs it: the run is still valid, the fallback just
+        # cannot fire. Never abort a plain run over an optional dependency.
+        print(f"WARNING: {message}\n  extraction_fallback cannot run; continuing.")
+
+
+# ---------------------------------------------------------------------------
 # config / discovery — mirrors pdf_ingester
 # ---------------------------------------------------------------------------
 
@@ -539,10 +619,15 @@ def run(args) -> dict:
         source_cfg["extractor"] = args.extractor
     domain_dirs = dict(source_cfg.get("domain_dirs", {}))
 
+    preflight_backends(source_cfg, args.jobs)
+
     mapped, unmapped = discover(root, domain_dirs)
     if args.limit:
         mapped = mapped[: args.limit]
-    print(f"root={root}  mapped_pdfs={len(mapped)}  unmapped_dirs={unmapped or '{}'}")
+    print(
+        f"root={root}  extractor={source_cfg.get('extractor', 'plain')}  "
+        f"mapped_pdfs={len(mapped)}  unmapped_dirs={unmapped or '{}'}"
+    )
 
     out_dir = Path(args.out_dir)
     (out_dir / "docs").mkdir(parents=True, exist_ok=True)
