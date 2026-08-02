@@ -1439,11 +1439,10 @@ def test_export_records_usage_events(tmp_path):
     seed(root)
     written = export(root, tmp_path / "out", "train", run_id="ft-001")
     assert (root / "usage" / "run_id=ft-001").is_dir()
-    from catalog.store import _parquet_glob
 
     import duckdb
 
-    pattern = _parquet_glob(root, "usage")
+    pattern = str(root / "usage" / "*" / "*.parquet")
     count = duckdb.sql(f"SELECT count(*) FROM read_parquet('{pattern}')").fetchone()[0]
     assert count == written
 
