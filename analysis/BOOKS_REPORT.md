@@ -96,23 +96,12 @@ chunks (`"x0 = x(0) = A sin(ωn0 + ϕ)"`, `"n=1\nEn"`, `"ANTENNA THEORY"`) are
 precisely the population that comes back as untranslated echoes and is dropped
 in postprocess — the standards corpus's 87% reject mode, in miniature.
 
-`pymupdf4llm` fixes this for those books, measured with `--compare-extractors`:
-
-| book | backend | chunks | approved chunks | approved dense chars | flagged approved |
-|---|---|---|---|---|---|
-| Eng. Vibration | plain | 3,044 | 2,770 | 1,025,290 | 767 |
-| Eng. Vibration | pymupdf4llm | 7,360 | **382** | 1,011,860 | **36** |
-| Probability Models | plain | 1,425 | 1,299 | 1,170,441 | 397 |
-| Probability Models | pymupdf4llm | 9,697 | **550** | **1,205,416** | **120** |
-| Database Internals | plain | 363 | 301 | 530,489 | 2 |
-| Database Internals | pymupdf4llm | 531 | 319 | **612,230** | 24 |
-
-Same text volume retained, ~7x fewer translation units, far less junk. But
-`source.extractor` is `plain` and the fallback only triggers at explosion ≥ 0.5,
-which these books never reach — so as configured today the pipeline takes the
-worse path on exactly the books that need the better one. (Reported, not
-changed: switching the default is the article/thesis regression question that
-`analysis/REPORT.md` leaves open.)
+`pymupdf4llm` fixes this. See the full corpus comparison in the next section.
+Note that `source.extractor` is `plain` and the fallback only triggers at
+explosion ≥ 0.5, which these books never reach — so as configured today the
+pipeline takes the worse path on exactly the books that need the better one.
+(Reported, not changed: switching the default is the article/thesis regression
+question that `analysis/REPORT.md` leaves open.)
 
 ### 4. `repeated_character_run` false-positives on ligature-rendered radicals
 
@@ -122,6 +111,58 @@ ligatures (`H ¼ C1 ni L ﬃﬃﬃﬃﬃﬃﬃﬃﬃﬃﬃﬃﬃﬃﬃﬃ D2 þ 
 `filters.repetition_filter.max_repeated_char_run`. Low volume, and it is a
 threshold/config matter rather than a code one, but it is a *quality* loss, not
 a junk rejection.
+
+## `plain` vs `pymupdf4llm`, whole sample corpus
+
+Both backends run over the same 9 documents
+(`--out-dir scripts/out/books` and `scripts/out/books-md`). Per-document,
+plain/markdown:
+
+| domain | chunks | approved chunks | approved dense chars | median approved chunk | approved <100 chars | flagged approved | seconds |
+|---|---|---|---|---|---|---|---|
+| aerospace | 388 / 1,382 | 364 / 200 | 568,510 / 565,568 | 2,064 / 3,815 | 22 / 14 | 41 / 16 | 3 / 60 |
+| computer science | 363 / 531 | 301 / 319 | 530,489 / 612,230 | 2,162 / 3,395 | 1 / 25 | 2 / 24 | 3 / 46 |
+| earth & environmental | 273 / 817 | 244 / 293 | 531,089 / 501,727 | 2,711 / 2,800 | 2 / 10 | 7 / 15 | 3 / 41 |
+| electrical | 1,122 / 13,457 | 1,098 / 794 | 1,765,337 / 1,727,793 | 1,842 / 3,661 | 9 / 162 | 247 / 163 | 10 / 445 |
+| energy | 11 / 12 | 11 / 7 | 24,216 / 20,840 | 3,554 / 3,807 | 1 / 0 | 0 / 0 | 1 / 4 |
+| interdisciplinary | 634 / 7,560 | 607 / 448 | 980,106 / 903,758 | 2,028 / 3,600 | 4 / 79 | 77 / 87 | 8 / 140 |
+| materials science | 570 / 1,045 | 543 / 325 | 950,137 / 974,376 | 2,135 / 3,792 | 7 / 3 | 22 / 8 | 4 / 87 |
+| mathematics | 1,425 / 9,697 | 1,299 / 550 | 1,170,441 / 1,205,416 | 1,117 / 3,741 | 232 / 106 | 397 / 120 | 4 / 152 |
+| mechanical | 3,044 / 7,360 | 2,770 / **382** | 1,025,290 / 1,011,719 | **233 / 3,857** | 601 / 30 | 767 / 36 | 5 / 145 |
+
+Corpus totals:
+
+| metric | plain | pymupdf4llm |
+|---|---|---|
+| total chunks | 7,830 | 41,861 |
+| approved chunks (= translation requests) | 7,237 | **3,318** |
+| approved dense chars | 7,545,615 | 7,523,427 (99.7%) |
+| approved with no advisory flag | 5,677 (78.4%) | 2,849 (**85.9%**) |
+| approved < 100 chars | 879 (12.1%) | 429 (12.9%) |
+| gate approval rate | 92.4% | 7.9% |
+| extraction+gate wall time | 41 s | 1,119 s (28x) |
+
+Read this the way `analysis/REPORT.md` §6 says to: **judge a backend by approved
+dense chars, never by approval rate.** The markdown backend's 7.9% approval rate
+is not a loss — the gate-aware packer isolates every junk unit into its own chunk
+(bare page numbers, symbols, `<mark>`-wrapped code listings), so the denominator
+explodes while the retained text stays put. The result is:
+
+- **the same text** (99.7% of plain's approved characters),
+- in **2.2x fewer translation requests** (7,237 → 3,318),
+- packed near `max_chars` (median approved chunk 3,600–3,860 vs 233–2,700), and
+- **3.3x less junk** reaching the translator (1,560 → 469 flagged approved).
+
+Where it costs: interdisciplinary (Landau) retains 7.8% fewer characters, almost
+all of it Python code listings rejected as `markup_like` — pymupdf4llm wraps
+syntax-highlighted code in `<mark>` tags. Code listings arguably should not be
+translated. Electrical gains 153 tiny approved chunks and is newly flagged as
+`fragmented` (162/794 = 20.4% tiny, just over the heuristic's threshold) —
+cosmetic, its median approved chunk doubled to 3,661.
+
+Extraction cost is 28x (≈0.23 s/page vs 0.008 s/page) but it is a one-off at
+ingest and trivially parallel with `--jobs`; the translation-request saving
+dwarfs it.
 
 ## Advisory quality flags on APPROVED chunks
 
@@ -136,6 +177,10 @@ semantically shredded).
 | math_debris | 615 | 8.5% |
 | running_header | 189 | 2.6% |
 | index_fragment | 19 | 0.3% |
+
+(Under `pymupdf4llm` the same flags total 469 instead of 1,560: math_debris 373,
+low_prose_density 328, column_salad 59, running_header 56, index_fragment 42 —
+85.9% of approved chunks flag-free.)
 
 78.4% of approved chunks carry no flag at all. Most of the flagged mass is
 concentrated in the two fragmented books and in front matter: the biggest single
@@ -154,16 +199,21 @@ Two things should be settled before a full run, in this order:
 
 1. **Add `chemistry` and `ocean`** to `source.domain_dirs` (and `domains.json` +
    `domain_clean_limits`), or accept losing them.
-2. **Decide the extractor per corpus.** For equation-heavy books, `plain`
-   fragmentation is a real cost multiplier (~7x requests for the same text) and
-   the quality of what gets translated is measurably worse. The cheapest honest
-   option is to run the full-set script with `--extractor pymupdf4llm` and
-   compare, rather than assuming either default.
+2. **Set `source.extractor: pymupdf4llm` for the books instance.** The measured
+   comparison above settles it: same retained text (99.7%), 2.2x fewer
+   translation requests, 3.3x less junk reaching the translator, at a one-off
+   28x extraction cost that is parallelisable. Plain is not broken here — it
+   ships usable text for six of nine books — but it fragments the
+   equation-heavy ones badly and there is no configuration that catches that
+   (the explosion fallback triggers at 0.5; these books peak at 0.16).
+   This is a per-instance config change, not a default change: the
+   article/thesis regression question in `analysis/REPORT.md` stays open and
+   untouched, and prod already runs separate instances per corpus.
 
 Residual risk if you change nothing: ~12% of approved chunks are sub-100-char
 fragments that will be paid for and then dropped in postprocess, concentrated in
-a minority of books. That is waste, not corruption — the translated output stays
-sound.
+a minority of books, plus roughly double the translation spend. That is waste,
+not corruption — the translated output stays sound either way.
 
 ## Running the full set on production
 
