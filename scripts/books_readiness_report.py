@@ -401,11 +401,44 @@ def analyze_document(job: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
+# Book filenames carry spaces, semicolons, quotes, accents, and are long. Only
+# these characters survive into a report filename.
+_UNSAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
 def _doc_out_path(out_dir: Path, rel_path: str) -> Path:
-    safe = rel_path.replace(os.sep, "__").replace(" ", "_")
-    if len(safe) > 120:
-        safe = safe[:80] + "-" + hashlib.sha256(safe.encode()).hexdigest()[:12]
-    return out_dir / "docs" / f"{safe}.json"
+    """Filesystem-safe, length-capped report path for one document.
+
+    The document's real identity is `rel_path`, stored inside the JSON, so the
+    filename only has to be readable and unique: a sanitized prefix plus a hash
+    of the full rel_path. Capped in BYTES, not characters — a filename with
+    accents ("Páez") is longer in bytes than in characters, and the kernel's
+    255-byte NAME_MAX is a byte limit.
+    """
+    slug = _UNSAFE_NAME_RE.sub("_", rel_path).strip("_")
+    prefix = slug.encode("utf-8")[:120].decode("utf-8", "ignore")
+    digest = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()[:12]
+    return out_dir / "docs" / f"{prefix}-{digest}.json"
+
+
+def _write_doc_report(out_dir: Path, record: dict) -> Path:
+    """Persist one document report, creating the directory if it went missing."""
+    path = _doc_out_path(out_dir, record["rel_path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Atomic: a run killed mid-write must not leave a half-written report that
+    # a resumed run would read back as a cached result.
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def _read_doc_report(path: Path) -> dict | None:
+    """Read a cached document report, or None if it is missing or unreadable."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def summarize(records: list[dict], unmapped: dict, duplicates: list[dict]) -> dict:
@@ -542,18 +575,16 @@ def run(args) -> dict:
 
     pending, records = [], []
     for job in jobs:
-        cached = _doc_out_path(out_dir, job["rel_path"])
-        if cached.exists() and not args.force:
-            records.append(json.loads(cached.read_text(encoding="utf-8")))
+        cached = None if args.force else _read_doc_report(_doc_out_path(out_dir, job["rel_path"]))
+        if cached is not None:
+            records.append(cached)
         else:
             pending.append(job)
     if records:
         print(f"reusing {len(records)} cached document report(s); {len(pending)} to run")
 
     def _store(rec: dict) -> None:
-        _doc_out_path(out_dir, rec["rel_path"]).write_text(
-            json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        _write_doc_report(out_dir, rec)
         records.append(rec)
         print(
             f"  [{len(records)}/{len(jobs)}] {rec['rel_path']}  "
