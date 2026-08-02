@@ -18,6 +18,9 @@ stds/
 thesis/
 # raw book PDFs (copyrighted source material)
 books/
+
+# agent scratch (ledgers, briefs, review packages)
+.superpowers/
 # repo snapshots
 *.tar.gz
 scripts/out/
