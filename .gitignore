@@ -16,6 +16,8 @@ analysis/out/
 # raw standards/manuals PDFs (copyrighted source material)
 stds/
 thesis/
+# raw book PDFs (copyrighted source material)
+books/
 # repo snapshots
 *.tar.gz
 scripts/out/

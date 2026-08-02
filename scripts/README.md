@@ -93,3 +93,35 @@ Progress is shown in the terminal. A rotating log is written to
 
 Run `uv run python scripts/aggregate_instance_outputs.py --help` for every
 available option.
+
+## Books corpus readiness report
+
+`books_readiness_report.py` replays ingest + source gate against a tree of book
+PDFs and reports what the pipeline *would* do — no database, no chunk cache, no
+translation, no submission, no writes outside `--out-dir`.
+
+```bash
+uv run python scripts/books_readiness_report.py --root /path/to/books --jobs 8
+uv run python scripts/books_readiness_report.py --root /path/to/books --jobs 8 \
+    --extractor pymupdf4llm --out-dir scripts/out/books-md
+```
+
+It uses the production code paths (`extractors.extract` with
+`source.extraction_fallback`, the ingester quarantine checks,
+`translate_text` chunking, `source_gate.source_gate_reason` with the approver's
+config), so the numbers match what a real run would produce. LLM approval is a
+separate stage and is not simulated.
+
+Outputs in `--out-dir`: `summary.json`, `documents.csv` (per-PDF gate-reason and
+advisory-flag columns), and `docs/*.json` with chunk samples. Per-document JSON
+is reused on re-run, so a long corpus run is resumable; `--force` recomputes.
+
+Check first: `quarantined`, `unmapped_directories` (a directory absent from
+`source.domain_dirs` is skipped silently by the ingester),
+`duplicates_would_quarantine`, `fragmented_documents`, then `approved_pct` and
+`approved_tiny_chunks`.
+
+The advisory quality flags reported alongside the gate are **advisory only** —
+they are not gate rules and are not proposed as ones. They size the population of
+chunks that pass the deterministic EN-only gate but that a reviewer would not pay
+to translate. Findings from the first run are in `analysis/BOOKS_REPORT.md`.
