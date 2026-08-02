@@ -10,14 +10,27 @@ Frozen sets are append-only artifacts: supersede `eval_v1` by writing
 
 import argparse
 import json
+import re
+import sys
 from pathlib import Path
 
 from catalog.split import split_of
-from catalog.store import read_manifest, read_rows
+from catalog.store import CatalogError, read_manifest, read_rows
+
+_VERSION_SUFFIX = re.compile(r"_v(\d+)$")
 
 
 def _frozen_path(root, name):
     return Path(root) / f"{name}.json"
+
+
+def _next_name(name):
+    """Suggest the next version name: eval_v1 -> eval_v2, otherwise name_v2."""
+    match = _VERSION_SUFFIX.search(name)
+    if match:
+        next_version = int(match.group(1)) + 1
+        return name[: match.start()] + f"_v{next_version}"
+    return f"{name}_v2"
 
 
 def freeze(root, name="eval_v1", domain=None):
@@ -25,7 +38,8 @@ def freeze(root, name="eval_v1", domain=None):
     path = _frozen_path(root, name)
     if path.exists():
         raise FileExistsError(
-            f"{path} already exists; frozen sets are immutable — write {name}_v2 instead"
+            f"{path} already exists; frozen sets are immutable — write "
+            f"{_next_name(name)} instead"
         )
     manifest = read_manifest(root)
     salt = manifest["salt"]
@@ -63,7 +77,19 @@ def main(argv=None):
     parser.add_argument("--domain", default=None)
     args = parser.parse_args(argv)
 
-    count = freeze(args.catalog, name=args.name, domain=args.domain)
+    if not Path(args.catalog).is_dir():
+        print(f"error: no catalog directory at {args.catalog}", file=sys.stderr)
+        return 1
+
+    try:
+        count = freeze(args.catalog, name=args.name, domain=args.domain)
+    except FileExistsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except CatalogError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
     print(f"froze {count} rows into {args.name}")
     return 0
 

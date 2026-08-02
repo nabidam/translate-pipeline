@@ -38,9 +38,14 @@ class SaltMismatchError(CatalogError):
     """Configured salt differs from the stored one, which would reshuffle splits."""
 
 
-def select_rows(root, split, domain=None, tgt_lang=None, salt=None, frozen_name="eval_v1"):
-    """Return catalog rows on the requested side, minus the frozen eval set."""
-    manifest = read_manifest(root)
+def select_rows(root, split, domain=None, tgt_lang=None, salt=None, frozen_name="eval_v1", _manifest=None):
+    """Return catalog rows on the requested side, minus the frozen eval set.
+
+    `_manifest`, when given, skips the extra `read_manifest` call — `export`
+    passes its own already-loaded manifest through so the manifest file is
+    read exactly once per export instead of twice.
+    """
+    manifest = _manifest if _manifest is not None else read_manifest(root)
     effective_salt = manifest["salt"] if salt is None else salt
     if effective_salt != manifest["salt"]:
         raise SaltMismatchError(
@@ -74,51 +79,65 @@ def export(
     salt=None,
     record_usage=True,
 ):
-    """Write `<split>.jsonl` plus a manifest; return the row count."""
-    rows = select_rows(root, split, domain=domain, tgt_lang=tgt_lang, salt=salt)
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    """Write `<split>.jsonl` plus a manifest; return the row count.
 
-    target = out_dir / f"{split}.jsonl"
-    with target.open("w", encoding="utf-8") as handle:
-        for record in rows:
-            payload = {field: record[field] for field in EXPORT_FIELDS}
-            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    Holds the catalog write lock for its full body (selection + writes), so two
+    concurrent `export()` calls against the same catalog cannot interleave on
+    the usage partition. `main()` no longer takes the lock separately — nesting
+    it here and in `main` would deadlock, since `catalog_lock` is non-blocking
+    and raises on a second acquisition within the same process.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        raise CatalogError(f"no catalog directory at {root}; run `catalog.ingest --init` first")
 
-    used_at = utc_now_iso()
-    (out_dir / "export_manifest.json").write_text(
-        json.dumps(
-            {
-                "run_id": run_id,
-                "split": split,
-                "rows": len(rows),
-                "salt": read_manifest(root)["salt"],
-                "domain": domain,
-                "tgt_lang": tgt_lang,
-                "model_tag": model_tag,
-                "exported_at": used_at,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    with catalog_lock(root):
+        manifest = read_manifest(root)
+        rows = select_rows(root, split, domain=domain, tgt_lang=tgt_lang, salt=salt, _manifest=manifest)
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
 
-    if record_usage and rows:
-        append_usage(
-            root,
-            run_id,
-            [
+        target = out_dir / f"{split}.jsonl"
+        with target.open("w", encoding="utf-8") as handle:
+            for record in rows:
+                payload = {field: record[field] for field in EXPORT_FIELDS}
+                handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+        used_at = utc_now_iso()
+        (out_dir / "export_manifest.json").write_text(
+            json.dumps(
                 {
-                    "row_key": record["row_key"],
                     "run_id": run_id,
-                    "purpose": split,
-                    "used_at": used_at,
+                    "split": split,
+                    "rows": len(rows),
+                    "salt": manifest["salt"],
+                    "domain": domain,
+                    "tgt_lang": tgt_lang,
                     "model_tag": model_tag,
-                }
-                for record in rows
-            ],
+                    "exported_at": used_at,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
         )
-    return len(rows)
+
+        if record_usage and rows:
+            append_usage(
+                root,
+                run_id,
+                [
+                    {
+                        "row_key": record["row_key"],
+                        "run_id": run_id,
+                        "purpose": split,
+                        "used_at": used_at,
+                        "model_tag": model_tag,
+                    }
+                    for record in rows
+                ],
+            )
+        return len(rows)
 
 
 def main(argv=None):
@@ -130,26 +149,24 @@ def main(argv=None):
     parser.add_argument("--model-tag", default="")
     parser.add_argument("--domain", default=None)
     parser.add_argument("--tgt-lang", default=None)
-    parser.add_argument("--salt", default=None)
     parser.add_argument(
-        "--accept-split-regeneration",
-        action="store_true",
-        help="allow a salt differing from the catalog's (reshuffles every split)",
+        "--salt",
+        default=None,
+        help="assert the catalog's salt matches this value; raises on mismatch",
     )
     args = parser.parse_args(argv)
 
     try:
-        with catalog_lock(args.catalog):
-            count = export(
-                args.catalog,
-                args.out,
-                args.split,
-                run_id=args.run_id,
-                model_tag=args.model_tag,
-                domain=args.domain,
-                tgt_lang=args.tgt_lang,
-                salt=None if args.accept_split_regeneration else args.salt,
-            )
+        count = export(
+            args.catalog,
+            args.out,
+            args.split,
+            run_id=args.run_id,
+            model_tag=args.model_tag,
+            domain=args.domain,
+            tgt_lang=args.tgt_lang,
+            salt=args.salt,
+        )
     except CatalogError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

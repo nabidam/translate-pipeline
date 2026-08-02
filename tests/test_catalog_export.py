@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from catalog.export import SaltMismatchError, export, main, select_rows
 from catalog.freeze_eval import freeze, load_frozen
+from catalog.freeze_eval import main as freeze_main
 from catalog.split import split_of
 from catalog.store import append_rows, init_catalog, read_manifest
 
@@ -181,3 +182,72 @@ def test_main_exports_train(tmp_path):
     )
     assert code == 0
     assert (out / "train.jsonl").is_file()
+
+
+def test_export_twice_under_same_run_id_keeps_both_usage_events(tmp_path):
+    """Regression for Finding 1: exporting train then test under the same run_id
+    must not destroy the first export's usage events — usage is append-only."""
+    root = tmp_path / "catalog"
+    seed(root)
+    train_written = export(root, tmp_path / "out", "train", run_id="ft-001")
+    test_written = export(root, tmp_path / "out", "test", run_id="ft-001")
+
+    import duckdb
+
+    pattern = str(root / "usage" / "*" / "*.parquet")
+    total = duckdb.sql(f"SELECT count(*) FROM read_parquet('{pattern}')").fetchone()[0]
+    assert total == train_written + test_written
+
+    purposes = dict(
+        duckdb.sql(
+            f"SELECT purpose, count(*) FROM read_parquet('{pattern}') GROUP BY purpose"
+        ).fetchall()
+    )
+    assert purposes.get("train") == train_written
+    assert purposes.get("test") == test_written
+
+
+def test_export_main_rejects_salt_mismatch_via_cli(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    out = tmp_path / "out"
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--out",
+            str(out),
+            "--split",
+            "train",
+            "--run-id",
+            "ft-003",
+            "--salt",
+            "different-salt",
+        ]
+    )
+    assert code == 1
+    assert not (out / "train.jsonl").exists()
+
+
+def test_export_main_nonexistent_catalog_returns_error_not_traceback(tmp_path):
+    missing = tmp_path / "does-not-exist"
+    out = tmp_path / "out"
+    code = main(
+        ["--catalog", str(missing), "--out", str(out), "--split", "train", "--run-id", "ft-004"]
+    )
+    assert code == 1
+
+
+def test_freeze_main_refuses_to_overwrite_existing_frozen_set(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root)
+    first = freeze_main(["--catalog", str(root), "--name", "eval_v1"])
+    assert first == 0
+    second = freeze_main(["--catalog", str(root), "--name", "eval_v1"])
+    assert second == 1
+
+
+def test_freeze_main_nonexistent_catalog_returns_error_not_traceback(tmp_path):
+    missing = tmp_path / "does-not-exist"
+    code = freeze_main(["--catalog", str(missing), "--name", "eval_v1"])
+    assert code == 1

@@ -126,6 +126,50 @@ def test_append_usage_writes_events(tmp_path):
     assert (tmp_path / "usage" / "run_id=ft-001").is_dir()
 
 
+def test_append_usage_is_additive_across_calls(tmp_path):
+    """Regression: append_usage must add a new part file, not replace the
+    partition directory, so a second call under the same run_id keeps the
+    events written by the first call."""
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1"), make_row("k2")])
+
+    first = append_usage(
+        tmp_path,
+        "ft-001",
+        [
+            {
+                "row_key": "k1",
+                "run_id": "ft-001",
+                "purpose": "train",
+                "used_at": "2026-08-02T13:00:00+00:00",
+                "model_tag": "base-v1",
+            }
+        ],
+    )
+    second = append_usage(
+        tmp_path,
+        "ft-001",
+        [
+            {
+                "row_key": "k2",
+                "run_id": "ft-001",
+                "purpose": "test",
+                "used_at": "2026-08-02T14:00:00+00:00",
+                "model_tag": "base-v1",
+            }
+        ],
+    )
+    assert (first, second) == (1, 1)
+
+    import duckdb
+
+    pattern = str(tmp_path / "usage" / "*" / "*.parquet")
+    rows = duckdb.sql(
+        f"SELECT row_key, purpose FROM read_parquet('{pattern}') ORDER BY row_key"
+    ).fetchall()
+    assert rows == [("k1", "train"), ("k2", "test")]
+
+
 def test_lock_blocks_second_holder(tmp_path):
     init_catalog(tmp_path, salt="s", test_bp=500)
     with catalog_lock(tmp_path):

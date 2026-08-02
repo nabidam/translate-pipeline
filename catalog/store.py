@@ -135,7 +135,13 @@ def catalog_lock(root):
 
 
 def _write_partition(root, table_dir, partition_key, partition_value, records, schema):
-    """Write one partition atomically; return the number of rows written."""
+    """Write one partition atomically, replacing any prior partition of the same
+    key; return the number of rows written.
+
+    This REPLACE semantic is correct for the rows table: re-running an ingest
+    with the same ingest_run is meant to overwrite that run's rows (idempotence).
+    It is wrong for logs that must never lose history — see `_append_partition`.
+    """
     if not records:
         return 0
     base = Path(root) / table_dir
@@ -152,12 +158,45 @@ def _write_partition(root, table_dir, partition_key, partition_value, records, s
     return len(records)
 
 
+def _append_partition(root, table_dir, partition_key, partition_value, records, schema):
+    """Add a new part file to a partition without disturbing existing part files.
+
+    Unlike `_write_partition` (which replaces a whole partition directory — the
+    correct behavior for re-running an ingest run), this is for append-only logs:
+    usage events must accumulate across every write under the same partition
+    key, so exporting train and then test under the same run_id must not erase
+    the first export's events. Each part file is still written via a
+    tmp-then-`os.replace` so a crash cannot leave a half-written part visible.
+    """
+    if not records:
+        return 0
+    base = Path(root) / table_dir
+    final = base / f"{partition_key}={partition_value}"
+    final.mkdir(parents=True, exist_ok=True)
+
+    next_index = 0
+    indices = []
+    for path in final.glob("part-*.parquet"):
+        try:
+            indices.append(int(path.stem.split("-", 1)[1]))
+        except (IndexError, ValueError):
+            continue
+    if indices:
+        next_index = max(indices) + 1
+
+    columns = {name: [record.get(name) for record in records] for name in schema.names}
+    tmp = final / f".tmp-part-{next_index}.parquet"
+    pq.write_table(pa.table(columns, schema=schema), tmp)
+    os.replace(tmp, final / f"part-{next_index}.parquet")
+    return len(records)
+
+
 def append_rows(root, ingest_run, records):
     return _write_partition(root, "rows", "ingest_run", ingest_run, records, ROWS_SCHEMA)
 
 
 def append_usage(root, run_id, records):
-    return _write_partition(root, "usage", "run_id", run_id, records, USAGE_SCHEMA)
+    return _append_partition(root, "usage", "run_id", run_id, records, USAGE_SCHEMA)
 
 
 def _parquet_glob(root, table_dir):
