@@ -1801,7 +1801,12 @@ git commit -m "feat(catalog): add export cli and frozen eval snapshot"
 - [ ] **Step 1: Run the complete suite**
 
 Run: `uv run pytest -q`
-Expected: `1 failed, 275 passed` — the single failure is the pre-existing `test_syncer_fans_out_canonical_translation_to_waiting_duplicate` documented under *Known baseline condition*. Any other failure is a regression from this work and must be fixed before continuing.
+Expected: exactly one failure, and it is the pre-existing `test_syncer_fans_out_canonical_translation_to_waiting_duplicate` documented under *Known baseline condition*. Passing count is 224 plus every test added by Tasks 2–6 (roughly 285; do not treat a differing total as a defect — parametrized and hypothesis cases shift it). Any *other* failure is a regression from this work and must be fixed before continuing.
+
+Confirm the failure is the expected one:
+
+Run: `uv run pytest -q 2>&1 | tail -3`
+Expected: the summary names only `test_syncer_fans_out_canonical_translation_to_waiting_duplicate`.
 
 - [ ] **Step 2: Write the operator guide**
 
@@ -1954,7 +1959,7 @@ Expected: files reformatted or already formatted.
 - [ ] **Step 5: Re-run the suite after formatting**
 
 Run: `uv run pytest -q`
-Expected: `1 failed, 275 passed` (the pre-existing failure only).
+Expected: the same single pre-existing failure, no new ones.
 
 - [ ] **Step 6: Commit**
 
