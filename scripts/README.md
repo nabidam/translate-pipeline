@@ -1,5 +1,63 @@
 # Operations scripts
 
+## Postprocess a standalone CSV/TSV file
+
+`postprocess_file.py` applies the pipeline's postprocessing rules to any
+delimited file, without a database, the pipeline output paths, or the
+timestamped naming scheme. Use it for corpora that arrive from outside the
+pipeline: vendor exports, scraped parallel data, hand-edited samples.
+
+The rules are not reimplemented: the script imports `preprocess_translations`
+and drives its normalizer, filter chain and deduplicator directly, so a row this
+script accepts is a row the pipeline accepts. Only the I/O differs — any
+delimiter in, any delimiter out, headerless input supported.
+
+```bash
+uv run python scripts/postprocess_file.py raw.tsv clean.csv
+uv run python scripts/postprocess_file.py in.csv out.tsv \
+  --rejects rejected.tsv --report report.json
+```
+
+Delimiters are inferred from the file extensions (`.tsv`/`.tab`/`.txt` → tab,
+everything else → comma). Override either side with `--input-delimiter` /
+`--output-delimiter`, which accept `tab`, `comma`, or a literal character.
+
+### Input columns
+
+A header row is mapped through the pipeline's alias table, so `english`,
+`source`, `target_text`, `field` and friends resolve to `id`, `en`, `fa`,
+`domain`. Only `en` and `fa` must be present; a missing `id` is generated from
+the source line number (`--id-prefix`, default `row`) and a missing `domain`
+falls back to `--domain` (default `unknown`). Generated ids are stable across
+runs, so a later dataset split can exclude rows by id.
+
+For a headerless file such as the Shenasa `English<TAB>Persian` dump, state the
+positional order:
+
+```bash
+uv run python scripts/postprocess_file.py shenasa.tsv clean.tsv \
+  --no-header --columns en,fa --domain general --id-prefix shenasa
+```
+
+### Outputs
+
+Accepted rows are written to the output path with the pipeline's columns:
+
+```text
+id,en,fa,domain,math_parse_status,math_span_count,math_match_status
+```
+
+Pass `--no-math-columns` for a plain `id,en,fa,domain` file. `--rejects` writes
+every discarded row with a leading `reason` column (`digit_dominated`,
+`duplicate_exact_pair`, `reference_like`, …) — the fastest way to see whether a
+threshold is wrong for your corpus. `--report` writes the same JSON statistics
+report the pipeline produces. Summary tables print to the terminal unless
+`--quiet`.
+
+Rules come from the repository `preprocess_translations.yaml` by default; point
+`--config` at a copy to try different thresholds without touching the pipeline's
+own config.
+
 ## Aggregate pipeline instance outputs
 
 `aggregate_instance_outputs.py` combines the two CSV artifacts produced by
