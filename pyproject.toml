@@ -15,6 +15,8 @@ dependencies = [
     "rich>=13.0",
     "pylatexenc==2.10",
     "lingua-language-detector>=2.1.1",
+    "duckdb>=1.0",
+    "pyarrow>=16.0",
 ]
 
 [dependency-groups]
