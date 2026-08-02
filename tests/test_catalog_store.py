@@ -1,0 +1,178 @@
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from catalog.identity import NORMALIZER_VERSION
+from catalog.store import (
+    CatalogLockedError,
+    NormalizerVersionError,
+    append_rows,
+    append_usage,
+    catalog_lock,
+    check_normalizer_version,
+    existing_row_keys,
+    init_catalog,
+    read_manifest,
+    read_rows,
+    verify,
+)
+
+
+def make_row(row_key, src_key=None, tgt_lang="fa"):
+    return {
+        "row_key": row_key,
+        "src_key": src_key or f"src-{row_key}",
+        "split_key": src_key or f"src-{row_key}",
+        "src_lang": "en",
+        "tgt_lang": tgt_lang,
+        "src_text": "hello",
+        "tgt_text": "سلام",
+        "domain": "math",
+        "source_instance": "inst-a",
+        "source_id": "1:0",
+        "source_doc": "book.pdf",
+        "source_sha256": "abc",
+        "created_at": "2026-08-02T12:00:00+00:00",
+        "ingest_run": "run-1",
+        "curation_note": "pipeline export",
+        "pipeline_version": "deadbeef",
+        "gate_reason": "approved",
+    }
+
+
+def test_init_creates_layout_and_manifest(tmp_path):
+    manifest = init_catalog(tmp_path, salt="salt-v1", test_bp=500)
+    assert (tmp_path / "rows").is_dir()
+    assert (tmp_path / "usage").is_dir()
+    assert (tmp_path / "manifest.json").is_file()
+    assert manifest["salt"] == "salt-v1"
+    assert manifest["test_bp"] == 500
+    assert manifest["normalizer_version"] == NORMALIZER_VERSION
+    assert manifest["ingest_runs"] == []
+
+
+def test_read_manifest_roundtrips(tmp_path):
+    init_catalog(tmp_path, salt="salt-v1", test_bp=500)
+    assert read_manifest(tmp_path)["salt"] == "salt-v1"
+
+
+def test_check_normalizer_version_accepts_match(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    check_normalizer_version(read_manifest(tmp_path))  # must not raise
+
+
+def test_check_normalizer_version_rejects_mismatch(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    manifest = read_manifest(tmp_path)
+    manifest["normalizer_version"] = NORMALIZER_VERSION + 1
+    with pytest.raises(NormalizerVersionError):
+        check_normalizer_version(manifest)
+
+
+def test_append_rows_writes_partition(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    written = append_rows(tmp_path, "run-1", [make_row("k1"), make_row("k2")])
+    assert written == 2
+    assert (tmp_path / "rows" / "ingest_run=run-1").is_dir()
+    assert read_rows(tmp_path).num_rows == 2
+
+
+def test_append_rows_leaves_no_tmp_dir(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1")])
+    assert not list((tmp_path / "rows").glob(".tmp-*"))
+
+
+def test_append_rows_empty_is_noop(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    assert append_rows(tmp_path, "run-1", []) == 0
+    assert read_rows(tmp_path).num_rows == 0
+
+
+def test_existing_row_keys_reads_all_partitions(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1")])
+    append_rows(tmp_path, "run-2", [make_row("k2")])
+    assert existing_row_keys(tmp_path) == {"k1", "k2"}
+
+
+def test_existing_row_keys_empty_catalog(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    assert existing_row_keys(tmp_path) == set()
+
+
+def test_append_usage_writes_events(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1")])
+    written = append_usage(
+        tmp_path,
+        "ft-001",
+        [
+            {
+                "row_key": "k1",
+                "run_id": "ft-001",
+                "purpose": "train",
+                "used_at": "2026-08-02T13:00:00+00:00",
+                "model_tag": "base-v1",
+            }
+        ],
+    )
+    assert written == 1
+    assert (tmp_path / "usage" / "run_id=ft-001").is_dir()
+
+
+def test_lock_blocks_second_holder(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    with catalog_lock(tmp_path):
+        with pytest.raises(CatalogLockedError):
+            with catalog_lock(tmp_path):
+                pass
+
+
+def test_lock_releases_on_exit(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    with catalog_lock(tmp_path):
+        pass
+    with catalog_lock(tmp_path):
+        pass  # must not raise
+
+
+def test_verify_reports_nothing_when_healthy(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("k1")])
+    manifest = read_manifest(tmp_path)
+    manifest["ingest_runs"].append({"ingest_run": "run-1", "new_rows": 1})
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert verify(tmp_path) == []
+
+
+def test_verify_detects_duplicate_row_key_across_partitions(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_rows(tmp_path, "run-1", [make_row("dup")])
+    append_rows(tmp_path, "run-2", [make_row("dup")])
+    problems = verify(tmp_path)
+    assert any("duplicate row_key" in p for p in problems)
+
+
+def test_verify_detects_orphan_usage(tmp_path):
+    init_catalog(tmp_path, salt="s", test_bp=500)
+    append_usage(
+        tmp_path,
+        "ft-001",
+        [
+            {
+                "row_key": "ghost",
+                "run_id": "ft-001",
+                "purpose": "train",
+                "used_at": "2026-08-02T13:00:00+00:00",
+                "model_tag": "base-v1",
+            }
+        ],
+    )
+    problems = verify(tmp_path)
+    assert any("orphan usage" in p for p in problems)
