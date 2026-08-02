@@ -16,6 +16,9 @@ analysis/out/
 # raw standards/manuals PDFs (copyrighted source material)
 stds/
 thesis/
+# agent scratch (ledgers, briefs, review packages)
+.superpowers/
+
 # repo snapshots
 *.tar.gz
 scripts/out/

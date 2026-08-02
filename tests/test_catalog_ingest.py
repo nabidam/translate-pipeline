@@ -1,0 +1,275 @@
+import csv
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from catalog.identity import row_key_of, src_key_of
+from catalog.ingest import (
+    InstanceSpec,
+    _default_ingest_run,
+    ingest,
+    main,
+    parse_instance,
+)
+from catalog.store import (
+    IngestRunExistsError,
+    existing_row_keys,
+    init_catalog,
+    read_manifest,
+    read_rows,
+)
+
+
+def write_csv(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["id", "en", "fa", "domain"])
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def instance(tmp_path, name, rows, src_lang="en", tgt_lang="fa"):
+    directory = tmp_path / name
+    write_csv(directory / "final_translations.csv", rows)
+    return InstanceSpec(name=name, path=directory, src_lang=src_lang, tgt_lang=tgt_lang)
+
+
+def test_parse_instance_defaults_to_en_fa():
+    spec = parse_instance("physics=/srv/qp-physics")
+    assert spec.name == "physics"
+    assert spec.path == Path("/srv/qp-physics")
+    assert spec.src_lang == "en"
+    assert spec.tgt_lang == "fa"
+
+
+def test_parse_instance_accepts_language_pair():
+    spec = parse_instance("arabic=/srv/qp-ar:en:ar")
+    assert spec.src_lang == "en"
+    assert spec.tgt_lang == "ar"
+
+
+def test_ingest_writes_new_rows(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    stats = ingest(root, [spec], "run-1")
+    assert stats["a"].new == 1
+    assert read_rows(root).num_rows == 1
+
+
+def test_ingest_deduplicates_across_instances(tmp_path):
+    """Same source chunk from two instances collapses to one row."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    row = {"id": "1:0", "en": "shared text", "fa": "متن", "domain": "math"}
+    first = instance(tmp_path, "a", [row])
+    second = instance(tmp_path, "b", [dict(row, id="9:9")])
+    stats = ingest(root, [first, second], "run-1")
+    assert stats["a"].new == 1
+    assert stats["b"].dup_in_run == 1
+    assert read_rows(root).num_rows == 1
+
+
+def test_ingest_is_idempotent(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    ingest(root, [spec], "run-1")
+    stats = ingest(root, [spec], "run-2")
+    assert stats["a"].new == 0
+    assert stats["a"].dup_existing == 1
+    assert read_rows(root).num_rows == 1
+
+
+def test_ingest_keeps_language_pairs_as_distinct_rows(tmp_path):
+    """Same source, two target languages -> two rows sharing a split_key."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    text = "shared source"
+    fa = instance(
+        tmp_path, "fa-inst", [{"id": "1:0", "en": text, "fa": "متن", "domain": "math"}]
+    )
+    ar = instance(
+        tmp_path,
+        "ar-inst",
+        [{"id": "1:0", "en": text, "fa": "نص", "domain": "math"}],
+        tgt_lang="ar",
+    )
+    ingest(root, [fa, ar], "run-1")
+    table = read_rows(root).to_pylist()
+    assert len(table) == 2
+    assert {r["tgt_lang"] for r in table} == {"fa", "ar"}
+    assert len({r["split_key"] for r in table}) == 1
+
+
+def test_ingest_drops_malformed_rows(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path,
+        "a",
+        [
+            {"id": "1:0", "en": "", "fa": "سلام", "domain": "math"},
+            {"id": "1:1", "en": "hello", "fa": "", "domain": "math"},
+            {"id": "1:2", "en": "good", "fa": "خوب", "domain": "math"},
+        ],
+    )
+    stats = ingest(root, [spec], "run-1")
+    assert stats["a"].malformed == 2
+    assert stats["a"].new == 1
+
+
+def test_ingest_records_run_in_manifest(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    ingest(root, [spec], "run-1")
+    runs = read_manifest(root)["ingest_runs"]
+    assert len(runs) == 1
+    assert runs[0]["ingest_run"] == "run-1"
+    assert runs[0]["new_rows"] == 1
+
+
+def test_ingest_row_keys_match_identity_functions(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    ingest(root, [spec], "run-1")
+    expected_src = src_key_of("hello")
+    assert existing_row_keys(root) == {row_key_of(expected_src, "en", "fa")}
+
+
+def test_ingest_stamps_provenance(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    ingest(root, [spec], "run-1")
+    record = read_rows(root).to_pylist()[0]
+    assert record["source_instance"] == "a"
+    assert record["source_id"] == "1:0"
+    assert record["ingest_run"] == "run-1"
+    assert record["created_at"]
+
+
+def test_main_initialises_and_ingests(tmp_path):
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-v1",
+        ]
+    )
+    assert code == 0
+    assert read_rows(root).num_rows == 1
+
+
+def test_default_ingest_run_is_collision_resistant():
+    """Two default ids minted back-to-back (same second) must not collide.
+
+    A same-second collision would make `append_rows` overwrite the earlier
+    run's partition, silently losing its rows.
+    """
+    first = _default_ingest_run()
+    second = _default_ingest_run()
+    assert first != second
+    assert all(ch.isalnum() or ch in "-_" for ch in first)
+    assert all(ch.isalnum() or ch in "-_" for ch in second)
+
+
+def test_ingest_rejects_reused_ingest_run(tmp_path):
+    """Finding 2: an explicit --ingest-run reuse must fail loudly, not
+    silently delete the prior run's rows."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    ingest(root, [spec], "run-1")
+
+    other = instance(
+        tmp_path,
+        "b",
+        [{"id": "2:0", "en": "second", "fa": "دوم", "domain": "math"}],
+    )
+    with pytest.raises(IngestRunExistsError):
+        ingest(root, [other], "run-1")
+
+    assert read_rows(root).num_rows == 1
+
+
+def test_main_init_on_existing_catalog_fails_and_preserves_rows(tmp_path):
+    """Finding 1: `--init` on an existing catalog must not regenerate the
+    salt or wipe the ingest history -- reachable by copy-pasting the
+    operator guide's "Creating a catalog" block a second time."""
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-one",
+        ]
+    )
+    assert code == 0
+    original_manifest = read_manifest(root)
+
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-two",
+        ]
+    )
+    assert code != 0
+    after = read_manifest(root)
+    assert after["salt"] == original_manifest["salt"] == "salt-one"
+    assert after["ingest_runs"] == original_manifest["ingest_runs"]
+    assert read_rows(root).num_rows == 1
+
+
+def test_main_rejects_unknown_language(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(["--catalog", str(root), "--instance", f"a={directory}:en:klingon"])
+    assert code != 0
