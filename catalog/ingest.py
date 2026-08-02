@@ -11,6 +11,7 @@ text whatever the declared language pair is.
 
 import argparse
 import csv
+import secrets
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -158,6 +159,25 @@ def ingest(root, instances, ingest_run, filename=DEFAULT_FILENAME):
     return stats
 
 
+def _default_ingest_run():
+    """Build a filesystem-safe, collision-resistant default ingest run id.
+
+    A plain timestamp has only one-second resolution: two ingests started in
+    the same second would collide on the same partition name, and
+    `append_rows` overwrites a partition of the same name, silently losing
+    the first run's rows. A short random suffix makes collisions
+    astronomically unlikely without requiring sub-second timestamp parsing.
+    """
+    stamp = (
+        utc_now_iso()
+        .replace(":", "")
+        .replace("-", "")
+        .replace(".", "")
+        .replace("+", "")
+    )
+    return f"{stamp}-{secrets.token_hex(3)}"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Ingest instance CSVs into the catalog.")
     parser.add_argument("--catalog", required=True, type=Path)
@@ -185,12 +205,17 @@ def main(argv=None):
         if not args.salt:
             print("error: --init requires --salt", file=sys.stderr)
             return 2
-        init_catalog(args.catalog, salt=args.salt, test_bp=args.test_bp)
+        # catalog_lock opens <root>/.lock, so the root must exist before the
+        # lock can be taken; creating the directory here does not mutate
+        # catalog state, so it is safe to do outside the lock.
+        args.catalog.mkdir(parents=True, exist_ok=True)
 
-    ingest_run = args.ingest_run or utc_now_iso().replace(":", "").replace("-", "")
+    ingest_run = args.ingest_run or _default_ingest_run()
 
     try:
         with catalog_lock(args.catalog):
+            if args.init:
+                init_catalog(args.catalog, salt=args.salt, test_bp=args.test_bp)
             stats = ingest(args.catalog, specs, ingest_run, filename=args.filename)
     except (CatalogError, UnsupportedLanguageError) as exc:
         print(f"error: {exc}", file=sys.stderr)

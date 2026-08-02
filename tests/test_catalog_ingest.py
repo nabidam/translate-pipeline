@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from catalog.identity import row_key_of, src_key_of
-from catalog.ingest import InstanceSpec, ingest, main, parse_instance
+from catalog.ingest import InstanceSpec, _default_ingest_run, ingest, main, parse_instance
 from catalog.store import existing_row_keys, init_catalog, read_manifest, read_rows
 
 
@@ -158,6 +158,19 @@ def test_main_initialises_and_ingests(tmp_path):
     )
     assert code == 0
     assert read_rows(root).num_rows == 1
+
+
+def test_default_ingest_run_is_collision_resistant():
+    """Two default ids minted back-to-back (same second) must not collide.
+
+    A same-second collision would make `append_rows` overwrite the earlier
+    run's partition, silently losing its rows.
+    """
+    first = _default_ingest_run()
+    second = _default_ingest_run()
+    assert first != second
+    assert all(ch.isalnum() or ch in "-_" for ch in first)
+    assert all(ch.isalnum() or ch in "-_" for ch in second)
 
 
 def test_main_rejects_unknown_language(tmp_path):
