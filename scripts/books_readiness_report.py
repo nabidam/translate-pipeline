@@ -343,6 +343,9 @@ def analyze_document(job: dict) -> dict:
         "domain": job["domain"],
         "size_bytes": os.path.getsize(abs_path),
         "sha256": job["sha256"],
+        # Cache-validity keys: a cached report may only be reused for the same
+        # file content under the same configured backend (see _cache_is_valid).
+        "extractor_configured": source_cfg.get("extractor", "plain"),
     }
     try:
         gate_cfg, math_enabled = gate_config_for(job["cfg"])
@@ -513,6 +516,20 @@ def _write_doc_report(out_dir: Path, record: dict) -> Path:
     return path
 
 
+def _cache_is_valid(record: dict, job: dict) -> bool:
+    """Whether a cached report may stand in for running this job again.
+
+    A cached report is only about the file it was computed from, under the
+    backend it was computed with. Reusing it across a changed PDF or a different
+    `--extractor` would silently blend two runs into one summary — the exact
+    comparison the backend decision rests on. Records written before these keys
+    existed carry neither, so they are recomputed rather than trusted.
+    """
+    if record.get("sha256") != job["sha256"]:
+        return False
+    return record.get("extractor_configured") == job["source_cfg"].get("extractor", "plain")
+
+
 def _read_doc_report(path: Path) -> dict | None:
     """Read a cached document report, or None if it is missing or unreadable."""
     try:
@@ -659,14 +676,20 @@ def run(args) -> dict:
         print(f"duplicate_sha256 (would be quarantined, no chunks): {len(duplicates)}")
 
     pending, records = [], []
+    stale = 0
     for job in jobs:
         cached = None if args.force else _read_doc_report(_doc_out_path(out_dir, job["rel_path"]))
-        if cached is not None:
+        if cached is not None and _cache_is_valid(cached, job):
             records.append(cached)
         else:
+            stale += cached is not None
             pending.append(job)
-    if records:
-        print(f"reusing {len(records)} cached document report(s); {len(pending)} to run")
+    if records or stale:
+        note = f" ({stale} stale: different file content or extractor)" if stale else ""
+        print(
+            f"reusing {len(records)} cached document report(s); "
+            f"{len(pending)} to run{note}"
+        )
 
     def _store(rec: dict) -> None:
         _write_doc_report(out_dir, rec)
