@@ -40,7 +40,9 @@ history; derived state cannot drift.
 | Decision | Choice | Rationale |
 |---|---|---|
 | Split unit | Row / chunk | User requirement. See *Known limitation* below. |
-| Dedup key | sha256 of normalized `en` | Independent of `document_id`, which is unstable across instances. Catches the same source chunk re-translated by another instance or a re-run. |
+| Dedup key | `src_key` = sha256 of normalized source text | Independent of `document_id`, which is unstable across instances. Catches the same source chunk re-translated by another instance or a re-run. |
+| Multilingual identity | `row_key` = hash(`src_key`, `src_lang`, `tgt_lang`); split keyed on `src_key` | Lets en→fa and en→ar coexist as distinct rows while forcing every pair sharing a source onto the same side of the split. |
+| Normalizer | Reuse `source_gate.en_dedup_hash` | Already the pipeline's dedup identity and already stored as `Chunk.source_hash`. A second normalizer would be a second definition of "same row" and would drift. |
 | Storage | Parquet + DuckDB query engine | Columnar, no server, native SQL joins, scales far past current size. |
 | Write pattern | Batch aggregation, single writer | Instances keep producing their own CSVs; one aggregator job merges. No write contention. |
 | Test set growth | Hash split grows proportionally, plus a frozen `eval_v1` snapshot | Growing test stays representative of new domains; frozen eval keeps scores comparable across months. |
@@ -65,13 +67,44 @@ function cannot.
 "which rows were never used", or "did this test row appear in an earlier train
 run". The event log answers all three.
 
+**Splitting on `row_key` (which includes the language pair).** The same source
+text would then hash into different buckets per target language, landing in
+train for en→fa and test for en→ar. Evaluating on a source the model was
+trained from is leakage across language pairs. Splitting on `src_key` prevents
+it structurally.
+
+## Language pairs
+
+Every row carries `src_lang` and `tgt_lang` as lowercase ISO 639-1 codes,
+validated against an explicit allow-list at ingest. This makes the catalog a
+multi-parallel corpus rather than an en→fa-only one.
+
+```python
+src_key   = en_dedup_hash(src_text)                        # source identity
+row_key   = stable_hash(src_key, src_lang, tgt_lang)       # catalog row identity
+split_key = src_key                                        # split follows the source
+```
+
+Consequences:
+
+- The same source translated into two target languages produces two rows that
+  never collide, and both land on the same side of the split.
+- Re-translating the same source into the *same* target language is a duplicate
+  and collapses to one row.
+- `src_key` equals `Chunk.source_hash` in the pipeline database, so catalog
+  rows join back to chunks, documents, and gate decisions without a new key.
+
+Existing pipeline CSVs carry no language columns — they are implicitly en→fa.
+Ingest therefore takes `--src-lang` / `--tgt-lang` per instance, defaulting to
+`en` / `fa`, and stamps them onto every row from that instance.
+
 ## Architecture
 
 Six units, pure-in/pure-out where possible.
 
 | Unit | Purpose | Depends on |
 |---|---|---|
-| `identity.py` | Normalize `en`, compute `row_key`. Pure. Single source of truth for what "same row" means. | — |
+| `identity.py` | Compute `src_key` / `row_key`, validate language codes. Pure. Single source of truth for what "same row" means. Delegates normalization to `source_gate.en_dedup_hash`. | source_gate |
 | `split.py` | `split_of(split_key, salt, ratios) -> "train" \| "test"`. Pure, stateless. | — |
 | `catalog.py` | Append/read the Parquet tables; DuckDB query surface. | identity |
 | `ingest.py` | CLI: scan instance dirs, normalize, drop rows already in catalog, append. | identity, catalog |
@@ -84,18 +117,19 @@ Six units, pure-in/pure-out where possible.
 ## Split function
 
 ```python
-row_key   = sha256(normalize(en))                  # dedup identity
-split_key = row_key                                # near-duplicate hook, see below
+split_key = src_key                                # = en_dedup_hash(src_text)
 bucket    = int(sha256(f"{salt}:{split_key}").hexdigest()[:8], 16) % 10_000
 split     = "test" if bucket < test_bp else "train"   # test_bp=500 -> 5%
 ```
 
 Properties:
 
-- **Stable.** Same `en` maps to the same side regardless of arrival time or
-  producing instance.
+- **Stable.** The same source text maps to the same side regardless of arrival
+  time, producing instance, or target language.
 - **Leak-safe for exact duplicates.** Two instances translating the same source
-  chunk produce the same `row_key`, so they cannot straddle the split.
+  chunk produce the same `src_key`, so they cannot straddle the split.
+- **Leak-safe across language pairs.** All target languages for one source
+  share a `split_key` and therefore a side.
 - **Order-independent.** No shuffle, no seed over the current file. Aggregating
   in a different order yields an identical split.
 
@@ -108,9 +142,11 @@ versioned, deliberate event.
 
 | Column | Notes |
 |---|---|
-| `row_key` | sha256(normalize(en)); primary identity |
-| `split_key` | Equals `row_key` today; near-duplicate hook |
-| `en`, `fa`, `domain` | Payload |
+| `row_key` | hash(`src_key`, `src_lang`, `tgt_lang`); primary identity |
+| `src_key` | `en_dedup_hash(src_text)`; equals `Chunk.source_hash` |
+| `split_key` | Equals `src_key` today; near-duplicate hook |
+| `src_lang`, `tgt_lang` | ISO 639-1, lowercase, allow-list validated |
+| `src_text`, `tgt_text`, `domain` | Payload |
 | `source_instance`, `source_id` | Provenance: the `(source_instance, id)` pair |
 | `source_doc`, `source_sha256` | Back-reference to the source PDF |
 | `created_at` | First time this `row_key` entered the catalog |
@@ -177,12 +213,13 @@ uv run python -m catalog.ingest \
 1. Mint an `ingest_run` id: `{utc_iso}-{git_sha}`. Recorded in the manifest and
    on every row written.
 2. Load the existing `row_key` set with one DuckDB scan of `rows/`, projecting
-   only `row_key`. Columnar layout means `en` and `fa` are never read. At
-   roughly 10M keys this is about 640MB in a Python set; beyond that, switch to
-   a DuckDB anti-join.
-3. Stream each instance CSV. Per row, compute `normalize(en)` then `row_key`.
-   Drop if present in the existing set. Drop if already seen within this run —
-   the first instance wins, ordered by instance name for determinism.
+   only `row_key`. Columnar layout means `src_text` and `tgt_text` are never
+   read. At roughly 10M keys this is about 640MB in a Python set; beyond that,
+   switch to a DuckDB anti-join.
+3. Stream each instance CSV. Per row, compute `src_key` from the source text,
+   then `row_key` from `src_key` plus the instance's language pair. Drop if
+   present in the existing set. Drop if already seen within this run — the
+   first instance wins, ordered by instance name for determinism.
 4. Write survivors to `rows/ingest_run=<id>/part-0.parquet`. A new directory
    and new files; existing partitions are untouched.
 5. Append run statistics to `manifest.json`: per instance, counts of rows read,
@@ -208,11 +245,14 @@ uv run python -m catalog.export --catalog /srv/catalog --run-id ft-004 --purpose
 
 ## Failure modes
 
-**Normalization drift.** Changing `normalize()` changes every `row_key`:
-dedup breaks and splits reshuffle, silently moving train rows into test.
-Mitigations:
+**Normalization drift.** Changing `normalize_for_hash` changes every `src_key`:
+dedup breaks and splits reshuffle, silently moving train rows into test. The
+catalog shares this function with the pipeline, so a pipeline-side edit can
+break the catalog. Mitigations:
 
 - `NORMALIZER_VERSION` constant, stamped into `manifest.json` at first ingest.
+- A test pins `en_dedup_hash` output for a fixed corpus, failing loudly if
+  anyone edits `normalize_for_hash` without bumping the version.
 - Ingest hard-fails when the manifest version differs from the current one.
   Recovery is an explicit `migrate --rehash` that rewrites all `row_key`s and
   records the old-to-new mapping, keeping historical `usage` events joinable.
@@ -258,11 +298,15 @@ into test.
   every prior row's split unchanged. This test encodes the central property of
   the design.
 - **Integration** — `eval_v1` rows never appear in any train or test export.
+- **Integration** — the same source ingested as en→fa and en→ar yields two
+  distinct rows that share a split side.
+- **Regression** — `en_dedup_hash` output pinned for a fixed corpus, so a
+  pipeline-side normalizer edit fails the catalog tests.
 
 ## Known limitation: near-duplicate leakage
 
 Chunk-level splitting was chosen deliberately. Exact duplicates collapse to one
-side via `row_key`, but a standards clause reworded by 5% does not, so
+side via `src_key`, but a standards clause reworded by 5% does not, so
 evaluation scores will read somewhat optimistic.
 
 `split_key` exists as its own column to make the fix additive. A later
@@ -273,6 +317,24 @@ at it. No schema migration required.
 Measure before building: run `scripts/analyze_corpus_duplication.py` to
 quantify duplication in the current corpus and decide whether the clustering
 pass is warranted.
+
+## Known limitation: invisible characters in the shared normalizer
+
+`normalize_for_hash` applies NFKC, the Persian character map, control-character
+stripping, whitespace collapse, and casefold — but not the `INVISIBLE_CHARS`
+map that `normalize_text` uses. NFKC does not remove ZWSP (`​`), BOM
+(`﻿`), ZWJ (`‍`), or word-joiner (`⁠`), and PDF extraction emits
+them. Two copies of one source chunk differing only by a stray ZWSP therefore
+produce different `src_key`s and survive as two catalog rows.
+
+Not fixed here. Changing `normalize_for_hash` invalidates every stored
+`Chunk.source_hash`, which is a pipeline migration and out of scope for this
+work. The failure direction is conservative: a duplicate survives as two rows,
+and because both rows still hash deterministically, splits stay stable and no
+row moves between train and test. It costs some redundancy, not correctness.
+
+Fixing it later means bumping `NORMALIZER_VERSION`, running the pipeline-side
+`source_hash` migration, and running the catalog's `migrate --rehash`.
 
 ## Out of scope
 
