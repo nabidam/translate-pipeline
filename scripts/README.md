@@ -125,3 +125,24 @@ The advisory quality flags reported alongside the gate are **advisory only** —
 they are not gate rules and are not proposed as ones. They size the population of
 chunks that pass the deterministic EN-only gate but that a reviewer would not pay
 to translate. Findings from the first run are in `analysis/BOOKS_REPORT.md`.
+
+### Comparing two backend runs
+
+Run the readiness report twice over the same tree with different `--extractor`
+values, then join the two output directories per document:
+
+```bash
+uv run python scripts/compare_books_backends.py \
+    --baseline scripts/out/books \
+    --candidate scripts/out/books-md
+```
+
+The decisive metric is **approved dense characters**, never the gate approval
+rate: markdown backends isolate every junk unit into its own chunk, so their
+approval *rate* collapses while retained text is unchanged. A document goes to
+the candidate when it keeps at least `--min-retention` (default 0.95) of the
+baseline's approved characters *and* needs fewer approved chunks — approved
+chunks are translation requests, so that difference is the bill.
+
+Outputs `books_backend_comparison.json` / `.csv` plus a corpus verdict and a
+regression list (documents that lose text) to inspect before switching anything.
