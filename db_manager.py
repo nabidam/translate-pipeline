@@ -303,7 +303,7 @@ class DBManager:
         )
         return result.rowcount == 1
 
-    def reset_submitting_chunks(self) -> int:
+    def reset_submitting_chunks(self) -> tuple[int, int]:
         """Recover chunks orphaned in SUBMITTING by a crash mid-submission.
 
         SUBMITTING is a transient lock held by the extractor only while it is
@@ -311,15 +311,41 @@ class DBManager:
         any chunk still in SUBMITTING was abandoned by a killed process and would
         otherwise be stuck forever (lock_pending_chunks only picks PENDING).
         Call this once on startup, before workers run.
+
+        PREPARED requests are committed one per chunk while the batch file is
+        still being built, so a kill leaves durable request rows behind a batch
+        that was never uploaded. Releasing the chunk alone is not enough:
+        prepare_translation_request refuses a chunk whose latest request is
+        PREPARED, so the chunk would come back PENDING and then fail forever,
+        stalling every later cycle. An unlinked PREPARED request can only be
+        such a leftover at startup, so abandon it in the same transaction --
+        including ones whose chunk was already released by an earlier
+        incomplete recovery.
+
+        Returns (chunks released, requests abandoned).
         """
         with self.get_session() as session:
-            n = (
+            abandoned = (
+                session.query(TranslationRequest)
+                .filter(
+                    TranslationRequest.status == TranslationRequestStatus.PREPARED,
+                    TranslationRequest.batch_id.is_(None),
+                )
+                .update(
+                    {TranslationRequest.status: TranslationRequestStatus.ABANDONED},
+                    synchronize_session=False,
+                )
+            )
+            released = (
                 session.query(Chunk)
                 .filter(Chunk.status == ChunkStatus.SUBMITTING)
-                .update({Chunk.status: ChunkStatus.PENDING}, synchronize_session=False)
+                .update(
+                    {Chunk.status: ChunkStatus.PENDING, Chunk.batch_id: None},
+                    synchronize_session=False,
+                )
             )
             session.commit()
-            return n
+            return released, abandoned
 
     def status_snapshot(self):
         """Return (status_counts, approval_counts) dicts for progress logging.
@@ -503,7 +529,7 @@ class DBManager:
                         "the approver before submitting a partial batch",
                         len(chunk_ids),
                     )
-                    return None
+                    return []
                 logger.info(
                     "Approval queue drained; submitting final partial batch of %d chunks",
                     len(chunk_ids),

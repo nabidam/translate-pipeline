@@ -15,10 +15,26 @@ Thresholds come from the same config paths as `preprocess_translations.yaml`, so
 gate decisions line up with the downstream pass.
 """
 
+import logging
 import re
+import threading
 
 import preprocess_translations as pp
 from math_protection import is_formula_only
+
+logger = logging.getLogger("source_gate")
+
+# lingua is an optional dependency. When it is not installed the
+# foreign_language_filter rule silently disables itself (see _get_detector), so
+# the gate still runs with all its script-ratio-based rules.
+try:
+    from lingua import Language, LanguageDetectorBuilder
+
+    _LINGUA_IMPORT_ERROR = None
+except Exception as _e:  # pragma: no cover - exercised only without the dep
+    Language = None
+    LanguageDetectorBuilder = None
+    _LINGUA_IMPORT_ERROR = _e
 
 # Rules this gate can decide from the English source alone.
 GATE_REASONS = (
@@ -32,10 +48,112 @@ GATE_REASONS = (
     "markup_like",
     "short_boilerplate_only",
     "low_english_latin_signal",
+    "non_english_language",
+    "boilerplate",
+    "toc_index",
     "ngram_repetition",
     "repeated_character_run",
     "math_only",
+    "extraction_exploded",
 )
+
+# TOC / back-of-book index line: dotted leaders to a page number
+# ("Nominal risk coefficients . . . . 177") or a trailing "term, 41".
+_TOC_INDEX_LINE_RE = re.compile(r"(?:\.\s*){2,}\s*\d+\s*$|,\s*\d+\s*$")
+
+
+
+def _boilerplate_line_ratio(en, markers):
+    """(marker_line_ratio, marker_line_count) for lowercase publisher/legal
+    markers. Line-based so a stray copyright line inside real prose stays a small
+    fraction (prose survives) while a pure stamp block scores ~1.0."""
+    lines = [ln for ln in en.splitlines() if ln.strip()]
+    if not lines:
+        return 0.0, 0
+    hits = sum(1 for ln in lines if any(m in ln.casefold() for m in markers))
+    return hits / len(lines), hits
+
+
+def _index_line_ratio(en):
+    """(index_line_ratio, non_empty_line_count) for TOC/index detection."""
+    lines = [ln.strip() for ln in en.splitlines() if ln.strip()]
+    if not lines:
+        return 0.0, 0
+    hits = sum(1 for ln in lines if _TOC_INDEX_LINE_RE.search(ln))
+    return hits / len(lines), len(lines)
+
+# Built-once lingua detectors, keyed by the configured language set. Detection is
+# thread-safe; only construction is guarded (the approver runs the gate across a
+# thread pool).
+_DETECTOR_LOCK = threading.Lock()
+_DETECTOR_CACHE = {}
+_LINGUA_WARNED = False
+
+
+def _warn_once(msg, *args):
+    global _LINGUA_WARNED
+    if not _LINGUA_WARNED:
+        logger.warning(msg, *args)
+        _LINGUA_WARNED = True
+
+
+def _get_detector(language_names):
+    """Build (once) and cache a lingua detector for ``language_names``.
+
+    Returns None — disabling the foreign-language rule — when lingua is
+    unavailable, the config lists an unknown language, or the set is unusable
+    (needs >=2 languages including English). Never raises.
+    """
+    if LanguageDetectorBuilder is None:
+        _warn_once(
+            "foreign_language_filter enabled but lingua-language-detector is not "
+            "importable (%s); rule skipped",
+            _LINGUA_IMPORT_ERROR,
+        )
+        return None
+
+    key = tuple(sorted(str(n).strip().upper() for n in language_names))
+    detector = _DETECTOR_CACHE.get(key)
+    if detector is not None:
+        return detector
+
+    with _DETECTOR_LOCK:
+        detector = _DETECTOR_CACHE.get(key)
+        if detector is not None:
+            return detector
+        try:
+            langs = [getattr(Language, name) for name in key]
+        except AttributeError as e:
+            _warn_once("Unknown lingua language in config: %s; rule skipped", e)
+            return None
+        if len(langs) < 2 or Language.ENGLISH not in langs:
+            _warn_once(
+                "foreign_language_filter needs >=2 languages including English; "
+                "rule skipped"
+            )
+            return None
+        detector = (
+            LanguageDetectorBuilder.from_languages(*langs)
+            .with_preloaded_language_models()
+            .build()
+        )
+        _DETECTOR_CACHE[key] = detector
+        return detector
+
+
+def glyph_explosion_ratio(text):
+    """Share of non-empty lines holding exactly one character.
+
+    PyMuPDF `get_text("text")` on a PDF whose text layer places glyphs as
+    individual spans emits one character per line ("S\\nt\\na\\nte"). Measured on
+    production standards this ratio is 0.910-0.993, while documents that extract
+    correctly sit at 0.00-0.19 — a wide, unambiguous separation.
+    """
+    lines = [line.strip() for line in (text or "").splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return 0.0
+    return sum(1 for line in lines if len(line) == 1) / len(lines)
 
 
 def en_is_short(en, cfg):
@@ -59,6 +177,24 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
     if en is None:
         return None
     short = en_is_short(en, cfg)
+
+    # --- extraction integrity (glyph explosion) ---
+    # Runs FIRST: shredded text is an extraction failure, not content, and it
+    # defeats every other rule here (it is valid Latin script, tokenizes into
+    # word-ish pieces, and lingua reads it as English). Dominance-based, so an
+    # equation laid out one symbol per line beside prose is kept.
+    if pp.is_enabled(cfg, "filters.extraction_integrity_filter"):
+        lines = [line for line in (line.strip() for line in en.splitlines()) if line]
+        if len(lines) >= int(
+            pp.cfg_get(cfg, "filters.extraction_integrity_filter.min_lines", 4)
+        ) and glyph_explosion_ratio(en) >= float(
+            pp.cfg_get(
+                cfg,
+                "filters.extraction_integrity_filter.max_single_char_line_ratio",
+                0.5,
+            )
+        ):
+            return "extraction_exploded"
 
     if pp.is_enabled(cfg, "filters.math_policy") and pp.cfg_get(
         cfg, "filters.math_policy.reject_math_only", True
@@ -107,14 +243,6 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
         ):
             return "digit_dominated"
 
-        if pp.cfg_get(cfg, "filters.artifact_filter.reject_reference_like", True):
-            lower = en.casefold()
-            reference_hits = len(
-                re.findall(r"\[[0-9,\s-]+\]|\([A-Z][A-Za-z-]+,\s*\d{4}\)", en)
-            )
-            if lower.startswith(("references", "bibliography")) or reference_hits >= 3:
-                return "reference_like"
-
         if pp.cfg_get(cfg, "filters.artifact_filter.reject_affiliation_like", True):
             lower_words = set(pp.token_words(en))
             keywords = set(
@@ -136,6 +264,52 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
             # Preprocess counts markup on en+fa; en-only is a subset (safe).
             if len(pp.MARKUP_RE.findall(en)) >= 3:
                 return "markup_like"
+
+    # --- bibliography / reference list ---
+    # Dominance-based, like the boilerplate and TOC rules. The question is not
+    # "does this text cite things?" -- review prose cites in every paragraph --
+    # but "IS this text a reference list?". Measured on the PDG Electroweak
+    # review: body prose scores 0-1 bibliography entries per chunk, the
+    # reference section 33-38. An absolute count of citations cannot separate
+    # those (it rejected 45 of 64 chunks, of which 13 were the bibliography);
+    # entry density can. Shared with the post-translation pass, one rule.
+    reference_reason = pp.reject_references({"en": en}, cfg)
+    if reference_reason:
+        return reference_reason
+
+    # --- publisher / legal boilerplate (standards) ---
+    # Standards carry per-page license & copyright stamps ("COPYRIGHT PROTECTED
+    # DOCUMENT", "All rights reserved", "iTeh STANDARD PREVIEW"). Reject only when
+    # such lines DOMINATE the chunk, so a Foreword/scope paragraph that merely
+    # contains one "© ISO 2009" line is kept (dominance, not a naive substring
+    # drop). Config-driven markers + ratio.
+    if pp.is_enabled(cfg, "filters.boilerplate_filter"):
+        markers = [
+            str(m).casefold()
+            for m in pp.cfg_get(cfg, "filters.boilerplate_filter.markers", [])
+        ]
+        if markers:
+            ratio, hits = _boilerplate_line_ratio(en, markers)
+            if hits >= int(
+                pp.cfg_get(cfg, "filters.boilerplate_filter.min_marker_lines", 1)
+            ) and ratio >= float(
+                pp.cfg_get(
+                    cfg, "filters.boilerplate_filter.min_boilerplate_line_ratio", 0.5
+                )
+            ):
+                return "boilerplate"
+
+    # --- table-of-contents / back-of-book index ---
+    # Navigation, not translatable prose: lines of "term/title ... <page>".
+    # Dominance-based so a definition paragraph with one "(see item 10-5.1)"
+    # reference is not mistaken for an index.
+    if pp.is_enabled(cfg, "filters.toc_index_filter"):
+        min_lines = int(pp.cfg_get(cfg, "filters.toc_index_filter.min_lines", 4))
+        ratio, nlines = _index_line_ratio(en)
+        if nlines >= min_lines and ratio >= float(
+            pp.cfg_get(cfg, "filters.toc_index_filter.min_index_line_ratio", 0.6)
+        ):
+            return "toc_index"
 
     # --- short-text boilerplate, source side ---
     if short and pp.cfg_get(cfg, "filters.short_text_policy.enabled", True) and pp.cfg_get(
@@ -161,6 +335,38 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
         )
         if pp.char_ratio(pp.LATIN_RE, en) < min_en:
             return "low_english_latin_signal"
+
+    # --- foreign-language (non-English) source, lingua ---
+    # Bilingual standards (ISO/IEC ship en-fr / en-de) defeat the Latin-ratio
+    # check above: French and German are Latin-script, so their alphabet ratio
+    # is high. lingua classifies the actual language and rejects chunks whose
+    # dominant language is confidently not English. Guarded to longer chunks so
+    # short headings / symbol strings (which lingua guesses poorly) are left to
+    # the other rules. Optional dependency: the rule self-disables if absent.
+    if pp.is_enabled(cfg, "filters.foreign_language_filter"):
+        min_words = int(
+            pp.cfg_get(cfg, "filters.foreign_language_filter.min_words", 5)
+        )
+        if pp.word_count(en) >= min_words:
+            languages = pp.cfg_get(
+                cfg,
+                "filters.foreign_language_filter.languages",
+                ["English", "French", "German", "Spanish", "Italian"],
+            )
+            detector = _get_detector(languages)
+            if detector is not None:
+                min_conf = float(
+                    pp.cfg_get(
+                        cfg, "filters.foreign_language_filter.min_confidence", 0.65
+                    )
+                )
+                ranked = detector.compute_language_confidence_values(en)
+                if (
+                    ranked
+                    and ranked[0].language != Language.ENGLISH
+                    and ranked[0].value >= min_conf
+                ):
+                    return "non_english_language"
 
     # --- repetition, source side only ---
     if pp.is_enabled(cfg, "filters.repetition_filter"):

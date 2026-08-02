@@ -43,7 +43,6 @@ filters:
     # A DOI retained verbatim in Persian appears once in each side of the pair.
     max_doi_count: 2
     max_digit_ratio: 0.45
-    reject_reference_like: true
     reject_affiliation_like: true
     reject_table_like: true
     reject_mostly_markup: true
@@ -75,6 +74,77 @@ filters:
     reject_probable_swaps: true
     short_text_min_en_latin_ratio: 0.20
     short_text_min_fa_arabic_ratio: 0.20
+
+  # lingua-based non-English detection. The Latin-alphabet ratio in
+  # language_validation cannot tell English from French/German, so bilingual
+  # standards (ISO/IEC en-fr, en-de) pass it. This rule classifies the actual
+  # language and rejects chunks whose dominant language is confidently not
+  # English. Requires the lingua-language-detector package; if it is not
+  # installed the rule silently disables itself.
+  foreign_language_filter:
+    enabled: true
+    min_words: 5          # skip very short chunks (headings / symbol strings)
+    min_confidence: 0.65  # lingua relative confidence for the top language
+    languages:            # candidate set; MUST include English
+      - English
+      - French
+      - German
+      - Spanish
+      - Italian
+
+  # Publisher / legal boilerplate common in standards & manuals. Reject only when
+  # marker lines DOMINATE the chunk (dominance, not a naive substring drop), so a
+  # Foreword/scope paragraph with one stray "© ISO 2009" line is kept.
+  boilerplate_filter:
+    enabled: true
+    min_marker_lines: 1
+    min_boilerplate_line_ratio: 0.5  # reject if marker-lines / lines >= this
+    markers:                         # casefolded substrings
+      - all rights reserved
+      - copyright protected
+      - no part of this publication
+      - without permission in writing
+      - no copying without
+      - permitted by copyright law
+      - licensed copy
+      - standard preview
+      - standards.iteh.ai
+      - this publication is copyright
+      - reproduced or utilized in any form
+
+  # Extraction integrity: glyph-exploded text ("S\nt\na\nte", one character per
+  # line) from a PDF text layer that places glyphs as individual spans. It is
+  # valid Latin script, tokenizes into word-ish pieces and reads as English to
+  # lingua, so EVERY other rule here approves it — 100% of the 100,187
+  # untranslated rows in the standards export passed the gate. The translator
+  # cannot translate it and echoes the source back verbatim. Dominance-based, so
+  # an equation laid out one symbol per line beside prose is kept.
+  # Primary defence is source.extraction_fallback in config.yaml (re-extract the
+  # document); this rule is the per-chunk backstop.
+  extraction_integrity_filter:
+    enabled: true
+    min_lines: 4                     # skip short symbol runs / equations
+    max_single_char_line_ratio: 0.5  # reject if single-char lines / lines >= this
+
+  # Bibliography / reference list. Dominance-based, and scored on reference
+  # ENTRIES ("[253] A. Czarnecki, ...", "Wakeford, R. and Little, M. P. (2003)")
+  # rather than citation MENTIONS: scientific review prose cites in every
+  # paragraph, so counting mentions rejected 45 of 64 chunks of the PDG
+  # Electroweak review while only 13 were the bibliography. Measured on that
+  # document, body prose scores 0-1 entries against 33-38 for the reference
+  # section, at 0.4 vs 11-13 entries per 1000 characters.
+  reference_filter:
+    enabled: true
+    min_reference_entries: 3      # floor: a 2-line fragment cannot score a ratio
+    min_entry_density_per_1k: 6.0 # reject at/above this; prose peaks near 0.4
+    heading_only_max_words: 3     # bare "References", not "References are dated..."
+
+  # Table-of-contents / back-of-book index: lines of "term/title ... <page>".
+  # Dominance-based so real prose with a stray page reference is not rejected.
+  toc_index_filter:
+    enabled: true
+    min_lines: 4
+    min_index_line_ratio: 0.6  # reject if index-like lines / lines >= this
 
   length_filter:
     enabled: true

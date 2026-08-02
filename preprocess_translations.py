@@ -35,6 +35,15 @@ ALPHA_RE = re.compile(r"[^\W\d_]", re.UNICODE)
 URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
 DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGNORECASE)
+# A bibliography ENTRY, in the two shapes reference lists actually take:
+# numbered ("[253] A. Czarnecki, Phys. Rev...") and author-initial at line start
+# ("Wakeford, R. and Little, M. P. (2003). ..."). Inline citations in prose
+# ("as shown in [41,50]") never take this shape, which is what separates a
+# reference list from a page of prose that happens to cite one.
+REFERENCE_ENTRY_RE = re.compile(
+    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z]" r"|(?m:^)[A-Z][A-Za-z'\-]{1,20},\s+(?:[A-Z]\.\s*)+"
+)
+REFERENCE_HEADING_RE = re.compile(r"^(?:references|bibliography)\b", re.IGNORECASE)
 CONTROL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
 INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
 PUNCT_ONLY_RE = re.compile(r"^[\W_]+$", re.UNICODE)
@@ -334,12 +343,6 @@ def reject_artifacts(row, cfg):
     if digit_ratio(combined) > float(cfg_get(cfg, "filters.artifact_filter.max_digit_ratio", 0.45)):
         return "digit_dominated"
 
-    if cfg_get(cfg, "filters.artifact_filter.reject_reference_like", True):
-        lower = en_text.casefold()
-        reference_hits = len(re.findall(r"\[[0-9,\s-]+\]|\([A-Z][A-Za-z-]+,\s*\d{4}\)", en_text))
-        if lower.startswith(("references", "bibliography")) or reference_hits >= 3:
-            return "reference_like"
-
     if cfg_get(cfg, "filters.artifact_filter.reject_affiliation_like", True):
         lower_words = set(token_words(en_text))
         keywords = set(cfg_get(cfg, "filters.artifact_filter.affiliation_keywords", []))
@@ -356,6 +359,43 @@ def reject_artifacts(row, cfg):
     if cfg_get(cfg, "filters.artifact_filter.reject_mostly_markup", True):
         if len(MARKUP_RE.findall(combined)) >= 3:
             return "markup_like"
+
+    return None
+
+
+def reference_entry_count(text):
+    """Count bibliography ENTRIES: "[12] A. Author" or a "Surname, I." line.
+
+    Deliberately not a count of citation *mentions*. Review prose cites in
+    every paragraph, so mentions cannot distinguish a page of physics from the
+    reference list at its end; entry shape can. See `reject_references`.
+    """
+    return len(REFERENCE_ENTRY_RE.findall(text))
+
+
+def reject_references(row, cfg):
+    """Reject bibliographies, by entry DOMINANCE rather than by a raw count.
+
+    Shared by the source gate (pre-translation) and this post-translation pass
+    so a chunk cannot be approved by one and discarded by the other -- the
+    second verdict would arrive after the translation was already paid for.
+    """
+    if not is_enabled(cfg, "filters.reference_filter"):
+        return None
+    en_text = row["en"]
+
+    if REFERENCE_HEADING_RE.match(en_text.strip()) and word_count(en_text) <= int(
+        cfg_get(cfg, "filters.reference_filter.heading_only_max_words", 3)
+    ):
+        return "reference_like"
+
+    entries = reference_entry_count(en_text)
+    if entries >= int(
+        cfg_get(cfg, "filters.reference_filter.min_reference_entries", 3)
+    ) and 1000 * entries / max(len(en_text), 1) >= float(
+        cfg_get(cfg, "filters.reference_filter.min_entry_density_per_1k", 6.0)
+    ):
+        return "reference_like"
 
     return None
 
@@ -584,6 +624,7 @@ def reject_pair_consistency(row, cfg):
 FILTERS = (
     reject_required,
     reject_artifacts,
+    reject_references,
     reject_language,
     reject_length,
     reject_short_text,

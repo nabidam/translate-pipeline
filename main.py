@@ -120,9 +120,12 @@ def main():
 
     # Recover any chunks left in SUBMITTING by a previous crash so they are not
     # stranded (lock_pending_chunks only ever picks PENDING).
-    recovered = db.reset_submitting_chunks()
-    if recovered:
-        logger.warning(f"Recovered {recovered} orphaned SUBMITTING chunk(s) -> PENDING")
+    recovered, abandoned = db.reset_submitting_chunks()
+    if recovered or abandoned:
+        logger.warning(
+            f"Recovered {recovered} orphaned SUBMITTING chunk(s) -> PENDING, "
+            f"abandoned {abandoned} orphaned PREPARED request(s)"
+        )
 
     logger.info("Building LLM accounts from config")
     accounts = build_accounts(cfg["llm"])

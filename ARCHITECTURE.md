@@ -942,3 +942,231 @@ Append-only. Add future entries as `YYYY-MM-DD — decision — why`; never dele
 provider batch — local preparation or submission can fail before the provider
 creates a batch, and that failure must remain durably auditable without
 fabricating batch linkage.
+
+2026-07-27 — Add standards/manuals support (§19) as gate rules + a pluggable
+extractor, not a separate pipeline — the reject/keep decision stays single-source
+in `source_gate.py`, so the same acceptance boundary serves articles, theses, and
+standards. Default extractor stays `plain`; markdown backends are opt-in until a
+prod docling validation justifies changing the default.
+
+2026-07-27 — Fix glyph explosion with a per-document extraction fallback rather
+than by changing the default backend — every standards PDF measures 0.910–0.993
+single-char-line ratio under `plain` while articles/theses measure 0.00–0.19, and
+a global swap to `pymupdf4llm` regressed prose documents (rpp2024 lost 60% of its
+approved text). Keying the expensive backend to a measured per-document defect
+fixes the broken class without touching the healthy one. (§19.5)
+
+2026-07-27 — Evaluate docling on prod and do NOT adopt it — it resolves glyph
+explosion as effectively as `pymupdf4llm` but retains equal or less approved text
+across all four measured documents at 2.5x the runtime, plus torch and ~1–2 GB of
+weights. Kept as a selectable backend for future table-fidelity work. (§19.7)
+
+2026-07-27 — Quarantine duplicate PDFs by sha256 instead of skipping them
+silently — `rel_path` uniqueness let 20.9% of the standards corpus in twice, and a
+quarantine row keeps a durable record of which file was skipped and what it
+duplicated, where a log line would not. (§19.6)
+
+2026-07-29 — Score `reference_like` on bibliography ENTRIES and their density,
+not on a count of citation mentions — the count-based test asked "does this text
+cite things?", which scientific review prose always does. On the PDG Electroweak
+review it rejected 45 of 64 chunks where 13 were the bibliography. Entry shape
+plus dominance separates the populations with no measured overlap, and the rule
+moved to its own config block alongside `boilerplate_filter` / `toc_index_filter`.
+(§19.8)
+
+## 19. Standards/manuals PDF support
+
+### 19.1 The new document class
+
+Science standards and manuals (IEC/ISO 80000, IUPAC Goldbook, PDG element tables,
+ICRP/ANIB) are structurally unlike the articles/theses the pipeline was built for.
+Four properties defeat a gate tuned for running prose:
+
+- **Linearized unit/quantity tables.** `plain` extraction (`PyMuPDF get_text("text")`)
+  shreds multi-column tables into interleaved lines; the article `table_like` regex
+  never matches, so table junk passes.
+- **Bilingual text.** ISO/IEC publish en-fr / en-de side by side. The
+  `language_validation` rule is a Latin-alphabet ratio, so French/German pass it.
+- **Publisher/legal boilerplate.** Copyright stamps, "all rights reserved", iTeh
+  standard-preview watermarks.
+- **Table of contents / back-of-book index.** Dotted-leader and "term, page" lines.
+
+Full measured analysis lives in `analysis/REPORT.md`; this section is the durable
+contract for what shipped.
+
+### 19.2 What shipped
+
+All acceptance logic is a `source_gate.py` rule (single source of truth, enforced by
+the approver) and is **config-driven** — an `enabled` flag plus thresholds under
+`filters.<rule>` in `preprocess_translations.yaml`, read via `pp.is_enabled` /
+`pp.cfg_get`, tunable without code change. New `GATE_REASONS` (append-only):
+`non_english_language`, `boilerplate`, `toc_index`.
+
+- **`foreign_language_filter`** — classifies the dominant language with
+  lingua-language-detector and rejects a chunk confidently not English. Optional
+  import: if lingua is absent the rule silently self-disables. Guarded by
+  `min_words` (skip headings/symbol strings) and `min_confidence`; candidate
+  `languages` must include English.
+- **`boilerplate_filter`** — dominance-based. Rejects only when marker lines are a
+  majority (`min_marker_lines`, `min_boilerplate_line_ratio`), so a Foreword
+  paragraph carrying one stray "© ISO 2009" line is kept, not naively dropped.
+  Markers are casefolded substrings.
+- **`toc_index_filter`** — dominance-based. Rejects when index-like lines
+  (dotted leaders, "term, page") dominate (`min_lines`, `min_index_line_ratio`),
+  so prose with a single page reference is kept.
+
+### 19.3 Pluggable extraction backend
+
+`extractors.py` — `extract(path, backend, options)`. Backends:
+
+- **`plain`** (DEFAULT) — unchanged `get_text` path; byte-for-byte identical to
+  pre-standards behavior. Zero forced change for existing article/thesis runs.
+- **`pymupdf4llm`** — layout-aware Markdown, light and offline. Runs with
+  `use_layout(False)` to stay on the classic table-aware path and avoid Tesseract
+  OCR.
+- **`docling`** — TableFormer, heavy (torch + ~1-2 GB weights), **PROD-ONLY**,
+  offline via a prefetched `artifacts_path`. Never validated on the dev box.
+
+Selected by `source.extractor` in `config.yaml` (+ optional `extractor_options`).
+`pdf_ingester` dispatches on it. `<sup>/<sub>/<u>` sci tags are unwrapped so they
+don't trip `markup_like`.
+
+### 19.4 Gate-aware packing and table-cell recovery (ingest-time, boundary hint only)
+
+Per §11 stage separation, the ingester **never drops** — chunk identity (cache +
+`chunk_idx`) is frozen at ingest, and reject/keep belongs to the approver. When a
+markdown backend is active, `translate_text.split_markdown_into_chunks(md, max_chars,
+block_gate)` consults `source_gate` **only as a packing-boundary hint**:
+
+- isolate a junk block into its own chunk instead of merging it into clean prose;
+- merge blocks only while the merged text still passes the gate;
+- decompose tables into cells (`_markdown_table_cells`) and gate-pack them, keeping
+  Name/Definition/Remarks prose cells and isolating numeric/symbol/foreign cells.
+
+Isolate-not-drop keeps the approved set identical to prior behavior; isolated junk
+becomes PENDING chunks the approver then rejects with the reasons above.
+
+### 19.5 Glyph explosion: the extraction-integrity defect
+
+Measured on production standards (`analysis/REPORT.md` §13): `plain` extraction of
+a typeset standard emits **one character per line** — `"S\nt\na\nte"` — because
+the PDF text layer places glyphs as individual spans. The single-char-line ratio
+is **0.910–0.993 on every standards PDF measured**, against 0.00–0.19 for
+documents that extract correctly. There is no overlap between the populations.
+
+Why it defeated every existing defence:
+
+- the shredded text is **valid Latin script**, so `low_english_latin_signal` passes it;
+- it tokenizes into word-ish pieces, so length/short-text rules pass it;
+- **lingua cannot classify it**, so `foreign_language_filter` goes inert — a
+  trilingual IEV vocabulary yields 30 `non_english_language` rejects under `plain`
+  against 542 under a layout-aware backend on the same document;
+- consequently **100% of the 100,187 untranslated rows in the standards export
+  passed the source gate**, and the translator echoed the source back verbatim
+  (64% of exported rows had `fa` byte-identical to `en`).
+
+Two config-driven defences, in the phase each belongs to:
+
+**Ingest — `source.extraction_fallback` (`config.yaml`).** After the primary
+extraction the ingester measures the document's explosion ratio; at or above
+`max_doc_explosion` it re-extracts with `backend` and keeps whichever output is
+less exploded. `plain` stays the default for everyone, so article/thesis behavior
+is untouched and the layout-aware backend's cost is paid only where the primary
+output is provably broken. A fallback backend that is missing or raises is logged
+and the primary result is kept — a missing optional dependency must never abort
+ingestion. If the fallback **ran** and the text is still exploded, the document is
+quarantined (`extraction_exploded (ratio=X)`, `quarantine_when_unresolved`): no
+recoverable text layer exists and this pipeline has no OCR. Quarantine is keyed on
+the fallback having actually run, so an unavailable dependency cannot silently
+quarantine a corpus.
+
+**Approval — `filters.extraction_integrity_filter` (`preprocess_translations.yaml`).**
+Gate rule `extraction_exploded`, evaluated **first** in `source_gate_reason`
+because shredded text is an extraction failure rather than content, and it
+otherwise masks every other rule. Dominance-based (`min_lines`,
+`max_single_char_line_ratio`) so an equation laid out one symbol per line beside
+prose is kept. This is the per-chunk backstop for anything the ingest fallback
+did not resolve.
+
+### 19.6 Content-level duplicate detection
+
+`documents.rel_path` is unique but `sha256`, though computed and stored since the
+first version, was never consulted — so the same PDF under two names ingested
+twice. Measured: 20.9% of the standards export was redundant (corpus pairs at
+jaccard 1.0), and 18 duplicate-sha256 rows existed in production. Translation cost
+was not doubled (`worker_extractor` dedupes by `Chunk.source_hash`), but the
+export was polluted and copies filed under two domain directories produced
+identical text under conflicting domain labels.
+
+`source.duplicate_detection.enabled` (default true): a PDF whose sha256 matches an
+**ACTIVE** document is recorded as a QUARANTINED document with reason
+`duplicate_sha256: already ingested as document <id> (<rel_path>)` and produces no
+chunks. Comparison is against ACTIVE rows only — a quarantine record must never
+shadow a later distinct file, and two quarantined copies are not each other's
+duplicate.
+
+### 19.7 Status
+
+Default extractor stays `plain`; the markdown backend is reached only through the
+per-document fallback above. Open:
+
+1. **Article/thesis regression re-measure — DEFERRED.** The gate is global, so the
+   new rules apply to every document class. Samples exist at `thesis/physics/`;
+   run `scripts/smoke_extractor_compare.py --pdf-dir thesis`. Deferred by decision
+   on 2026-07-27: prod runs two independent instances (theses, standards), and the
+   standards restart was not blocked on the thesis measurement. The
+   extraction-integrity gate rule is the one change that touches both instances —
+   it is dominance-based and inert on documents whose explosion ratio is ~0, which
+   is every thesis document measured so far, but this has not been measured
+   across the thesis corpus.
+2. **docling** — evaluated on prod (§13) and **not adopted**: it fixes explosion as
+   well as `pymupdf4llm` but retains equal-or-less text at 2.5x the runtime plus
+   torch and ~1–2 GB of weights. It remains a selectable backend.
+
+### 19.8 `reference_like`: entries, not citations
+
+The rule inherited from the articles pipeline rejected a chunk that started with
+`references`/`bibliography` or matched at least 3 citation patterns
+(`[11,12]`, `(Smith, 2004)`). Both halves misfire on scientific source text:
+
+- **Citation mentions are not a bibliography.** Review prose cites in every
+  paragraph. On `stds/physics/rpp2024-rev-standard-model.pdf` (PDG "Electroweak
+  Model and Constraints on New Physics") the rule rejected **45 of 64** chunks
+  under `plain` at `max_chars: 4000`, leaving 14 approved. Only **13** were the
+  reference section; the other 32 were body prose and result tables.
+- **`startswith` was an unanchored prose match.** ISO 80000-10's "References are
+  dated or undated. For dated references, only the edition cited applies…" is a
+  scope paragraph, not a heading.
+
+An absolute count cannot separate the two populations — the false positives run
+to 24 citation hits while the real bibliography starts at 33. What separates them
+is *entry shape*: a bibliography line is `[253] A. Czarnecki, …` or
+`Wakeford, R. and Little, M. P. (2003). …`, a shape inline citations never take.
+Measured on that document, body prose scores 0–1 entries per chunk against 33–38
+for the reference section (0.4 vs 11–13 entries per 1000 characters).
+
+So the rule is now dominance-based like its neighbours, under its own
+`filters.reference_filter` block (`enabled`, `min_reference_entries`,
+`min_entry_density_per_1k`, `heading_only_max_words`); the old
+`artifact_filter.reject_reference_like` key is gone. The heading branch is
+anchored and capped at 3 words, so only a bare heading matches.
+
+Measured effect across `stds/` at `max_chars: 4000`, both backends: 51 → 13
+`reference_like` rejects, every survivor a genuine reference section. The PDG
+review goes 45 → 12 rejects, 14 → 47 approved chunks; the ANIB/ICRP report 4 → 0;
+IUPAC 1 → 0; the ISO 80000-10 bibliography is still rejected.
+
+Measured on prod (2026-07-29, `reapprove_rejected_chunks.py` dry run over 78,767
+rejected `PENDING` chunks): **3,293** now pass the gate and are recoverable
+without re-ingestion, and **390** remain `reference_like` — genuine
+bibliographies. Because the rule also moved after `affiliation_like` /
+`table_like` / `markup_like` in the evaluation order, part of the old
+`reference_like` population is now attributed to those reasons instead. The
+remaining 69,958 rejects (89%) are the glyph-explosion and foreign-language
+population of §19.5, unrelated to this rule.
+
+The rule lives in `preprocess_translations.reject_references` and is called by
+both `source_gate` (pre-translation) and the post-translation `FILTERS` chain.
+It has to be one implementation: the two stages share the reason name and the
+config block, and a chunk the gate approves but postprocess discards is a
+translation already paid for.

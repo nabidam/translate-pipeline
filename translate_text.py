@@ -30,6 +30,148 @@ def split_into_chunks(full_text, max_chars):
     return chunks
 
 
+_MD_TABLE_SEP_RE = re.compile(r"^\|?[\s:|-]+\|?$")
+_MD_HEADER_PLACEHOLDER_RE = re.compile(r"^col\d+$", re.IGNORECASE)
+
+
+def _is_table_block(block):
+    lines = [ln for ln in block.splitlines() if ln.strip()]
+    return len(lines) >= 2 and sum(1 for ln in lines if "|" in ln) >= 2
+
+
+def _is_code_block(block):
+    return block.lstrip().startswith("```")
+
+
+def _markdown_table_cells(block):
+    """Pull the individual cell texts out of a Markdown table block.
+
+    Standards tables carry the real translatable content in their Name /
+    Definition / Remarks columns (e.g. "number of protons in an atomic nucleus";
+    a multi-sentence Remarks paragraph), alongside junk columns (numeric Item-No,
+    Symbol). Rejecting the whole table as `table_like` would throw the useful
+    prose away, so each cell is recovered as its own unit and left for the
+    gate-aware packer to keep-or-drop: the gate drops numeric/symbol/foreign/short
+    cells and keeps the prose. `<br>` (intra-cell line breaks pymupdf4llm emits)
+    becomes a space so a wrapped cell reads as one paragraph."""
+    cells = []
+    for line in block.splitlines():
+        line = line.strip()
+        if not line or "|" not in line or _MD_TABLE_SEP_RE.match(line):
+            continue
+        for raw in line.strip("|").split("|"):
+            cell = re.sub(r"<br\s*/?>", " ", raw)
+            cell = re.sub(r"\s+", " ", cell).strip()
+            if cell and not _MD_HEADER_PLACEHOLDER_RE.match(cell):
+                cells.append(cell)
+    return cells
+
+
+def _pack_gated(units, max_chars, rejected):
+    """Greedily pack a sequence of text ``units`` into <= ``max_chars`` chunks.
+
+    ``rejected`` is a packing-BOUNDARY hint, never a drop: a rejected unit is
+    emitted as its OWN isolated chunk (so it can't taint a packed neighbour), and
+    a unit is merged into the running chunk only while the merged text stays
+    within ``max_chars`` AND would still pass the gate. This keeps every packed
+    chunk gate-clean and every junk unit on its own — but the actual keep/reject
+    decision is left to the approver (source_gate), which re-gates every chunk.
+    Nothing is discarded here. Oversized units are sentence-split. ``max_chars``
+    is never exceeded."""
+    out = []
+    current = ""
+
+    def flush():
+        nonlocal current
+        if current:
+            out.append(current)
+            current = ""
+
+    for unit in units:
+        unit = unit.strip()
+        if not unit:
+            continue
+        if len(unit) > max_chars:
+            flush()
+            out.extend(_split_paragraph(unit, max_chars))
+            continue
+        # Junk unit: isolate it as its own chunk (the approver makes the reject
+        # call). It neither merges into clean prose nor breaks the running clean
+        # pack — the surrounding prose keeps packing across it.
+        if rejected(unit):
+            out.append(unit)
+            continue
+        if not current:
+            current = unit
+            continue
+        candidate = f"{current}\n\n{unit}"
+        if len(candidate) <= max_chars and not rejected(candidate):
+            current = candidate
+        else:
+            flush()
+            current = unit
+
+    flush()
+    return out
+
+
+def split_markdown_into_chunks(md, max_chars, block_gate=None):
+    """Chunk Markdown from a layout-aware extractor into <= ``max_chars`` units.
+
+    Markdown is block-heavy: layout extractors put every heading, table-row group
+    and list item in its own blank-line-separated block. Two failure modes to
+    avoid: feeding one-chunk-per-block to the gate explodes the chunk (and
+    translation) count ~10x, while greedily packing EVERYTHING merges tables,
+    URL-lists and foreign snippets into prose so a single artifact sinks a whole
+    chunk (and foreign text gets hidden from the language rule).
+
+    Strategy:
+      - table blocks are decomposed into their cells (``_markdown_table_cells``)
+        so the useful Name/Definition/Remarks prose is recovered instead of the
+        whole table being rejected as `table_like`; the cells are gate-packed;
+      - fenced code blocks are gated as a unit;
+      - consecutive PROSE blocks are gate-packed together.
+
+    ``block_gate`` (optional) is a callable ``text -> reason_or_None`` (typically
+    ``source_gate.source_gate_reason`` bound to a config) used ONLY as a packing
+    boundary hint, never to drop content: junk units (URL lists, numeric/symbol
+    table cells, foreign snippets) are isolated into their own chunks so they
+    can't taint packed prose, and units merge only while the merged text would
+    still pass the gate — so packed chunks stay approvable. The keep/reject
+    decision itself belongs to the approver, which re-gates every chunk with the
+    same source_gate; this function discards nothing. ``max_chars`` is never
+    exceeded."""
+    if not md:
+        return []
+
+    def rejected(text):
+        return bool(block_gate(text)) if block_gate is not None else False
+
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", md) if b.strip()]
+
+    chunks = []
+    prose_run = []
+
+    def emit_prose():
+        if prose_run:
+            chunks.extend(_pack_gated(prose_run, max_chars, rejected))
+            prose_run.clear()
+
+    for block in blocks:
+        if _is_table_block(block):
+            emit_prose()
+            # Recover cell prose; keep table-cell chunks separate from body prose.
+            chunks.extend(_pack_gated(_markdown_table_cells(block), max_chars, rejected))
+        elif _is_code_block(block):
+            emit_prose()
+            chunks.extend(_pack_gated([block], max_chars, rejected))
+        else:
+            prose_run.append(block)
+
+    emit_prose()
+    return chunks
+
+
 def _split_paragraph(paragraph, max_chars):
     """Split an oversized paragraph on sentence boundaries (pysbd), greedily
     packing whole sentences into chunks up to ``max_chars``. A single sentence

@@ -94,6 +94,14 @@ the approval cap logic, and the exported `domain` column all use them.
 | `source` | `input_root` | Root of the domain-categorized PDF tree. |
 | | `min_chars_per_page` | Below this average, a PDF is quarantined as scanned (no OCR). |
 | | `domain_dirs` | Explicit `dir_name: Taxonomy Domain` map. |
+| | `extractor` | PDF text backend: `plain` (default), `pymupdf4llm`, or `docling` (prod-only). See ARCHITECTURE §19. |
+| | `extractor_options` | Per-backend options (e.g. docling `artifacts_path`, `do_ocr`). |
+| | `extraction_fallback.enabled` | Re-extract a document whose text came out glyph-exploded (default true). ARCHITECTURE §19.5. |
+| | `extraction_fallback.max_doc_explosion` | Single-char-line ratio that triggers the fallback (default 0.5; broken docs measure 0.910–0.993, healthy ones 0.00–0.19). |
+| | `extraction_fallback.backend` | Backend used for the retry (default `pymupdf4llm`). |
+| | `extraction_fallback.backend_options` | Options passed to that backend. |
+| | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — no OCR exists to recover it. |
+| | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
 | `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings. |
 | | `api_key_envs` | Ordered env-var names; each is one account in the rotation pool. |
 | | `disabled_keys` | Keys blocked from **new** submissions (still poll their in-flight batches). |
@@ -116,6 +124,12 @@ the approval cap logic, and the exported `domain` column all use them.
 `preprocess_translations.yaml` holds all normalization/filter/dedup thresholds
 used both by the pre-translation source gate and the post-translation cleaning
 pass. Keep the two pipelines agreeing by editing only this file.
+
+Standards-specific gate rules live there too, each with an `enabled` flag and
+thresholds (ARCHITECTURE §19): `foreign_language_filter` (lingua, non-English
+source), `boilerplate_filter` and `toc_index_filter` (dominance-based), and
+`extraction_integrity_filter` — the backstop for glyph-exploded text, whose
+primary defence is `source.extraction_fallback` in `config.yaml`.
 
 ### Mathematics and LaTex training pairs
 
@@ -163,6 +177,116 @@ normal approver (which reruns the current gate and optional approval LLM):
 ```bash
 uv run python reapprove_rejected_chunks.py --apply
 ```
+
+Note: this re-gates the **cached** chunk text. It cannot help when the cached
+text itself is damaged (glyph explosion) — that needs re-ingestion, below.
+
+Note: `approved=false` has two possible authors — the source gate and the
+approval LLM — and no reason is stored on the row, so a query cannot tell them
+apart. If the approval LLM was enabled when the corpus was approved, resetting
+reinstates its *semantic* rejections as well; with `approval.llm.enabled: false`
+they then reach translation ungated. Confirm which authored them before
+`--apply`. `approved=false → NULL` is not reconstructible afterwards, so snapshot
+the ids first:
+
+```sql
+CREATE TABLE reapprove_backup AS
+SELECT id FROM chunks WHERE status = 'PENDING' AND approved = false;
+```
+
+### Analysis and investigation scripts (`scripts/`)
+
+Standalone, read-only, no DB or pipeline state. Run from the repo root against
+exported CSVs and PDFs — safe on a workstation with prod exports copied over.
+
+| Script | Purpose |
+|---|---|
+| `analyze_translation_rejections.py` | Replays the real postprocess filters over a final-translations CSV: reason counts (first-match / any-match / sole-cause), per-domain and per-corpus breakdown, samples. |
+| `analyze_reject_causes.py` | Upstream cause buckets (untranslated passthrough, no-Persian, glyph-exploded source) plus `--gate-replay` to re-run `source_gate` on the English side. |
+| `analyze_corpus_duplication.py` | Separates whole documents ingested twice from repeats inside one document. |
+| `smoke_extractor_compare.py` | Compares extraction backends end-to-end (`--backends plain,pymupdf4llm,docling`). Read `dense_chars` and `expl+appr`, never `clean%` — see ARCHITECTURE §19.5 and REPORT §13.4. |
+| `dump_gate_samples.py` | Prints and writes the actual chunk text per gate verdict, so "why did the gate drop 4,308 chunks" is answerable by reading them. |
+| `reset_pipeline.py` | Clears DB rows and on-disk artifacts together for a clean re-ingest (below). |
+| `review_non_approved_sources.py` | Reviews chunks the gate did not approve. |
+| `export_gate_bundle.py` | Packages one or more documents' gate evidence for another machine: chunk cache, DB rows, a gate replay done on that box, both YAML snapshots, git revision, PDF hashes. Needs the DB; SELECTs only. |
+| `compare_gate_bundle.py` | Diffs a bundle against the local checkout and attributes any divergence to data, config, or code. No DB. |
+
+### Visual PDF investigation casebook
+
+Generate a read-only visual dossier for a random sample of whole documents:
+
+```bash
+uv run python scripts/investigate_pdf_flow.py 5
+```
+
+The command reads the configured PostgreSQL database, chunk cache, PDF input
+tree, raw export, and cleaned export. It never updates any of them. Its only
+writes are a new timestamped directory under `scripts/out/`, containing:
+
+| Output | Purpose |
+|---|---|
+| `index.html` | Searchable casebook: source/Persian text, pipeline state, reason, and mapping confidence for every chunk in the sampled PDFs. |
+| `annotated-pdfs/*.pdf` | Source PDFs with highlighted chunks. Source-gate rejections receive a reason-specific colour; final clean chunks are green; postprocess rejections have a purple underline marker. |
+| `chunks.csv` | Flat, spreadsheet-friendly chunk audit with stage outcomes, reasons, page range, and map confidence. |
+| `report.json` | Full machine-readable report, including per-line PDF rectangles used to annotate the source pages. |
+
+Use `--seed 17` for a repeatable sample, `--output /path/to/new-directory`
+to choose the report location, and `--source-root`, `--chunks-dir`,
+`--raw-csv`, or `--clean-csv` only when analysing copied or relocated prod
+artifacts. `--db-url` overrides `POSTGRES_URL` without changing `.env`.
+
+Sampling considers ACTIVE and COMPLETED documents that have both a matching PDF
+under the current `source.input_root` and `translate_chunks/doc_<id>.chunks.jsonl`.
+Therefore a request for `N` produces `N` annotated PDFs when `N` eligible
+documents exist; otherwise it prints an explicit shortfall warning. This avoids
+sampling historical database rows whose input tree is no longer configured.
+The shortfall output separately reports `missing_pdf`, `missing_cache`, and
+`missing_both`, with representative expected paths, so a source-root mismatch
+can be distinguished from absent `doc_<id>.chunks.jsonl` files immediately.
+
+```bash
+uv run python scripts/investigate_pdf_flow.py 10 --seed 17
+uv run python scripts/investigate_pdf_flow.py 3 \
+  --source-root /srv/pipeline/thesis \
+  --raw-csv /srv/pipeline/final_translations.csv \
+  --clean-csv /srv/pipeline/preprocessed_translations.csv
+```
+
+The chunk cache stores text, not page coordinates. The casebook therefore
+re-aligns each cached chunk against words extracted from the source PDF and
+draws a highlight only when at least 70% of normalized words align in source
+order. The HTML and CSV expose that confidence; an unmatched chunk is never
+painted as if it were known to occur at a particular location. PDFs extracted
+with a different backend or changed after ingestion can therefore have lower
+coverage. A missing PDF is reported in the dossier without preventing review
+of its chunk states and translations.
+
+Source-gate reason attribution is replayed from the current deterministic gate
+configuration. That is exact for the current default (LLM approval disabled).
+If an earlier semantic approval LLM rejected a chunk, its reason was not stored
+by the pipeline and cannot be recovered by this tool. Postprocess reasons are
+replayed from the raw CSV in its original order, preserving stateful duplicate
+rules; final-set membership comes from the cleaned CSV.
+
+### Restarting a corpus from scratch
+
+Needed after an extraction fix: the chunk cache holds the damaged text, so
+re-gating cannot repair it. `reset_pipeline.py` is a dry run unless `--apply`,
+and refuses to run while any provider batch is in flight (truncating then would
+orphan work already paid for).
+
+```bash
+uv run python scripts/reset_pipeline.py                     # dry run, everything
+uv run python scripts/reset_pipeline.py --domain "Physics"  # dry run, one domain
+uv run python scripts/reset_pipeline.py --apply
+```
+
+It clears `documents`, `chunks`, `api_batches`, `translation_requests`,
+`dataset_metrics` **and** `translate_chunks/doc_*.chunks.jsonl` +
+`translate_batches/*` in one operation. Doing only half is unsafe: cache files
+are keyed by document id, so truncating with `RESTART IDENTITY` while leaving the
+files behind lets a stale file be read as a new document's text. Exported CSVs
+are never touched — copy out anything you want to keep first.
 
 ## Running
 
@@ -212,6 +336,14 @@ durable request envelope. The migration is idempotent:
 ```bash
 uv run python migrate_translation_requests.py
 ```
+
+Re-run that migration once on a database that predates the
+one-open-request-per-chunk index. **Stop the daemon first**: it settles every
+unlinked `prepared` request before creating the index, which is only correct
+when no extractor is mid-batch. Requests left `prepared` by a killed extractor
+would otherwise block their chunk from ever being prepared again ("chunk
+already has a prepared translation request"); startup recovery clears that
+debris on every boot, and the index keeps it from recurring.
 
 To pause or reverse rollout, disable `translate.math_protection.enabled` and
 restart the daemon. Do not run the down migration for feature disablement:

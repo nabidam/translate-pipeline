@@ -36,7 +36,9 @@ Refactor the s2orc v1 translation pipeline to replace parquet-shard input with d
 **db_manager.py**
 - Ported from v1
 - `lock_pending_chunks` with SKIP LOCKED two-phase (fresh/retry)
-- `reset_submitting_chunks` recovery
+- `reset_submitting_chunks` recovery (releases SUBMITTING chunks *and* abandons
+  the unlinked PREPARED requests a killed extractor left behind, or the chunk
+  comes back PENDING and can never be prepared again)
 - `status_snapshot`
 
 **worker_approver.py**

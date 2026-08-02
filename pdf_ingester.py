@@ -23,11 +23,13 @@ from multiprocessing import get_context
 
 import pymupdf
 
+import preprocess_translations as pp
 from db_manager import DBManager
 from models import Document, DocumentStatus, Chunk, ChunkStatus
-from source_gate import en_dedup_hash
-from translate_text import split_into_chunks
+from source_gate import en_dedup_hash, glyph_explosion_ratio, source_gate_reason
+from translate_text import split_into_chunks, split_markdown_into_chunks
 from chunk_cache import cache_path
+from extractors import extract as extract_document
 
 logger = logging.getLogger("pdf_ingester")
 
@@ -53,6 +55,43 @@ class PdfIngesterWorker:
         self.cfg = cfg
         self.input_root = source_cfg["input_root"]
         self.min_chars_per_page = int(source_cfg.get("min_chars_per_page", 100))
+        # Extraction backend: plain (default) | pymupdf4llm | docling. See
+        # extractors.py. Markdown backends get the packing chunker; the plain
+        # path is unchanged so articles/theses keep their exact behavior.
+        self.extractor = source_cfg.get("extractor", "plain")
+        self.extractor_options = dict(source_cfg.get("extractor_options", {}))
+        # Markdown backends need gate-aware packing: the gate is used as a
+        # packing BOUNDARY hint so junk (tables/URLs/foreign) is isolated into
+        # its own chunk instead of tainting packed prose. It does NOT drop
+        # anything here — the keep/reject decision stays with the approver, which
+        # re-gates every chunk with the same source_gate before the syncer. The
+        # plain path does not pack and keeps its unchanged pool-based splitting.
+        # Per-document extraction fallback. `plain` shreds typeset standards into
+        # one glyph per line (measured doc ratios 0.910-0.993 across every
+        # standards PDF on prod, vs 0.00-0.19 for documents that extract
+        # correctly). Rather than switching the default backend for everyone --
+        # which regresses article/thesis prose, see analysis/REPORT.md — a
+        # document whose primary extraction is exploded is re-extracted with the
+        # layout-aware backend, and whichever output is less exploded wins.
+        fallback_cfg = dict(source_cfg.get("extraction_fallback", {}) or {})
+        self.fallback_enabled = bool(fallback_cfg.get("enabled", True))
+        self.fallback_backend = fallback_cfg.get("backend", "pymupdf4llm")
+        self.fallback_options = dict(fallback_cfg.get("backend_options", {}) or {})
+        self.max_doc_explosion = float(fallback_cfg.get("max_doc_explosion", 0.5))
+        self.quarantine_when_unresolved = bool(
+            fallback_cfg.get("quarantine_when_unresolved", True)
+        )
+        # Content-level duplicate detection. rel_path uniqueness alone let the
+        # same PDF in under two names, producing duplicate corpora (20.9% of the
+        # standards export) and, when the copies sat in different domain dirs,
+        # identical text under conflicting domain labels.
+        dup_cfg = dict(source_cfg.get("duplicate_detection", {}) or {})
+        self.duplicate_detection = bool(dup_cfg.get("enabled", True))
+        self._block_gate = None
+        # The gate is needed whenever a markdown result is possible: either the
+        # configured backend emits markdown, or the fallback may produce one.
+        if self.extractor != "plain" or self.fallback_enabled:
+            self._block_gate = self._build_block_gate(cfg)
         self.domain_dirs = dict(source_cfg.get("domain_dirs", {}))
         if not self.domain_dirs:
             raise ValueError("source.domain_dirs must map directory names to domains")
@@ -63,7 +102,32 @@ class PdfIngesterWorker:
         self._warned_unknown_dirs = set()
         logger.info(
             f"PDF ingester initialized: root={self.input_root}, "
-            f"{len(self.domain_dirs)} domain dir(s), split_workers={self.split_workers}"
+            f"{len(self.domain_dirs)} domain dir(s), extractor={self.extractor}, "
+            f"split_workers={self.split_workers}"
+        )
+
+    def _build_block_gate(self, cfg):
+        """Build the deterministic source-gate predicate used to gate markdown
+        blocks during packing. Uses the same config the approver's source gate
+        loads, so ingest-time and approval-time gate decisions agree. Returns
+        None (packing without gating) if the gate config cannot be loaded."""
+        gate_cfg_path = (cfg.get("approval", {}).get("source_gate", {}) or {}).get(
+            "config", "preprocess_translations.yaml"
+        )
+        math_cfg = cfg.get("math_protection", {})
+        math_enabled = bool(math_cfg.get("enabled", False)) if isinstance(
+            math_cfg, dict
+        ) else False
+        try:
+            gate_config = pp.load_config(gate_cfg_path)
+        except FileNotFoundError:
+            logger.warning(
+                f"Gate config '{gate_cfg_path}' not found; markdown packing runs "
+                f"without per-block gating"
+            )
+            return None
+        return lambda text: source_gate_reason(
+            text, gate_config, math_protection_enabled=math_enabled
         )
 
     def _make_executor(self):
@@ -151,16 +215,107 @@ class PdfIngesterWorker:
                 ex.shutdown()
         return ingested
 
+    def _active_duplicate(self, sha):
+        """Return an ACTIVE document with this content hash, or None.
+
+        Quarantined rows are deliberately excluded: a quarantine record must not
+        shadow a later file, and two quarantined copies are not each other's
+        duplicate.
+        """
+        with self.db.get_session() as session:
+            return (
+                session.query(Document)
+                .filter(Document.sha256 == sha, Document.status == DocumentStatus.ACTIVE)
+                .first()
+            )
+
+    def _extract_with_fallback(self, abs_path):
+        """Extract, re-extracting with the fallback backend if output is shredded.
+
+        Returns (result, explosion_ratio, fallback_ran). Raises only if the
+        PRIMARY extraction fails; a fallback backend that is missing or broken
+        (optional dependency) is logged and the primary result is kept, so
+        ingestion never aborts on it.
+
+        `fallback_ran` is False when the fallback was disabled or could not run.
+        Only a fallback that actually ran and still produced shredded text proves
+        a document unrecoverable, so quarantine keys off this rather than the
+        ratio alone -- otherwise a missing optional dependency would silently
+        quarantine every standards PDF.
+        """
+        result = extract_document(abs_path, self.extractor, self.extractor_options)
+        explosion = glyph_explosion_ratio(result.text)
+        if not self.fallback_enabled or explosion < self.max_doc_explosion:
+            return result, explosion, False
+
+        logger.warning(
+            f"Extraction looks glyph-exploded (ratio={explosion:.3f} >= "
+            f"{self.max_doc_explosion}) via '{self.extractor}'; retrying with "
+            f"'{self.fallback_backend}'"
+        )
+        try:
+            alt = extract_document(abs_path, self.fallback_backend, self.fallback_options)
+        except Exception as e:
+            logger.error(
+                f"Fallback backend '{self.fallback_backend}' unavailable ({e}); "
+                f"keeping '{self.extractor}' output"
+            )
+            return result, explosion, False
+
+        alt_explosion = glyph_explosion_ratio(alt.text)
+        if alt_explosion < explosion:
+            logger.info(
+                f"Fallback '{self.fallback_backend}' recovered the text "
+                f"(explosion {explosion:.3f} -> {alt_explosion:.3f})"
+            )
+            return alt, alt_explosion, True
+        logger.warning(
+            f"Fallback '{self.fallback_backend}' did not improve extraction "
+            f"(explosion {explosion:.3f} -> {alt_explosion:.3f}); keeping primary"
+        )
+        return result, explosion, True
+
     def _ingest_one(self, rel_path, abs_path, domain, executor):
         logger.info(f"Ingesting PDF: {rel_path} (domain={domain})")
         sha = sha256_file(abs_path)
 
+        if self.duplicate_detection:
+            existing = self._active_duplicate(sha)
+            if existing is not None:
+                self._quarantine(
+                    rel_path,
+                    sha,
+                    domain,
+                    None,
+                    f"duplicate_sha256: already ingested as document "
+                    f"{existing.id} ({existing.rel_path})",
+                )
+                return
+
         try:
-            full_text, page_count = extract_pdf_text(abs_path)
+            result, explosion, fallback_ran = self._extract_with_fallback(abs_path)
         except Exception as e:
             self._quarantine(rel_path, sha, domain, None, f"extraction_error: {e}")
             return
 
+        if (
+            fallback_ran
+            and explosion >= self.max_doc_explosion
+            and self.quarantine_when_unresolved
+        ):
+            # Every backend shredded it: the PDF has no recoverable text layer.
+            # Translating it would only reproduce the untranslated-passthrough
+            # rows this rule exists to prevent.
+            self._quarantine(
+                rel_path,
+                sha,
+                domain,
+                result.page_count,
+                f"extraction_exploded (ratio={explosion:.3f})",
+            )
+            return
+
+        full_text, page_count = result.text, result.page_count
         text_len = len(full_text.strip())
         if page_count == 0 or text_len < self.min_chars_per_page * max(page_count, 1):
             self._quarantine(
@@ -172,8 +327,19 @@ class PdfIngesterWorker:
             )
             return
 
-        # pysbd splitting is the CPU-heavy part; hand it to the process pool.
-        chunks = executor.submit(split_into_chunks, full_text, self.max_chars).result()
+        if result.is_markdown:
+            # Gate-aware packing runs in-thread: the block gate closes over the
+            # lingua detector (not picklable to the process pool). pysbd is only
+            # invoked for the rare oversized block.
+            chunks = split_markdown_into_chunks(
+                full_text, self.max_chars, block_gate=self._block_gate
+            )
+        else:
+            # Plain text: pysbd splitting is the CPU-heavy part; hand it to the
+            # process pool. Unchanged from the original behavior.
+            chunks = executor.submit(
+                split_into_chunks, full_text, self.max_chars
+            ).result()
         if not chunks:
             self._quarantine(rel_path, sha, domain, page_count, "no_chunks_after_split")
             return

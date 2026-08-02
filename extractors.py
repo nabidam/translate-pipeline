@@ -1,0 +1,113 @@
+"""Pluggable PDF text-extraction backends for the ingester.
+
+The backend is selected by ``source.extractor`` in config:
+
+  - ``plain``        PyMuPDF ``get_text("text")``. No dependency beyond pymupdf,
+                     no model weights, fast. Linearizes multi-column / table
+                     layout (see analysis/REPORT.md). **Default** — zero-risk.
+  - ``pymupdf4llm``  Layout/table-aware Markdown via ``pymupdf4llm`` with
+                     ``use_layout(False)`` (no Tesseract OCR). Light, offline,
+                     no model weights. Tables become ``| ... |`` rows.
+  - ``docling``      Docling ``DocumentConverter`` -> Markdown (TableFormer table
+                     model). HEAVY: pulls torch + ~1-2 GB model weights, slow,
+                     cold start. Intended to be validated on the production host,
+                     with models prefetched to ``artifacts_path`` (see
+                     ``docling-tools models download``). Never exercised on a dev
+                     box by the test suite.
+
+Both Markdown backends emit ``<sup>`` / ``<sub>`` / ``<u>`` tags for scientific
+super/subscripts (e.g. "1 Bq = 1 s<sup>-1</sup>"). Those are unwrapped to their
+inner text here so (a) the source_gate ``markup_like`` rule does not reject
+otherwise-good scientific prose, and (b) the exponent still reaches translation.
+
+Missing optional dependencies fail loudly at extract time with an actionable
+message, so a mis-set ``source.extractor`` never silently degrades.
+"""
+
+import re
+from dataclasses import dataclass
+
+import pymupdf
+
+
+@dataclass
+class ExtractResult:
+    text: str
+    page_count: int
+    is_markdown: bool
+
+
+# Unwrap scientific super/subscript and underline tags to their inner text.
+_SCI_TAG_RE = re.compile(r"</?(?:sup|sub|u)>", re.IGNORECASE)
+
+
+def unwrap_sci_tags(md: str) -> str:
+    return _SCI_TAG_RE.sub("", md)
+
+
+def _page_count(path: str) -> int:
+    with pymupdf.open(path) as doc:
+        return len(doc)
+
+
+def extract_plain(path: str) -> ExtractResult:
+    with pymupdf.open(path) as doc:
+        pages = [page.get_text("text") for page in doc]
+        return ExtractResult("\n\n".join(pages), len(pages), False)
+
+
+def extract_pymupdf4llm(path: str, **_options) -> ExtractResult:
+    try:
+        import pymupdf4llm
+    except Exception as e:  # pragma: no cover - depends on env
+        raise RuntimeError(
+            "source.extractor='pymupdf4llm' but the pymupdf4llm package is not "
+            f"importable ({e}). Install it or set source.extractor=plain."
+        ) from e
+    # Classic table-aware path; the 1.28 default use_layout(True) invokes
+    # Tesseract OCR we neither need (born-digital PDFs) nor require installed.
+    pymupdf4llm.use_layout(False)
+    md = pymupdf4llm.to_markdown(path, show_progress=False)
+    return ExtractResult(unwrap_sci_tags(md), _page_count(path), True)
+
+
+def extract_docling(path: str, artifacts_path=None, do_ocr=False, **_options) -> ExtractResult:
+    try:
+        from docling.datamodel.base_models import InputFormat
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+    except Exception as e:  # pragma: no cover - heavy optional dep, prod-only
+        raise RuntimeError(
+            "source.extractor='docling' but the docling package is not importable "
+            f"({e}). docling is heavy (torch + model weights) and is intended for "
+            "the production host — install it and prefetch models there, or set "
+            "source.extractor=plain."
+        ) from e
+    pipeline_options = PdfPipelineOptions(do_ocr=do_ocr)
+    if artifacts_path:
+        # Use locally prefetched weights (air-gapped / no download at runtime).
+        pipeline_options.artifacts_path = artifacts_path
+    converter = DocumentConverter(
+        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)}
+    )
+    md = converter.convert(path).document.export_to_markdown()
+    return ExtractResult(unwrap_sci_tags(md), _page_count(path), True)
+
+
+_BACKENDS = {
+    "plain": extract_plain,
+    "pymupdf4llm": extract_pymupdf4llm,
+    "docling": extract_docling,
+}
+
+
+def extract(path: str, backend: str = "plain", options: dict | None = None) -> ExtractResult:
+    """Extract ``path`` with the named backend. Raises ValueError for unknown
+    backends; RuntimeError (from the backend) when an optional dep is missing."""
+    fn = _BACKENDS.get(backend)
+    if fn is None:
+        raise ValueError(
+            f"Unknown source.extractor '{backend}' "
+            f"(expected one of: {', '.join(_BACKENDS)})"
+        )
+    return fn(path, **(options or {}))

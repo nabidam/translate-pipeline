@@ -14,6 +14,7 @@ dependencies = [
     "pymupdf>=1.24",
     "rich>=13.0",
     "pylatexenc==2.10",
+    "lingua-language-detector>=2.1.1",
 ]
 
 [dependency-groups]
