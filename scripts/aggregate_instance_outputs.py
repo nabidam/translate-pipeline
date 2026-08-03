@@ -217,12 +217,19 @@ def aggregate_csvs(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     LOGGER.info("aggregating %s into %s", filename, output_path)
 
-    # An optional column can only be a single fixed output header if every
-    # instance's input actually has it; otherwise DictReader rows from the
-    # instances that lack it would silently write "" under a header that
-    # falsely implies the value was captured. Peeking headers up front (no
-    # row data read yet) lets the writer's fieldnames be decided once,
-    # before any output bytes are written.
+    # An optional column is included in the output whenever ANY instance has
+    # it -- not only when every instance does. `catalog.ingest` already reads
+    # source_sha256 per row as `(row.get(...) or "").strip()` and falls back
+    # to tier-2 (weaker) document identity per row when it's blank, so a
+    # missing value from one legacy instance is exactly the "no hash for this
+    # row" signal the catalog already understands. All-or-nothing here would
+    # let one legacy instance silently degrade every OTHER instance's rows to
+    # tier-2 too, reintroducing the cross-instance doc_key collision this
+    # column exists to prevent. Only when NO instance has the column is it
+    # omitted entirely, so aggregating old CSVs still produces the original
+    # 4-column output. Peeking headers up front (no row data read yet) lets
+    # the writer's fieldnames be decided once, before any output bytes are
+    # written.
     present_optional_columns: list[str] = []
     if instances:
         headers_by_instance = {}
@@ -235,7 +242,7 @@ def aggregate_csvs(
         present_optional_columns = [
             column
             for column in OPTIONAL_COLUMNS
-            if all(column in header for header in headers_by_instance.values())
+            if any(column in header for header in headers_by_instance.values())
         ]
 
     # Writing beside the target makes replacement atomic on the destination filesystem.
@@ -305,7 +312,12 @@ def aggregate_csvs(
                                 SOURCE_COLUMN: instance.name,
                                 **{column: row[column] for column in REQUIRED_COLUMNS},
                                 **{
-                                    column: row[column]
+                                    # This instance's CSV may not have the
+                                    # column at all even though another
+                                    # instance's does (that's why it made it
+                                    # into present_optional_columns); fall
+                                    # back to "" per row rather than KeyError.
+                                    column: row.get(column, "")
                                     for column in present_optional_columns
                                 },
                             }
