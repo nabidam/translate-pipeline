@@ -350,8 +350,16 @@ def test_main_exports_validation(tmp_path):
     seed(root, count=400, test_bp=500, val_bp=1_000, split_level="row")
     out = tmp_path / "out"
     code = main(
-        ["--catalog", str(root), "--out", str(out), "--split", "validation",
-         "--run-id", "ft-003"]
+        [
+            "--catalog",
+            str(root),
+            "--out",
+            str(out),
+            "--split",
+            "validation",
+            "--run-id",
+            "ft-003",
+        ]
     )
     assert code == 0
     assert (out / "validation.jsonl").is_file()

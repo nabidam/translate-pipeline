@@ -7,7 +7,15 @@ from hypothesis import strategies as st
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from catalog.split import BUCKETS, DEFAULT_TEST_BP, split_of
+from catalog.split import (
+    BUCKETS,
+    DEFAULT_TEST_BP,
+    DEFAULT_VAL_BP,
+    SPLIT_LEVELS,
+    InvalidSplitLevelError,
+    split_key_of,
+    split_of,
+)
 
 
 @given(key=st.text(min_size=1, max_size=80), salt=st.text(min_size=1, max_size=16))
@@ -67,14 +75,6 @@ def test_split_is_order_independent(keys, salt):
     forward = {k: split_of(k, salt) for k in keys}
     backward = {k: split_of(k, salt) for k in reversed(keys)}
     assert forward == backward
-
-
-from catalog.split import (
-    DEFAULT_VAL_BP,
-    SPLIT_LEVELS,
-    InvalidSplitLevelError,
-    split_key_of,
-)
 
 
 def test_val_bp_defaults_to_zero_for_backward_compatibility():

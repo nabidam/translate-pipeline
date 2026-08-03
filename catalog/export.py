@@ -77,7 +77,10 @@ def select_rows(
             continue
         if tgt_lang is not None and record["tgt_lang"] != tgt_lang:
             continue
-        if split_of(split_key_of(record, level), effective_salt, test_bp, val_bp) == split:
+        if (
+            split_of(split_key_of(record, level), effective_salt, test_bp, val_bp)
+            == split
+        ):
             selected.append(record)
     return selected
 

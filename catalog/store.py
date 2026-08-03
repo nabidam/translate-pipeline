@@ -137,7 +137,9 @@ def init_catalog(
     return manifest
 
 
-def check_split_settings(manifest, salt=None, test_bp=None, val_bp=None, split_level=None):
+def check_split_settings(
+    manifest, salt=None, test_bp=None, val_bp=None, split_level=None
+):
     """Raise unless every supplied setting matches the stored one.
 
     `salt`, `test_bp`, `val_bp`, and `split_level` all determine which side a

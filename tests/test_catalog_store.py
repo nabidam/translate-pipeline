@@ -319,7 +319,9 @@ def test_schema_has_doc_and_cluster_keys_not_split_key():
 
 
 def test_init_records_split_settings(tmp_path):
-    manifest = init_catalog(tmp_path, salt="s", test_bp=500, val_bp=250, split_level="row")
+    manifest = init_catalog(
+        tmp_path, salt="s", test_bp=500, val_bp=250, split_level="row"
+    )
     assert manifest["val_bp"] == 250
     assert manifest["split_level"] == "row"
 

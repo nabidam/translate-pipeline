@@ -10,6 +10,7 @@ from catalog.identity import (
     NORMALIZER_VERSION,
     SUPPORTED_LANGS,
     UnsupportedLanguageError,
+    doc_key_of,
     normalize_lang,
     row_key_of,
     src_key_of,
@@ -115,9 +116,6 @@ def test_en_dedup_hash_is_pinned():
     ) == source_gate.en_dedup_hash("The quick brown fox jumps over the lazy dog.")
     # Persian normalization must fold Arabic yeh/kaf to Persian forms.
     assert src_key_of("كتاب ي") == src_key_of("کتاب ی")
-
-
-from catalog.identity import doc_key_of
 
 
 def test_doc_key_prefers_source_sha256():

@@ -311,7 +311,9 @@ def test_ingest_populates_doc_key_from_sha_column(tmp_path):
 def test_ingest_without_sha_column_falls_back_to_instance_scope(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
-    spec = instance(tmp_path, "a", [{"id": "5:0", "en": "hello", "fa": "سلام", "domain": "math"}])
+    spec = instance(
+        tmp_path, "a", [{"id": "5:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
     ingest(root, [spec], "run-1")
     record = read_rows(root).to_pylist()[0]
     assert record["source_sha256"] == ""

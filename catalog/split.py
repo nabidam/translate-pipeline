@@ -30,7 +30,9 @@ def split_of(split_key, salt, test_bp=DEFAULT_TEST_BP, val_bp=DEFAULT_VAL_BP):
     widening the validation band later takes rows from train, never from test.
     """
     if test_bp < 0 or val_bp < 0:
-        raise ValueError(f"bands must be non-negative, got test_bp={test_bp} val_bp={val_bp}")
+        raise ValueError(
+            f"bands must be non-negative, got test_bp={test_bp} val_bp={val_bp}"
+        )
     if test_bp + val_bp > BUCKETS:
         raise ValueError(
             f"test_bp + val_bp must not exceed {BUCKETS}, got {test_bp} + {val_bp}"
