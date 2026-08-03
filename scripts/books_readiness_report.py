@@ -40,11 +40,13 @@ import hashlib
 import json
 import os
 import re
+import signal
 import statistics
 import sys
 import time
 import traceback
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import contextmanager
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -332,6 +334,38 @@ def _dense_chars(text: str) -> int:
     return sum(1 for ch in text if not ch.isspace())
 
 
+@contextmanager
+def _time_limit(seconds):
+    """Abort the enclosed block after ``seconds`` (POSIX only, no-op elsewhere).
+
+    Layout-aware extraction on a pathological PDF can run for hours: one
+    documented case sat on a single 868-page book long enough to hold an
+    otherwise finished 542-document corpus hostage. The alarm fires in the
+    process doing the work, so the document is recorded as a timeout and the
+    corpus completes. It relies on the interpreter reaching Python bytecode to
+    run the handler, which page-loop extractors do — the parent-side stall guard
+    covers the case where it does not.
+    """
+    if not seconds or not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def _handler(_signum, _frame):
+        raise TimeoutError(f"exceeded --doc-timeout of {seconds}s")
+
+    previous = signal.signal(signal.SIGALRM, _handler)
+    # Repeating, not one-shot: pymupdf4llm catches exceptions around its own
+    # per-page work ("find_tables: exception occurred") and carries on, which
+    # swallows the first alarm. Re-arming every few seconds means the timeout
+    # escapes at the next unguarded bytecode instead of being lost.
+    signal.setitimer(signal.ITIMER_REAL, seconds, min(5.0, seconds))
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def analyze_document(job: dict) -> dict:
     """Replay ingest + gate for one PDF. Returns a JSON-serializable record."""
     rel_path = job["rel_path"]
@@ -347,7 +381,8 @@ def analyze_document(job: dict) -> dict:
         # file content under the same configured backend (see _cache_is_valid).
         "extractor_configured": source_cfg.get("extractor", "plain"),
     }
-    try:
+    def _analyze() -> None:
+        """Fill `record` in place; separated so the timeout wraps one call."""
         gate_cfg, math_enabled = gate_config_for(job["cfg"])
 
         def block_gate(text):
@@ -380,16 +415,14 @@ def analyze_document(job: dict) -> dict:
         if fallback_ran and explosion >= max_doc_explosion and quarantine_unresolved:
             record["outcome"] = "quarantined"
             record["quarantine_reason"] = f"extraction_exploded (ratio={explosion:.3f})"
-            record["elapsed_s"] = round(time.time() - started, 2)
-            return record
+            return
         text_len = len(result.text.strip())
         if result.page_count == 0 or text_len < min_chars_per_page * max(result.page_count, 1):
             record["outcome"] = "quarantined"
             record["quarantine_reason"] = (
                 f"no_text_layer ({text_len} chars over {result.page_count} pages)"
             )
-            record["elapsed_s"] = round(time.time() - started, 2)
-            return record
+            return
 
         max_chars = int(job["cfg"]["max_chars"])
         if result.is_markdown:
@@ -399,8 +432,7 @@ def analyze_document(job: dict) -> dict:
         if not chunks:
             record["outcome"] = "quarantined"
             record["quarantine_reason"] = "no_chunks_after_split"
-            record["elapsed_s"] = round(time.time() - started, 2)
-            return record
+            return
 
         # Approver replay: gate every chunk exactly as worker_approver does.
         reasons: dict[str, int] = {}
@@ -471,6 +503,14 @@ def analyze_document(job: dict) -> dict:
                 "samples": samples,
             }
         )
+    try:
+        with _time_limit(job.get("doc_timeout")):
+            _analyze()
+    except TimeoutError as e:
+        # Not an error in the document: the run declined to spend more time on
+        # it. Recorded so it shows up in the summary and can be retried alone.
+        record["outcome"] = "timeout"
+        record["error"] = str(e)
     except Exception as e:
         record["outcome"] = "error"
         record["error"] = f"{type(e).__name__}: {e}"
@@ -516,18 +556,52 @@ def _write_doc_report(out_dir: Path, record: dict) -> Path:
     return path
 
 
-def _cache_is_valid(record: dict, job: dict) -> bool:
+def _kill_pool(executor: ProcessPoolExecutor) -> None:
+    """Terminate pool workers outright.
+
+    `shutdown(wait=False, cancel_futures=True)` cannot stop a task that is
+    already running, and leaving the `with` block joins the workers — so a wedged
+    child would hang the very shutdown meant to escape it. Reaching for the
+    private process map is the only stdlib way to kill them; it is guarded so a
+    future CPython layout change degrades to the old hang rather than crashing.
+    """
+    for process in list(getattr(executor, "_processes", {}).values()):
+        try:
+            process.kill()
+        except Exception:
+            pass
+    executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _cache_is_valid(record: dict, job: dict, retry_failed: bool = False) -> bool:
     """Whether a cached report may stand in for running this job again.
 
     A cached report is only about the file it was computed from, under the
     backend it was computed with. Reusing it across a changed PDF or a different
     `--extractor` would silently blend two runs into one summary — the exact
-    comparison the backend decision rests on. Records written before these keys
-    existed carry neither, so they are recomputed rather than trusted.
+    comparison the backend decision rests on.
+
+    Reports written before `extractor_configured` existed are still honored when
+    the backend can be established from what they do record: a run whose
+    fallback never fired used the configured backend, so `backend_used` answers
+    it. Extraction on a large corpus costs hours, and discarding a completed run
+    over a field name is a worse failure than the one this check prevents.
     """
+    outcome = record.get("outcome")
+    if outcome == "error":
+        # Most errors here are environmental (a backend that was not importable,
+        # a file that was not readable yet). Retrying costs one document; not
+        # retrying hides a fixed problem behind a cached failure.
+        return False
+    if outcome in ("timeout", "stalled") and retry_failed:
+        return False
     if record.get("sha256") != job["sha256"]:
         return False
-    return record.get("extractor_configured") == job["source_cfg"].get("extractor", "plain")
+    configured = job["source_cfg"].get("extractor", "plain")
+    recorded = record.get("extractor_configured")
+    if recorded is None and not record.get("fallback_ran", False):
+        recorded = record.get("backend_used")
+    return recorded == configured
 
 
 def _read_doc_report(path: Path) -> dict | None:
@@ -567,6 +641,11 @@ def summarize(records: list[dict], unmapped: dict, duplicates: list[dict]) -> di
             {"rel_path": r["rel_path"], "reason": r.get("quarantine_reason")}
             for r in records
             if r.get("outcome") == "quarantined"
+        ],
+        "timeouts": [
+            {"rel_path": r["rel_path"], "error": r.get("error")}
+            for r in records
+            if r.get("outcome") in ("timeout", "stalled")
         ],
         "errors": [
             {"rel_path": r["rel_path"], "error": r.get("error")}
@@ -670,6 +749,7 @@ def run(args) -> dict:
                 "sha256": sha,
                 "cfg": cfg,
                 "source_cfg": source_cfg,
+                "doc_timeout": args.doc_timeout,
             }
         )
     if duplicates:
@@ -679,7 +759,7 @@ def run(args) -> dict:
     stale = 0
     for job in jobs:
         cached = None if args.force else _read_doc_report(_doc_out_path(out_dir, job["rel_path"]))
-        if cached is not None and _cache_is_valid(cached, job):
+        if cached is not None and _cache_is_valid(cached, job, args.retry_failed):
             records.append(cached)
         else:
             stale += cached is not None
@@ -706,8 +786,45 @@ def run(args) -> dict:
         # spawn: pymupdf + lingua are not fork-safe next to a threaded parent.
         with ProcessPoolExecutor(max_workers=args.jobs, mp_context=get_context("spawn")) as ex:
             futures = {ex.submit(analyze_document, job): job for job in pending}
-            for fut in as_completed(futures):
-                _store(fut.result())
+            outstanding = set(futures)
+            last_progress = time.time()
+            while outstanding:
+                done, outstanding = wait(outstanding, timeout=30, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    _store(fut.result())
+                if done:
+                    last_progress = time.time()
+                    continue
+                idle = time.time() - last_progress
+                if not args.stall_timeout or idle < args.stall_timeout:
+                    continue
+                # Nothing has completed for stall_timeout: a worker is wedged
+                # somewhere the in-process alarm cannot interrupt (a C-level
+                # extraction loop). Record what never finished and kill the pool
+                # so the corpus summary is still written -- the alternative is
+                # losing an otherwise complete run to one pathological PDF.
+                print(
+                    f"\nWARNING: no document completed in {idle / 60:.0f} min; "
+                    f"abandoning {len(outstanding)} in-flight document(s):",
+                    flush=True,
+                )
+                for fut in outstanding:
+                    job = futures[fut]
+                    print(f"   - {job['rel_path']}")
+                    fut.cancel()
+                    _store(
+                        {
+                            "rel_path": job["rel_path"],
+                            "domain": job["domain"],
+                            "sha256": job["sha256"],
+                            "extractor_configured": job["source_cfg"].get("extractor", "plain"),
+                            "outcome": "stalled",
+                            "error": f"no progress for {idle:.0f}s; worker killed",
+                            "elapsed_s": round(idle, 2),
+                        }
+                    )
+                _kill_pool(ex)
+                break
     else:
         for job in pending:
             _store(analyze_document(job))
@@ -791,6 +908,23 @@ def main(argv=None) -> int:
     parser.add_argument("--limit", type=int, help="analyze only the first N PDFs")
     parser.add_argument("--extractor", help="override source.extractor (plain|pymupdf4llm|docling)")
     parser.add_argument("--force", action="store_true", help="ignore cached per-doc reports")
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="also re-run documents cached as timeout/stalled (errors always re-run)",
+    )
+    parser.add_argument(
+        "--doc-timeout",
+        type=float,
+        default=1800.0,
+        help="give up on a single document after this many seconds (0 disables)",
+    )
+    parser.add_argument(
+        "--stall-timeout",
+        type=float,
+        default=3600.0,
+        help="kill the worker pool when no document completes for this long (0 disables)",
+    )
     args = parser.parse_args(argv)
     run(args)
     return 0

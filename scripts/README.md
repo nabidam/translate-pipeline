@@ -174,7 +174,19 @@ Outputs in `--out-dir`: `summary.json`, `documents.csv` (per-PDF gate-reason and
 advisory-flag columns), and `docs/*.json` with chunk samples. Per-document JSON
 is reused on re-run, so a long corpus run is resumable; `--force` recomputes.
 
-Check first: `quarantined`, `unmapped_directories` (a directory absent from
+A document is skipped on re-run only when its report matches the file's current
+sha256 and the configured extractor, so resuming is safe but pointing two
+backends at one out-dir re-runs everything — keep one out-dir per backend.
+Cached `error` reports always re-run (they are usually environmental); cached
+`timeout` / `stalled` reports are terminal unless `--retry-failed`.
+
+Runaway documents are bounded twice: `--doc-timeout` (default 1800s) aborts one
+document from inside its worker, and `--stall-timeout` (default 3600s) kills the
+pool when nothing completes for that long, so one pathological PDF cannot hold a
+finished corpus hostage — the summary is still written, with the abandoned
+documents recorded.
+
+Check first: `quarantined`, `timeouts`, `unmapped_directories` (a directory absent from
 `source.domain_dirs` is skipped silently by the ingester),
 `duplicates_would_quarantine`, `fragmented_documents`, then `approved_pct` and
 `approved_tiny_chunks`.
