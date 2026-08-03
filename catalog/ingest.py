@@ -1,8 +1,10 @@
 """Merge pipeline instance CSVs into the catalog.
 
-This module deliberately does not import `catalog.split`. Adding data must
-never be able to change an existing row's train/test assignment, and the
-simplest way to guarantee that is to make the split unreachable from here.
+This module deliberately imports only `catalog.split.SPLIT_LEVELS` (the
+`--split-level` choices, used solely at `--init` time) and never
+`split_of`/`split_key_of`. Adding data must never be able to change an
+existing row's train/test assignment, and the simplest way to guarantee
+that is to make the split computation itself unreachable from here.
 
 Instance CSVs use the pipeline's export columns `id,en,fa,domain`. Those
 column names are positional: `en` holds the source text and `fa` the target
@@ -23,6 +25,7 @@ from catalog.identity import (
     row_key_of,
     src_key_of,
 )
+from catalog.split import SPLIT_LEVELS
 from catalog.store import (
     CatalogError,
     append_rows,
@@ -205,6 +208,17 @@ def main(argv=None):
     parser.add_argument("--init", action="store_true", help="create the catalog first")
     parser.add_argument("--salt", default=None, help="required with --init")
     parser.add_argument("--test-bp", type=int, default=500)
+    parser.add_argument(
+        "--split-level",
+        choices=sorted(SPLIT_LEVELS),
+        default="document",
+        help=(
+            "split granularity, set once at --init and recorded in the "
+            "manifest; changing it on an existing catalog requires "
+            "`python -m catalog.migrate`, not this flag"
+        ),
+    )
+    parser.add_argument("--val-bp", type=int, default=0)
     args = parser.parse_args(argv)
 
     try:
@@ -227,7 +241,13 @@ def main(argv=None):
     try:
         with catalog_lock(args.catalog):
             if args.init:
-                init_catalog(args.catalog, salt=args.salt, test_bp=args.test_bp)
+                init_catalog(
+                    args.catalog,
+                    salt=args.salt,
+                    test_bp=args.test_bp,
+                    val_bp=args.val_bp,
+                    split_level=args.split_level,
+                )
             stats = ingest(args.catalog, specs, ingest_run, filename=args.filename)
     except (CatalogError, UnsupportedLanguageError) as exc:
         print(f"error: {exc}", file=sys.stderr)

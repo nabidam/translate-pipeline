@@ -1,9 +1,17 @@
 """Change a catalog's split-determining settings, deliberately and visibly.
 
-`salt`, `split_level`, `test_bp`, and `val_bp` all decide which side a row lands
-on. Changing any of them reshuffles the catalog, which can move rows a model has
-already trained on into the test set. So this is its own command, it reports the
-damage before doing anything, and it does nothing at all without --confirm.
+`split_level`, `test_bp`, and `val_bp` all decide which side a row lands on.
+Changing any of them reshuffles the catalog, which can move rows a model has
+already trained on into the test set. So this is its own command, it reports
+the damage before doing anything, and it does nothing at all without
+--confirm.
+
+`salt` also decides which side a row lands on, but it is deliberately NOT one
+of this command's options: unlike the other three, a new salt has no
+relationship to the old assignment (every bucket is effectively re-rolled at
+random), which is strictly more drastic than widening a band or switching
+levels. There is no supported way to change it after `init` — pick it
+carefully once.
 """
 
 import argparse

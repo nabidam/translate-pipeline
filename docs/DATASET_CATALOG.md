@@ -54,6 +54,7 @@ which emits `source_sha256`. Older CSVs fall through to tier 2 and still work.
 uv run python -m catalog.ingest \
   --catalog /srv/catalog \
   --init --salt "$(openssl rand -hex 16)" \
+  --split-level document --val-bp 0 \
   --instance physics=/srv/qp-physics
 ```
 
@@ -62,13 +63,14 @@ supported way to change it later — it is baked into every row's bucket for
 the life of the catalog (see "Changing split settings" below for the
 settings that *can* be changed).
 
-`--init` only accepts `--salt` and `--test-bp`; it always creates the catalog
-at `split_level="document"` with `val_bp=0` (`catalog.store.init_catalog`
-supports both as keyword arguments, but `catalog.ingest`'s CLI does not
-expose them). To start a catalog at `split_level="row"` or with a non-zero
-validation band, init normally and immediately follow with `catalog.migrate
---confirm` (see below) before ingesting any rows, so the "rows that would
-move" report is trivially zero.
+`--split-level` (`document`, the default, or `row`) and `--val-bp` are only
+meaningful with `--init`: they set the catalog's `split_level` and
+validation band once, at creation, and both are recorded in the manifest.
+There is no way to pick a `split_level` at ingest time on an *existing*
+catalog — that would mean two different rows in the same catalog splitting
+under two different rules. To change `split_level`, `test_bp`, or `val_bp`
+on a catalog that already exists, use `python -m catalog.migrate` (see
+"Changing split settings" below), never `--init` again.
 
 `--init` only works once: if `manifest.json` already exists at `--catalog`,
 it fails with a non-zero exit code and leaves the existing salt, rows, and

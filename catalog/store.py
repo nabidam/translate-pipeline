@@ -158,10 +158,17 @@ def check_split_settings(
             continue
         stored = manifest.get(name)
         if value != stored:
+            if name == "salt":
+                fix = (
+                    "there is no supported way to change a catalog's salt; "
+                    "pass the catalog's own salt (or omit --salt to use it "
+                    "as stored)."
+                )
+            else:
+                fix = "Use `python -m catalog.migrate` to change it deliberately."
             raise SplitSettingsMismatchError(
                 f"{name}={value!r} differs from the catalog's {stored!r}; "
-                "reading under it would reshuffle every split. Use "
-                "`python -m catalog.migrate` to change it deliberately."
+                f"reading under it would reshuffle every split. {fix}"
             )
 
 

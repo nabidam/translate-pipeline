@@ -187,6 +187,84 @@ def test_main_initialises_and_ingests(tmp_path):
     assert read_rows(root).num_rows == 1
 
 
+def test_main_init_accepts_split_level_and_val_bp(tmp_path):
+    """`--init` must be able to create a row-level catalog with a validation
+    band directly -- routing through `catalog.migrate` right after `--init`
+    would be the only way to reach split_level="row" or val_bp>0 otherwise."""
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-v1",
+            "--split-level",
+            "row",
+            "--val-bp",
+            "250",
+        ]
+    )
+    assert code == 0
+    manifest = read_manifest(root)
+    assert manifest["split_level"] == "row"
+    assert manifest["val_bp"] == 250
+
+
+def test_main_init_defaults_split_level_and_val_bp(tmp_path):
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-v1",
+        ]
+    )
+    assert code == 0
+    manifest = read_manifest(root)
+    assert manifest["split_level"] == "document"
+    assert manifest["val_bp"] == 0
+
+
+def test_main_rejects_invalid_split_level(tmp_path):
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "--catalog",
+                str(root),
+                "--instance",
+                f"a={directory}",
+                "--init",
+                "--salt",
+                "salt-v1",
+                "--split-level",
+                "not-a-level",
+            ]
+        )
+
+
 def test_default_ingest_run_is_collision_resistant():
     """Two default ids minted back-to-back (same second) must not collide.
 
