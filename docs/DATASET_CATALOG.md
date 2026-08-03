@@ -5,17 +5,48 @@ instances. Design: `docs/superpowers/specs/2026-08-02-dataset-catalog-design.md`
 
 ## Why splits never move
 
-The train/test assignment is a pure function of the source text:
+The split is a pure function of a stored key, recomputed on every read:
 
 ```
-src_key = en_dedup_hash(source_text)        # == Chunk.source_hash
-bucket  = sha256(f"{salt}:{src_key}")[:8] % 10000
-split   = "test" if bucket < test_bp else "train"
+split_key = cluster_key or (doc_key if split_level == "document" else src_key)
+bucket    = sha256(f"{salt}:{split_key}")[:8] % 10000
+
+bucket < test_bp                    -> test
+bucket < test_bp + val_bp           -> validation
+otherwise                           -> train
 ```
 
 Nothing is stored, so nothing can drift. A row that was train last month is
 still train this month. There is no "which rows were train last run" list to
 keep, because the answer is recomputable from the row itself.
+
+## Split levels
+
+`split_level` is fixed at `init` and recorded in the manifest.
+
+| Level | Keys on | Use when |
+|---|---|---|
+| `document` (default) | `doc_key` | Chunked documents. Every chunk of one PDF lands on one side, so a test chunk's siblings are never in train. |
+| `row` | `src_key` | Corpora of independent sentence pairs, where there are no siblings to leak. |
+
+### Document identity
+
+`doc_key` resolves in this order:
+
+1. `source_sha256` — the PDF's content hash. Stable across pipeline instances,
+   so one book is one document however many instances ingested it.
+2. `(source_instance, source_doc)` — used when the CSV carries no hash.
+   `source_doc` comes from the `{document_id}:{chunk_idx}` id, and
+   `document_id` is a per-instance key, so the same book seen by two instances
+   counts as two documents here.
+3. `src_key` — no document at all. The row becomes its own document, which
+   under document-level splitting behaves exactly like row-level. This is the
+   normal case for a bare TSV of sentence pairs.
+
+A catalog may freely mix all three. There is no per-source configuration.
+
+To get tier 1, export from the pipeline with a current `export_translations.py`,
+which emits `source_sha256`. Older CSVs fall through to tier 2 and still work.
 
 ## Creating a catalog
 
@@ -23,16 +54,56 @@ keep, because the answer is recomputable from the row itself.
 uv run python -m catalog.ingest \
   --catalog /srv/catalog \
   --init --salt "$(openssl rand -hex 16)" \
+  --split-level document --val-bp 0 \
   --instance physics=/srv/qp-physics
 ```
 
-Record the salt. Changing it reshuffles every split.
+Record the salt. Changing it reshuffles every split, and there is no
+supported way to change it later — it is baked into every row's bucket for
+the life of the catalog (see "Changing split settings" below for the
+settings that *can* be changed).
+
+`--split-level` (`document`, the default, or `row`) and `--val-bp` are only
+meaningful with `--init`: they set the catalog's `split_level` and
+validation band once, at creation, and both are recorded in the manifest.
+There is no way to pick a `split_level` at ingest time on an *existing*
+catalog — that would mean two different rows in the same catalog splitting
+under two different rules. To change `split_level`, `test_bp`, or `val_bp`
+on a catalog that already exists, use `python -m catalog.migrate` (see
+"Changing split settings" below), never `--init` again.
 
 `--init` only works once: if `manifest.json` already exists at `--catalog`,
 it fails with a non-zero exit code and leaves the existing salt, rows, and
 ingest history untouched instead of silently regenerating the salt in place.
 Running the block above a second time against the same `--catalog` path is a
 mistake, not a way to add more data — use "Adding data" below for that.
+
+## Changing split settings
+
+`split_level`, `test_bp`, and `val_bp` all determine assignments once the
+catalog exists. Not every read asserts all three: `catalog.export` accepts
+`--salt` and `--split-level` and checks each against the manifest via
+`check_split_settings` (raising `SplitSettingsMismatchError`, or its
+`SaltMismatchError` subclass for the salt case) on mismatch, but it has no
+`--test-bp`/`--val-bp` flags to assert, and `catalog.freeze_eval` takes no
+operator-supplied split settings at all, so it has nothing to assert.
+Changing one is its own command, and it never mutates anything on a dry run:
+
+```bash
+# dry run — reports how many rows would move, changes nothing
+uv run python -m catalog.migrate --catalog /srv/catalog --split-level row
+
+# apply
+uv run python -m catalog.migrate --catalog /srv/catalog --split-level row --confirm
+```
+
+`--test-bp` and `--val-bp` work the same way and can be combined with
+`--split-level` in one call. `salt` is not one of `migrate`'s options —
+there is no supported way to change it after `init`; see "Creating a
+catalog" above.
+
+Rows that move sides may already have been trained on. Check the usage log
+before confirming.
 
 ## Adding data
 
@@ -71,16 +142,26 @@ uv run python -m catalog.export \
   --split train --run-id ft-004 --model-tag base-v1
 ```
 
-Writes `train.jsonl` and `export_manifest.json`, and records one usage event
-per exported row.
+Writes `<split>.jsonl` and `export_manifest.json`, and records one usage
+event per exported row.
 
-`--salt`, if given, is an assertion, not a configuration knob: it is checked
-against the catalog's stored salt and export raises `SaltMismatchError` on any
-mismatch, because exporting under a different salt would silently reshuffle
-every split. There is no flag to force a different salt through — the catalog
-was created with one salt (via `catalog.ingest --init --salt`) and every
-export uses that same salt for the life of the catalog. Omit `--salt` to use
-the stored salt as-is.
+`--split` accepts `train`, `validation`, or `test`. Validation exists only
+when the catalog was created (or migrated) with a non-zero `val_bp`;
+otherwise the band is empty and the export writes zero rows.
+
+Write each split to its own `--out` directory, or the per-split
+`export_manifest.json` of the second export overwrites the first —
+`<split>.jsonl` itself is named per split, but the manifest is not.
+
+`--salt` and `--split-level`, if given, are assertions, not configuration
+knobs: each is checked against the catalog's stored value
+(`check_split_settings`) and export raises `SplitSettingsMismatchError` (the
+salt case is also exposed as `SaltMismatchError`, a subclass, for backward
+compatibility) on any mismatch, because exporting under a different setting
+would silently reshuffle every split. There is no flag to force a different
+salt through — the catalog was created with one salt (via `catalog.ingest
+--init --salt`) and every export uses that same salt for the life of the
+catalog. Omit either flag to use the catalog's stored value as-is.
 
 ## Frozen evaluation set
 

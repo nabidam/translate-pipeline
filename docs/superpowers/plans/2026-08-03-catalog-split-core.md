@@ -27,7 +27,15 @@
 
 `uv run pytest -q` currently reports **299 passed, 0 failed** in the main checkout. Any failure you see is either yours or an environment problem — investigate, do not ignore.
 
-Note: `.env` is gitignored and absent from git worktrees. Without it, `tests/test_pipeline.py::test_syncer_fans_out_canonical_translation_to_waiting_duplicate` fails with `legacy_raw_math_mismatch`. That is an environment artifact, not a code defect. If you are in a worktree and see exactly that one failure, copy `.env` from the main checkout or ignore that single test.
+Known pre-existing test-hygiene defect, unrelated to this plan:
+`tests/test_pipeline.py::test_syncer_fans_out_canonical_translation_to_waiting_duplicate`
+is **not hermetic**. It reads the developer-local chunk cache at
+`translate_chunks/doc_*.chunks.jsonl`, which is gitignored, so the test passes
+only where that leftover pipeline data happens to exist and fails on any fresh
+checkout with `legacy_raw_math_mismatch`. The worktree for this plan already has
+those files copied in, so your baseline is a clean 299 passed. Do not "fix" this
+test and do not delete those files. Fixing it properly means giving the test its
+own fixture, which is out of scope here.
 
 ## File Structure
 

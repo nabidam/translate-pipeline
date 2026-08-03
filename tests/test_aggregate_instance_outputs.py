@@ -29,8 +29,16 @@ def test_aggregate_csvs_preserves_rows_and_adds_source_instance(tmp_path):
     first = tmp_path / "first"
     second = tmp_path / "second"
     header = ["id", "en", "fa", "domain"]
-    write_csv(first / "final_translations.csv", header, [{"id": "1:0", "en": "a", "fa": "الف", "domain": "math"}])
-    write_csv(second / "final_translations.csv", header, [{"id": "1:0", "en": "b", "fa": "ب", "domain": "bio"}])
+    write_csv(
+        first / "final_translations.csv",
+        header,
+        [{"id": "1:0", "en": "a", "fa": "الف", "domain": "math"}],
+    )
+    write_csv(
+        second / "final_translations.csv",
+        header,
+        [{"id": "1:0", "en": "b", "fa": "ب", "domain": "bio"}],
+    )
 
     output = tmp_path / "aggregate" / "final_translations_aggregated.csv"
     count, columns = aggregate_csvs(
@@ -53,19 +61,25 @@ def test_aggregate_csvs_ignores_non_required_columns(tmp_path):
     first = tmp_path / "first"
     second = tmp_path / "second"
     required = ["id", "en", "fa", "domain"]
-    write_csv(first / "final_translations.csv", required, [{"id": "1:0", "en": "one", "fa": "یک", "domain": "math"}])
+    write_csv(
+        first / "final_translations.csv",
+        required,
+        [{"id": "1:0", "en": "one", "fa": "یک", "domain": "math"}],
+    )
     write_csv(
         second / "final_translations.csv",
         [*required, "math_parse_status", "math_span_count", "math_match_status"],
-        [{
-            "id": "2:0",
-            "en": "two",
-            "fa": "دو",
-            "domain": "physics",
-            "math_parse_status": "valid",
-            "math_span_count": "1",
-            "math_match_status": "match",
-        }],
+        [
+            {
+                "id": "2:0",
+                "en": "two",
+                "fa": "دو",
+                "domain": "physics",
+                "math_parse_status": "valid",
+                "math_span_count": "1",
+                "math_match_status": "match",
+            }
+        ],
     )
     output = tmp_path / "final_translations_aggregated.csv"
 
@@ -88,7 +102,126 @@ def test_aggregate_csvs_ignores_non_required_columns(tmp_path):
     }
 
 
-def test_aggregate_csvs_rejects_missing_required_columns_without_replacing_output(tmp_path):
+def test_aggregate_csvs_passes_through_source_sha256_when_all_instances_have_it(
+    tmp_path,
+):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    header = ["id", "en", "fa", "domain", "source_sha256"]
+    write_csv(
+        first / "final_translations.csv",
+        header,
+        [
+            {
+                "id": "12:0",
+                "en": "a",
+                "fa": "الف",
+                "domain": "math",
+                "source_sha256": "aaa",
+            }
+        ],
+    )
+    write_csv(
+        second / "final_translations.csv",
+        header,
+        [{"id": "12:0", "en": "b", "fa": "ب", "domain": "bio", "source_sha256": "bbb"}],
+    )
+    output = tmp_path / "aggregate" / "final_translations_aggregated.csv"
+
+    count, columns = aggregate_csvs(
+        [Instance("math-worker", first), Instance("bio-worker", second)],
+        "final_translations.csv",
+        output,
+    )
+
+    with output.open(newline="", encoding="utf-8-sig") as source:
+        rows = list(csv.DictReader(source))
+    assert count == 2
+    assert columns == ["source_instance", *header]
+    # Two different instances' bare id "12" must not collapse to the same
+    # doc_key downstream: distinct source_sha256 values are what keeps them
+    # apart at the catalog's document-identity layer.
+    assert [row["source_sha256"] for row in rows] == ["aaa", "bbb"]
+
+
+def test_aggregate_csvs_backfills_source_sha256_per_row_when_some_instances_lack_it(
+    tmp_path,
+):
+    """A legacy instance without source_sha256 must not degrade its
+    sha-carrying sibling's rows to tier-2 identity too: the column is
+    included because SOME instance has it, and only the legacy instance's
+    own rows fall back to "" -- exactly the per-row "no hash" signal
+    catalog.ingest already reads as `(row.get("source_sha256") or "")`."""
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    with_sha = ["id", "en", "fa", "domain", "source_sha256"]
+    without_sha = ["id", "en", "fa", "domain"]
+    write_csv(
+        first / "final_translations.csv",
+        with_sha,
+        [
+            {
+                "id": "1:0",
+                "en": "a",
+                "fa": "الف",
+                "domain": "math",
+                "source_sha256": "aaa",
+            }
+        ],
+    )
+    write_csv(
+        second / "final_translations.csv",
+        without_sha,
+        [{"id": "2:0", "en": "b", "fa": "ب", "domain": "bio"}],
+    )
+    output = tmp_path / "aggregate" / "final_translations_aggregated.csv"
+
+    count, columns = aggregate_csvs(
+        [Instance("math-worker", first), Instance("bio-worker", second)],
+        "final_translations.csv",
+        output,
+    )
+
+    with output.open(newline="", encoding="utf-8-sig") as source:
+        rows = list(csv.DictReader(source))
+    assert count == 2
+    assert columns == ["source_instance", "id", "en", "fa", "domain", "source_sha256"]
+    by_instance = {row["source_instance"]: row["source_sha256"] for row in rows}
+    assert by_instance == {"math-worker": "aaa", "bio-worker": ""}
+
+
+def test_aggregate_csvs_omits_source_sha256_when_no_instance_has_it(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    header = ["id", "en", "fa", "domain"]
+    write_csv(
+        first / "final_translations.csv",
+        header,
+        [{"id": "1:0", "en": "a", "fa": "الف", "domain": "math"}],
+    )
+    write_csv(
+        second / "final_translations.csv",
+        header,
+        [{"id": "2:0", "en": "b", "fa": "ب", "domain": "bio"}],
+    )
+    output = tmp_path / "aggregate" / "final_translations_aggregated.csv"
+
+    count, columns = aggregate_csvs(
+        [Instance("math-worker", first), Instance("bio-worker", second)],
+        "final_translations.csv",
+        output,
+    )
+
+    with output.open(newline="", encoding="utf-8-sig") as source:
+        rows = list(csv.DictReader(source))
+    assert count == 2
+    assert columns == ["source_instance", "id", "en", "fa", "domain"]
+    assert "source_sha256" not in rows[0]
+
+
+def test_aggregate_csvs_rejects_missing_required_columns_without_replacing_output(
+    tmp_path,
+):
     instance = tmp_path / "instance"
     write_csv(instance / "final_translations.csv", ["id", "en"], [])
     output = tmp_path / "final_translations_aggregated.csv"
@@ -117,7 +250,9 @@ def test_sample_tsv_rows_uses_stable_line_based_ids_and_is_seeded(tmp_path):
     assert all(len(row.pair_sha256) == 64 for row in first)
 
 
-def test_main_adds_sampled_tsv_rows_only_to_clean_aggregate_and_writes_manifest(tmp_path):
+def test_main_adds_sampled_tsv_rows_only_to_clean_aggregate_and_writes_manifest(
+    tmp_path,
+):
     instance = tmp_path / "pipeline"
     header = ["id", "en", "fa", "domain"]
     row = {"id": "1:0", "en": "pipeline", "fa": "خط لوله", "domain": "physics"}
@@ -155,7 +290,9 @@ def test_main_adds_sampled_tsv_rows_only_to_clean_aggregate_and_writes_manifest(
         newline="", encoding="utf-8-sig"
     ) as source:
         clean_rows = list(csv.DictReader(source))
-    manifest = json.loads((output_dir / "tsv_sample_ids.json").read_text(encoding="utf-8"))
+    manifest = json.loads(
+        (output_dir / "tsv_sample_ids.json").read_text(encoding="utf-8")
+    )
 
     assert len(raw_rows) == 1
     assert len(clean_rows) == 3

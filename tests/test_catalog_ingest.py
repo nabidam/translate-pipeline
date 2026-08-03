@@ -16,11 +16,13 @@ from catalog.ingest import (
     parse_instance,
 )
 from catalog.store import (
+    CatalogError,
     IngestRunExistsError,
     existing_row_keys,
     init_catalog,
     read_manifest,
     read_rows,
+    write_manifest,
 )
 
 
@@ -90,7 +92,7 @@ def test_ingest_is_idempotent(tmp_path):
 
 
 def test_ingest_keeps_language_pairs_as_distinct_rows(tmp_path):
-    """Same source, two target languages -> two rows sharing a split_key."""
+    """Same source, two target languages -> two rows sharing a src_key."""
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
     text = "shared source"
@@ -107,7 +109,7 @@ def test_ingest_keeps_language_pairs_as_distinct_rows(tmp_path):
     table = read_rows(root).to_pylist()
     assert len(table) == 2
     assert {r["tgt_lang"] for r in table} == {"fa", "ar"}
-    assert len({r["split_key"] for r in table}) == 1
+    assert len({r["src_key"] for r in table}) == 1
 
 
 def test_ingest_drops_malformed_rows(tmp_path):
@@ -187,6 +189,84 @@ def test_main_initialises_and_ingests(tmp_path):
     assert read_rows(root).num_rows == 1
 
 
+def test_main_init_accepts_split_level_and_val_bp(tmp_path):
+    """`--init` must be able to create a row-level catalog with a validation
+    band directly -- routing through `catalog.migrate` right after `--init`
+    would be the only way to reach split_level="row" or val_bp>0 otherwise."""
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-v1",
+            "--split-level",
+            "row",
+            "--val-bp",
+            "250",
+        ]
+    )
+    assert code == 0
+    manifest = read_manifest(root)
+    assert manifest["split_level"] == "row"
+    assert manifest["val_bp"] == 250
+
+
+def test_main_init_defaults_split_level_and_val_bp(tmp_path):
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-v1",
+        ]
+    )
+    assert code == 0
+    manifest = read_manifest(root)
+    assert manifest["split_level"] == "document"
+    assert manifest["val_bp"] == 0
+
+
+def test_main_rejects_invalid_split_level(tmp_path):
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "--catalog",
+                str(root),
+                "--instance",
+                f"a={directory}",
+                "--init",
+                "--salt",
+                "salt-v1",
+                "--split-level",
+                "not-a-level",
+            ]
+        )
+
+
 def test_default_ingest_run_is_collision_resistant():
     """Two default ids minted back-to-back (same second) must not collide.
 
@@ -263,6 +343,89 @@ def test_main_init_on_existing_catalog_fails_and_preserves_rows(tmp_path):
     assert read_rows(root).num_rows == 1
 
 
+def test_ingest_refuses_pre_split_manifest_and_leaves_rows_untouched(tmp_path):
+    """Finding 2: `existing_row_keys` only projects `row_key`, so it survives
+    a pre-branch manifest that has no `doc_key` column. Ingesting into it
+    would complete with rc=0 and then brick every later read with a duckdb
+    schema-mismatch error. Refuse before any write instead."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    manifest = read_manifest(root)
+    del manifest["split_level"]
+    write_manifest(root, manifest)
+
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    with pytest.raises(CatalogError):
+        ingest(root, [spec], "run-1")
+
+    assert read_rows(root).num_rows == 0
+    assert read_manifest(root)["ingest_runs"] == []
+
+
+def test_main_init_with_invalid_bands_reports_error_not_traceback(tmp_path):
+    """Finding 3: `init_catalog` raises bare ValueError for invalid bands;
+    `main` must catch it like `catalog.migrate` does, not let it propagate
+    as an uncaught traceback."""
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-v1",
+            "--test-bp",
+            "9999",
+            "--val-bp",
+            "9999",
+        ]
+    )
+    assert code != 0
+    assert not (root / "manifest.json").is_file()
+
+
+def test_main_rejects_split_flags_without_init(tmp_path):
+    """Finding 4: --split-level/--test-bp/--val-bp only take effect at
+    --init time; supplying them without --init must fail loudly rather than
+    silently proceeding against the catalog's existing manifest."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500, split_level="document")
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    original_manifest = read_manifest(root)
+
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--split-level",
+            "row",
+            "--test-bp",
+            "9999",
+            "--val-bp",
+            "9999",
+        ]
+    )
+
+    assert code != 0
+    assert read_manifest(root) == original_manifest
+    assert read_rows(root).num_rows == 0
+
+
 def test_main_rejects_unknown_language(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
@@ -273,3 +436,93 @@ def test_main_rejects_unknown_language(tmp_path):
     )
     code = main(["--catalog", str(root), "--instance", f"a={directory}:en:klingon"])
     assert code != 0
+
+
+def test_ingest_populates_doc_key_from_sha_column(tmp_path):
+    """Same PDF from two instances resolves to one document."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    header = ["id", "en", "fa", "domain", "source_sha256"]
+    for name, doc_id in (("a", "1"), ("b", "77")):
+        directory = tmp_path / name
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / "final_translations.csv").open(
+            "w", newline="", encoding="utf-8-sig"
+        ) as handle:
+            writer = csv.DictWriter(handle, fieldnames=header)
+            writer.writeheader()
+            writer.writerow(
+                {
+                    "id": f"{doc_id}:0",
+                    "en": f"text from {name}",
+                    "fa": "متن",
+                    "domain": "math",
+                    "source_sha256": "SHA-SAME",
+                }
+            )
+    specs = [
+        InstanceSpec(name="a", path=tmp_path / "a"),
+        InstanceSpec(name="b", path=tmp_path / "b"),
+    ]
+    ingest(root, specs, "run-1")
+    rows = read_rows(root).to_pylist()
+    assert len(rows) == 2
+    assert len({r["doc_key"] for r in rows}) == 1
+    assert all(r["source_sha256"] == "SHA-SAME" for r in rows)
+
+
+def test_ingest_without_sha_column_falls_back_to_instance_scope(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(
+        tmp_path, "a", [{"id": "5:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    ingest(root, [spec], "run-1")
+    record = read_rows(root).to_pylist()[0]
+    assert record["source_sha256"] == ""
+    assert record["doc_key"]
+    assert record["doc_key"] != record["src_key"]
+
+
+def test_ingest_groups_chunks_of_one_document(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    rows = [
+        {"id": "5:0", "en": "chunk zero", "fa": "صفر", "domain": "math"},
+        {"id": "5:1", "en": "chunk one", "fa": "یک", "domain": "math"},
+        {"id": "6:0", "en": "other doc", "fa": "دیگر", "domain": "math"},
+    ]
+    ingest(root, [instance(tmp_path, "a", rows)], "run-1")
+    records = read_rows(root).to_pylist()
+    by_doc = {}
+    for record in records:
+        by_doc.setdefault(record["source_doc"], set()).add(record["doc_key"])
+    assert by_doc["5"] == by_doc["5"] and len(by_doc["5"]) == 1
+    assert by_doc["5"] != by_doc["6"]
+
+
+def test_export_translations_header_includes_source_sha256():
+    """The pipeline exporter must emit the column ingest reads for doc identity."""
+    import export_translations
+
+    source = Path(export_translations.__file__).read_text(encoding="utf-8")
+    assert '"source_sha256"' in source
+    assert '["id", "en", "fa", "domain", "source_sha256"]' in source
+
+
+def test_translation_postprocess_raw_fields_matches_exporter_header():
+    """The daemon-side appender must accept the header the exporter writes.
+
+    export_translations.py and translation_postprocess.py both append to the
+    same live final_translations.csv. If their headers diverge, the daemon's
+    hard header-mismatch check bricks the pipeline on the next commit.
+    """
+    import translation_postprocess
+
+    assert translation_postprocess.RAW_FIELDS == [
+        "id",
+        "en",
+        "fa",
+        "domain",
+        "source_sha256",
+    ]

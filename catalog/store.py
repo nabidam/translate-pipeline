@@ -23,12 +23,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from catalog.identity import NORMALIZER_VERSION
+from catalog.split import BUCKETS, DEFAULT_TEST_BP, DEFAULT_VAL_BP, SPLIT_LEVELS
 
 ROWS_SCHEMA = pa.schema(
     [
         ("row_key", pa.string()),
         ("src_key", pa.string()),
-        ("split_key", pa.string()),
+        ("doc_key", pa.string()),
+        ("cluster_key", pa.string()),
         ("src_lang", pa.string()),
         ("tgt_lang", pa.string()),
         ("src_text", pa.string()),
@@ -77,11 +79,21 @@ class IngestRunExistsError(CatalogError):
     """An `ingest_run` id was reused; the prior partition would be destroyed."""
 
 
+class SplitSettingsMismatchError(CatalogError):
+    """A setting that determines split assignment differs from the stored one."""
+
+
 def utc_now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
-def init_catalog(root, salt, test_bp):
+def init_catalog(
+    root,
+    salt,
+    test_bp=DEFAULT_TEST_BP,
+    val_bp=DEFAULT_VAL_BP,
+    split_level="document",
+):
     """Create the catalog layout and manifest; return the manifest.
 
     Refuses to run against a root that already has a manifest: overwriting it
@@ -100,18 +112,64 @@ def init_catalog(root, salt, test_bp):
             "the existing catalog, or remove the catalog directory first if "
             "you really mean to start over."
         )
+    if split_level not in SPLIT_LEVELS:
+        raise ValueError(
+            f"unknown split level {split_level!r}; expected one of {sorted(SPLIT_LEVELS)}"
+        )
+    if test_bp < 0 or val_bp < 0 or test_bp + val_bp > BUCKETS:
+        raise ValueError(
+            f"invalid bands: test_bp={test_bp} val_bp={val_bp} (must be "
+            f"non-negative and sum to at most {BUCKETS})"
+        )
     (root / "rows").mkdir(parents=True, exist_ok=True)
     (root / "usage").mkdir(parents=True, exist_ok=True)
     (root / "rejects").mkdir(parents=True, exist_ok=True)
     manifest = {
         "salt": salt,
         "test_bp": test_bp,
+        "val_bp": val_bp,
+        "split_level": split_level,
         "normalizer_version": NORMALIZER_VERSION,
         "created_at": utc_now_iso(),
         "ingest_runs": [],
     }
     write_manifest(root, manifest)
     return manifest
+
+
+def check_split_settings(
+    manifest, salt=None, test_bp=None, val_bp=None, split_level=None
+):
+    """Raise unless every supplied setting matches the stored one.
+
+    `salt`, `test_bp`, `val_bp`, and `split_level` all determine which side a
+    row lands on. Reading a catalog under a different value would silently
+    reshuffle it, moving rows the model already trained on into the test set.
+    Passing None for a setting means "do not assert on it".
+    """
+    supplied = {
+        "salt": salt,
+        "test_bp": test_bp,
+        "val_bp": val_bp,
+        "split_level": split_level,
+    }
+    for name, value in supplied.items():
+        if value is None:
+            continue
+        stored = manifest.get(name)
+        if value != stored:
+            if name == "salt":
+                fix = (
+                    "there is no supported way to change a catalog's salt; "
+                    "pass the catalog's own salt (or omit --salt to use it "
+                    "as stored)."
+                )
+            else:
+                fix = "Use `python -m catalog.migrate` to change it deliberately."
+            raise SplitSettingsMismatchError(
+                f"{name}={value!r} differs from the catalog's {stored!r}; "
+                f"reading under it would reshuffle every split. {fix}"
+            )
 
 
 def read_manifest(root):

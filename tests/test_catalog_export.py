@@ -9,12 +9,26 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from catalog.export import SaltMismatchError, export, main, select_rows
 from catalog.freeze_eval import freeze, load_frozen
 from catalog.freeze_eval import main as freeze_main
-from catalog.split import split_of
+from catalog.split import split_key_of, split_of
 from catalog.store import append_rows, init_catalog, read_manifest
 
 
-def seed(root, count=400, tgt_lang="fa", domain="math"):
-    init_catalog(root, salt="salt-v1", test_bp=500)
+def seed(
+    root,
+    count=400,
+    tgt_lang="fa",
+    domain="math",
+    test_bp=500,
+    val_bp=0,
+    split_level="row",
+):
+    init_catalog(
+        root,
+        salt="salt-v1",
+        test_bp=test_bp,
+        val_bp=val_bp,
+        split_level=split_level,
+    )
     records = []
     for index in range(count):
         src_key = f"src-{index}"
@@ -22,7 +36,8 @@ def seed(root, count=400, tgt_lang="fa", domain="math"):
             {
                 "row_key": f"row-{index}-{tgt_lang}",
                 "src_key": src_key,
-                "split_key": src_key,
+                "doc_key": f"doc-{index}",
+                "cluster_key": None,
                 "src_lang": "en",
                 "tgt_lang": tgt_lang,
                 "src_text": f"source {index}",
@@ -61,7 +76,7 @@ def test_select_rows_matches_split_function(tmp_path):
     root = tmp_path / "catalog"
     seed(root)
     for record in select_rows(root, "test"):
-        assert split_of(record["split_key"], "salt-v1") == "test"
+        assert split_of(split_key_of(record, "row"), "salt-v1") == "test"
 
 
 def test_select_rows_filters_by_domain(tmp_path):
@@ -148,7 +163,8 @@ def test_split_is_stable_when_catalog_grows(tmp_path):
             {
                 "row_key": f"row-late-{index}",
                 "src_key": src_key,
-                "split_key": src_key,
+                "doc_key": f"doc-{index}",
+                "cluster_key": None,
                 "src_lang": "en",
                 "tgt_lang": "fa",
                 "src_text": f"late {index}",
@@ -272,3 +288,78 @@ def test_freeze_main_nonexistent_catalog_returns_error_not_traceback(tmp_path):
     missing = tmp_path / "does-not-exist"
     code = freeze_main(["--catalog", str(missing), "--name", "eval_v1"])
     assert code == 1
+
+
+def test_document_level_keeps_chunks_of_one_document_together(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="salt-v1", test_bp=500, split_level="document")
+    records = []
+    for doc in range(50):
+        for chunk in range(20):
+            records.append(
+                {
+                    "row_key": f"row-{doc}-{chunk}",
+                    "src_key": f"src-{doc}-{chunk}",
+                    "doc_key": f"doc-{doc}",
+                    "cluster_key": None,
+                    "src_lang": "en",
+                    "tgt_lang": "fa",
+                    "src_text": f"text {doc} {chunk}",
+                    "tgt_text": f"متن {doc} {chunk}",
+                    "domain": "math",
+                    "source_instance": "a",
+                    "source_id": f"{doc}:{chunk}",
+                    "source_doc": str(doc),
+                    "source_sha256": "",
+                    "created_at": "2026-08-03T12:00:00+00:00",
+                    "ingest_run": "run-1",
+                    "curation_note": "",
+                    "pipeline_version": "",
+                    "gate_reason": "approved",
+                }
+            )
+    append_rows(root, "run-1", records)
+
+    sides = {}
+    for name in ("train", "test"):
+        for record in select_rows(root, name):
+            sides.setdefault(record["source_doc"], set()).add(name)
+    assert all(len(v) == 1 for v in sides.values()), "a document straddled the split"
+
+
+def test_validation_split_is_exported(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root, count=400, test_bp=500, val_bp=1_000, split_level="row")
+    val = select_rows(root, "validation")
+    assert val
+    total = len(select_rows(root, "train")) + len(select_rows(root, "test")) + len(val)
+    assert total == 400
+
+
+def test_export_refuses_split_level_mismatch(tmp_path):
+    from catalog.store import SplitSettingsMismatchError
+
+    root = tmp_path / "catalog"
+    seed(root, split_level="row")
+    with pytest.raises(SplitSettingsMismatchError):
+        select_rows(root, "train", split_level="document")
+
+
+def test_main_exports_validation(tmp_path):
+    root = tmp_path / "catalog"
+    seed(root, count=400, test_bp=500, val_bp=1_000, split_level="row")
+    out = tmp_path / "out"
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--out",
+            str(out),
+            "--split",
+            "validation",
+            "--run-id",
+            "ft-003",
+        ]
+    )
+    assert code == 0
+    assert (out / "validation.jsonl").is_file()

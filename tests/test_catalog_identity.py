@@ -10,6 +10,7 @@ from catalog.identity import (
     NORMALIZER_VERSION,
     SUPPORTED_LANGS,
     UnsupportedLanguageError,
+    doc_key_of,
     normalize_lang,
     row_key_of,
     src_key_of,
@@ -115,3 +116,64 @@ def test_en_dedup_hash_is_pinned():
     ) == source_gate.en_dedup_hash("The quick brown fox jumps over the lazy dog.")
     # Persian normalization must fold Arabic yeh/kaf to Persian forms.
     assert src_key_of("كتاب ي") == src_key_of("کتاب ی")
+
+
+def test_doc_key_prefers_source_sha256():
+    """The PDF hash is stable across instances; document_id is not."""
+    a = doc_key_of("sha-abc", "instance-one", "12", "src-1")
+    b = doc_key_of("sha-abc", "instance-two", "99", "src-2")
+    assert a == b
+
+
+def test_doc_key_falls_back_to_instance_and_doc():
+    key = doc_key_of("", "instance-one", "12", "src-1")
+    assert key == doc_key_of("", "instance-one", "12", "src-other")
+    assert key != doc_key_of("", "instance-two", "12", "src-1")
+    assert key != doc_key_of("", "instance-one", "13", "src-1")
+
+
+def test_doc_key_falls_back_to_src_key_when_no_document():
+    """A document-less row is its own document."""
+    assert doc_key_of("", "", "", "src-1") == "src-1"
+
+
+def test_doc_key_fallback_tiers_do_not_collide():
+    """Tier 1 and tier 2 must be namespaced apart.
+
+    Without the tier discriminator prefix ("doc" vs "inst"), a sha256 and an
+    (instance, doc) pair with the right values could hash identically. The
+    prefixes ("doc" and "inst") prevent this collision.
+
+    This test constructs tier 1 and tier 2 such that without the prefixes,
+    they would hash the same value. Tier 1 uses a sha256 with the separator
+    (\\x1f) embedded in it, which when hashed alongside tier 2's split
+    arguments (without prefixes) would produce identical digests.
+    """
+    # Tier 1: sha256 that contains the separator that stable_hash uses
+    sep = "\x1f"
+    tier_one = doc_key_of(f"collision{sep}test", "", "", "src")
+    # Tier 2: instance and doc values that, without the "inst" prefix, would
+    # concatenate to the same input as tier 1 without the "doc" prefix
+    tier_two = doc_key_of("", "collision", "test", "src")
+    # The prefixes ensure these produce different hashes despite the similar
+    # underlying values
+    assert tier_one != tier_two
+
+
+def test_doc_key_tier_two_is_instance_scoped():
+    """The same source_doc from different instances must produce different keys.
+
+    Instance A's document 12 is not instance B's document 12, even though the
+    document ID value is identical. This ensures proper instance scoping.
+    """
+    a_key = doc_key_of("", "instance-a", "12", "src")
+    b_key = doc_key_of("", "instance-b", "12", "src")
+    assert a_key != b_key
+
+
+def test_doc_key_is_deterministic():
+    assert doc_key_of("sha", "i", "d", "s") == doc_key_of("sha", "i", "d", "s")
+
+
+def test_doc_key_treats_none_as_absent():
+    assert doc_key_of(None, None, None, "src-1") == "src-1"

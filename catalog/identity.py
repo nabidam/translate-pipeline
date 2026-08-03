@@ -42,3 +42,30 @@ def src_key_of(src_text):
 def row_key_of(src_key, src_lang, tgt_lang):
     """Catalog row identity: source content plus the language pair."""
     return pp.stable_hash(src_key, normalize_lang(src_lang), normalize_lang(tgt_lang))
+
+
+def doc_key_of(source_sha256, source_instance, source_doc, src_key):
+    """Document identity, preferring content-addressed over instance-scoped.
+
+    Resolution order, most stable first:
+
+    1. `source_sha256` — the PDF's content hash. Identical across pipeline
+       instances, so one book resolves to one document however many instances
+       ingested it.
+    2. `(source_instance, source_doc)` — `source_doc` comes from the pipeline's
+       `{document_id}:{chunk_idx}` id, and `document_id` is a per-instance
+       primary key. Scoping it by instance keeps two instances' id 12 apart,
+       but the same book seen by both still counts as two documents.
+    3. `src_key` — no document at all (a bare sentence pair from a TSV, say).
+       The row becomes its own document, which under document-level splitting
+       degenerates to exactly row-level behaviour. That is correct: a document
+       of one chunk has no siblings to leak.
+
+    The tier prefixes keep the tiers from colliding: a sha of "x" and an
+    instance named "x" must not produce the same document.
+    """
+    if source_sha256:
+        return pp.stable_hash("doc", source_sha256)
+    if source_doc:
+        return pp.stable_hash("inst", source_instance or "", source_doc)
+    return src_key

@@ -13,7 +13,7 @@ import preprocess_translations as preprocess_module
 
 logger = logging.getLogger("translation_postprocess")
 
-RAW_FIELDS = ["id", "en", "fa", "domain"]
+RAW_FIELDS = ["id", "en", "fa", "domain", "source_sha256"]
 
 
 class TranslationPostprocessor:
@@ -74,7 +74,9 @@ class TranslationPostprocessor:
                 )
                 accepted_rows = self._read_rows(output_path)
                 clean_rows = self._append_rows(
-                    self.preprocessed_path, accepted_rows, preprocess_module.OUTPUT_COLUMNS
+                    self.preprocessed_path,
+                    accepted_rows,
+                    preprocess_module.OUTPUT_COLUMNS,
                 )
 
             self._record_metrics(exported_rows, clean_rows)
@@ -124,9 +126,7 @@ class TranslationPostprocessor:
             # identical source text from separate chunks/domains to remain.
             with open(path, "r", newline="", encoding="utf-8-sig") as existing:
                 existing_ids = {
-                    row["id"]
-                    for row in csv.DictReader(existing)
-                    if row.get("id")
+                    row["id"] for row in csv.DictReader(existing) if row.get("id")
                 }
             seen_ids = set(existing_ids)
             deduplicated_rows = []
@@ -157,7 +157,9 @@ class TranslationPostprocessor:
         from models import DatasetMetric
 
         increments = {
-            "exported": Counter((row.get("domain") or "unknown") for row in exported_rows),
+            "exported": Counter(
+                (row.get("domain") or "unknown") for row in exported_rows
+            ),
             "clean": Counter((row.get("domain") or "unknown") for row in clean_rows),
         }
         with self.db.get_session() as session:
@@ -167,7 +169,9 @@ class TranslationPostprocessor:
                     metric = session.get(DatasetMetric, (dataset, domain))
                     if metric is None:
                         session.add(
-                            DatasetMetric(dataset=dataset, domain=domain, count=increment)
+                            DatasetMetric(
+                                dataset=dataset, domain=domain, count=increment
+                            )
                         )
                     else:
                         metric.count += increment
