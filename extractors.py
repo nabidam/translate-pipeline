@@ -37,12 +37,21 @@ class ExtractResult:
     is_markdown: bool
 
 
-# Unwrap scientific super/subscript and underline tags to their inner text.
-_SCI_TAG_RE = re.compile(r"</?(?:sup|sub|u)>", re.IGNORECASE)
+# Unwrap scientific super/subscript and underline tags, plus the highlight and
+# strikethrough markers the layout backends emit, to their inner text. `mark`
+# earns its place here for the same reason `sup` does: it is a rendering
+# artifact, not content. pymupdf4llm wraps text it reads as highlighted in
+# `<mark>`, and three tags in a chunk trip the gate's `markup_like` rule —
+# measured discarding real prose across 10,678 chunks (~2.5 M characters) of the
+# production books corpus, including plain theorem statements.
+_SCI_TAG_RE = re.compile(r"</?(?:sup|sub|u|mark)>", re.IGNORECASE)
+# Markdown strikethrough, always doubled. A single `~` is a real character in
+# prose and maths ("~5", "~="), so only the paired marker is stripped.
+_STRIKETHROUGH_RE = re.compile(r"~~")
 
 
 def unwrap_sci_tags(md: str) -> str:
-    return _SCI_TAG_RE.sub("", md)
+    return _STRIKETHROUGH_RE.sub("", _SCI_TAG_RE.sub("", md))
 
 
 def _page_count(path: str) -> int:
