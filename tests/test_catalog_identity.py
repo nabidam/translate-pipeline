@@ -140,8 +140,37 @@ def test_doc_key_falls_back_to_src_key_when_no_document():
 
 
 def test_doc_key_fallback_tiers_do_not_collide():
-    """A sha and an instance pair with the same raw text must not collide."""
-    assert doc_key_of("x", "", "", "s") != doc_key_of("", "x", "", "s")
+    """Tier 1 and tier 2 must be namespaced apart.
+
+    Without the tier discriminator prefix ("doc" vs "inst"), a sha256 and an
+    (instance, doc) pair with the right values could hash identically. The
+    prefixes ("doc" and "inst") prevent this collision.
+
+    This test constructs tier 1 and tier 2 such that without the prefixes,
+    they would hash the same value. Tier 1 uses a sha256 with the separator
+    (\\x1f) embedded in it, which when hashed alongside tier 2's split
+    arguments (without prefixes) would produce identical digests.
+    """
+    # Tier 1: sha256 that contains the separator that stable_hash uses
+    sep = "\x1f"
+    tier_one = doc_key_of(f"collision{sep}test", "", "", "src")
+    # Tier 2: instance and doc values that, without the "inst" prefix, would
+    # concatenate to the same input as tier 1 without the "doc" prefix
+    tier_two = doc_key_of("", "collision", "test", "src")
+    # The prefixes ensure these produce different hashes despite the similar
+    # underlying values
+    assert tier_one != tier_two
+
+
+def test_doc_key_tier_two_is_instance_scoped():
+    """The same source_doc from different instances must produce different keys.
+
+    Instance A's document 12 is not instance B's document 12, even though the
+    document ID value is identical. This ensures proper instance scoping.
+    """
+    a_key = doc_key_of("", "instance-a", "12", "src")
+    b_key = doc_key_of("", "instance-b", "12", "src")
+    assert a_key != b_key
 
 
 def test_doc_key_is_deterministic():
