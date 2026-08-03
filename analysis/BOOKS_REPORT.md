@@ -164,6 +164,85 @@ Extraction cost is 28x (≈0.23 s/page vs 0.008 s/page) but it is a one-off at
 ingest and trivially parallel with `--jobs`; the translation-request saving
 dwarfs it.
 
+## Production corpus results (542 books, 2026-08-03)
+
+Both backends run over the full production tree; compared with
+`scripts/compare_books_backends.py`. This supersedes the 10-book sample above
+wherever they disagree.
+
+### Ingest outcomes
+
+| outcome | documents |
+|---|---|
+| ingested under both backends | 485 |
+| **quarantined under both** (`no_text_layer`, mostly "0 chars over N pages") | **43** |
+| ingested by plain, quarantined by pymupdf4llm | 10 |
+| timeout under both (5,400 s) | 1 |
+| error on one side | 2 |
+
+The 43 double-quarantines are **scanned books with no text layer** — 8% of the
+corpus. No backend can help; the pipeline has no OCR, and it correctly refuses
+them. That is a content decision, not a tuning one.
+
+### Backend comparison (the 485 comparable books)
+
+| metric | plain | pymupdf4llm |
+|---|---|---|
+| approved dense chars | 524,947,552 | **530,998,494** (+1.2%) |
+| translation requests | 427,450 | **305,486** (−28.5%) |
+| chars per request | 1,228 | **1,738** (+42%) |
+| flagged approved junk | 82,442 | **67,310** |
+| median per-doc median approved chunk | 1,838 chars | **3,548 chars** |
+| documents won | 148 | **394** |
+
+Every domain gains: request savings run −8.4% (Computer Science) to −41.5%
+(Materials Science), and per-domain retention stays in 0.977–1.049. No domain
+systematically loses text.
+
+### The tail that matters
+
+Retention is not uniform. 65 books (15% of corpus text) lose more than 5%, and
+**9 lose more than half**:
+
+| retention | plain chars → md chars | book |
+|---|---|---|
+| 0.01 | 1,043,135 → 12,810 | Analysis and Design of Analog Integrated Circuits |
+| 0.01 | 297,282 → 1,627 | Thermodynamics in Materials Science |
+| 0.04 | 1,404,283 → 54,452 | Atmospheric Science: An Introductory Survey |
+| 0.04 | 508,356 → 20,313 | Numerical Linear Algebra (Trefethen) |
+| 0.06 | 97,339 → 5,614 | geokniga-es2e-ch14 |
+| 0.07 | 45,192 → 2,986 | Industrial-chemistry (1) |
+| 0.36–0.59 | — | Avionics Systems, Distributed Systems Notes, Space Mission Analysis |
+
+3.5 M characters sit in the sub-0.5 group. Whether that is pymupdf4llm
+extracting less or the gate rejecting what it extracted **cannot be told from
+the comparison artifacts alone** — it needs those books' per-document JSON
+(`gate_reasons` + `samples`). Unresolved as of this writing.
+
+### Hybrid, measured
+
+Using pymupdf4llm everywhere except those 65 regressing books:
+
+| strategy | approved chars | translation requests |
+|---|---|---|
+| plain everywhere | 524,947,552 | 427,450 |
+| pymupdf4llm everywhere | 530,998,494 (+1.2%) | 305,486 (−28.5%) |
+| **hybrid** | **543,054,891 (+3.4%)** | 315,719 (−26.1%) |
+
+The hybrid keeps 12 M more characters than pure markdown for 10 k more requests.
+Note the pipeline has **no per-document extractor setting** today —
+`source.extractor` is per instance, and the fallback only fires on glyph
+explosion. A hybrid means two ingest passes over disjoint directories, or a code
+change. Neither was made here.
+
+### Two things that got worse under markdown
+
+Contrary to the sample: `fragmented` documents rise 106 → 186 and tiny approved
+chunks rise 65,156 → 69,907, even though the median approved chunk doubles and
+chars-per-request improves 42%. Markdown packs the bulk of the text far better
+while leaving a larger tail of small approved chunks. Secondary to the request
+saving, but it is not the uniform improvement the 10-book sample suggested.
+
 ## Advisory quality flags on APPROVED chunks
 
 These are **not** gate rules and are not proposed as any; they size the
