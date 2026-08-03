@@ -214,10 +214,45 @@ Retention is not uniform. 65 books (15% of corpus text) lose more than 5%, and
 | 0.07 | 45,192 → 2,986 | Industrial-chemistry (1) |
 | 0.36–0.59 | — | Avionics Systems, Distributed Systems Notes, Space Mission Analysis |
 
-3.5 M characters sit in the sub-0.5 group. Whether that is pymupdf4llm
-extracting less or the gate rejecting what it extracted **cannot be told from
-the comparison artifacts alone** — it needs those books' per-document JSON
-(`gate_reasons` + `samples`). Unresolved as of this writing.
+3.5 M characters sit in the sub-0.5 group.
+
+### Diagnosed (per-document JSON, both runs)
+
+The regressions are four different problems, not one:
+
+**1. Genuine markdown extraction failure — 5 books.** `pymupdf4llm` returns 2–42%
+of the text `plain` gets. Of these, three carry real prose worth keeping
+(Atmospheric Science 1.71M→72k chars, geokniga-es2e-ch14, Industrial-chemistry;
+≈1.55 M chars total). These are the only books where plain is straightforwardly
+the right backend.
+
+**2. Broken source, not a backend problem — 2 books.** *Medical Instrumentation*
+extracts as mojibake under **both** backends (`ÓÛÜ×ÝßÔ ×ÒÍÌÎËÓÛÒÌßÌ×ÑÒ` =
+"MEDICAL INSTRUMENTATION" mis-decoded); zero chunks approved either way.
+*Analysis and Design of Analog Integrated Circuits* is a scan whose OCR text
+layer is corrupt — plain's "1,043,135 approved characters" read
+`"solid slate devices"`, `"a veiy siguificant factor svas"`. Plain's volume here
+is junk the gate cannot see, so counting it as a markdown regression is wrong.
+
+**3. Markdown markup trips the gate — 1 book.** *Numerical Linear Algebra*
+(Trefethen): markdown extracts **1.69x more text** than plain, then 3,472 chunks
+are rejected `markup_like` because pymupdf4llm wraps highlighted/struck text in
+`<mark>` and `~~`. `extractors.unwrap_sci_tags` only unwraps `<sup>/<sub>/<u>`.
+The text is present and fine; a rule meant for markup artifacts is eating it.
+Fixable, and not fixed here.
+
+**4. The moderate tail — 56 books** (retention 0.5–0.95). Markdown keeps 76–100%
+of plain's raw text and the outcome is close to a wash: 75.1M→66.4M approved
+chars (−11.6%) for 59,429→50,882 requests (−14.4%). No clear winner either way.
+
+A caution on reading reject counts: on markdown runs the most *frequent* reason
+is `low_english_latin_signal`, which fired on 55 of the 65 regressions — but its
+samples are isolated one-token units (`5`, `# **1**`, `**~~•~~**`) that cost
+almost no characters. Counting reasons attributes text loss to the wrong rule.
+The report now records rejected characters per reason (`gate_reason_chars`);
+these production runs predate that field, so per-rule character attribution for
+the moderate tail is still unmeasured. `--only` re-measures a subset without
+repeating the corpus.
 
 ### Hybrid, measured
 
@@ -230,6 +265,9 @@ Using pymupdf4llm everywhere except those 65 regressing books:
 | **hybrid** | **543,054,891 (+3.4%)** | 315,719 (−26.1%) |
 
 The hybrid keeps 12 M more characters than pure markdown for 10 k more requests.
+With the diagnosis above, the honest hybrid is much smaller than 65 books: the
+three genuine extraction failures with real prose, plus Trefethen until the
+`<mark>` unwrap is fixed. The other 61 are broken sources, or a wash.
 Note the pipeline has **no per-document extractor setting** today —
 `source.extractor` is per instance, and the fallback only fires on glyph
 explosion. A hybrid means two ingest passes over disjoint directories, or a code
