@@ -115,3 +115,38 @@ def test_en_dedup_hash_is_pinned():
     ) == source_gate.en_dedup_hash("The quick brown fox jumps over the lazy dog.")
     # Persian normalization must fold Arabic yeh/kaf to Persian forms.
     assert src_key_of("كتاب ي") == src_key_of("کتاب ی")
+
+
+from catalog.identity import doc_key_of
+
+
+def test_doc_key_prefers_source_sha256():
+    """The PDF hash is stable across instances; document_id is not."""
+    a = doc_key_of("sha-abc", "instance-one", "12", "src-1")
+    b = doc_key_of("sha-abc", "instance-two", "99", "src-2")
+    assert a == b
+
+
+def test_doc_key_falls_back_to_instance_and_doc():
+    key = doc_key_of("", "instance-one", "12", "src-1")
+    assert key == doc_key_of("", "instance-one", "12", "src-other")
+    assert key != doc_key_of("", "instance-two", "12", "src-1")
+    assert key != doc_key_of("", "instance-one", "13", "src-1")
+
+
+def test_doc_key_falls_back_to_src_key_when_no_document():
+    """A document-less row is its own document."""
+    assert doc_key_of("", "", "", "src-1") == "src-1"
+
+
+def test_doc_key_fallback_tiers_do_not_collide():
+    """A sha and an instance pair with the same raw text must not collide."""
+    assert doc_key_of("x", "", "", "s") != doc_key_of("", "x", "", "s")
+
+
+def test_doc_key_is_deterministic():
+    assert doc_key_of("sha", "i", "d", "s") == doc_key_of("sha", "i", "d", "s")
+
+
+def test_doc_key_treats_none_as_absent():
+    assert doc_key_of(None, None, None, "src-1") == "src-1"
