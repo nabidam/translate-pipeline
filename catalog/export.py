@@ -16,8 +16,10 @@ from catalog.freeze_eval import load_frozen
 from catalog.split import split_key_of, split_of
 from catalog.store import (
     CatalogError,
+    SplitSettingsMismatchError,
     append_usage,
     catalog_lock,
+    check_split_settings,
     read_manifest,
     read_rows,
     utc_now_iso,
@@ -34,8 +36,8 @@ EXPORT_FIELDS = (
 )
 
 
-class SaltMismatchError(CatalogError):
-    """Configured salt differs from the stored one, which would reshuffle splits."""
+class SaltMismatchError(SplitSettingsMismatchError):
+    """Kept for backward compatibility; salt mismatches now raise the parent."""
 
 
 def select_rows(
@@ -44,6 +46,7 @@ def select_rows(
     domain=None,
     tgt_lang=None,
     salt=None,
+    split_level=None,
     frozen_name="eval_v1",
     _manifest=None,
 ):
@@ -54,13 +57,16 @@ def select_rows(
     read exactly once per export instead of twice.
     """
     manifest = _manifest if _manifest is not None else read_manifest(root)
-    effective_salt = manifest["salt"] if salt is None else salt
-    if effective_salt != manifest["salt"]:
+    if salt is not None and salt != manifest["salt"]:
         raise SaltMismatchError(
-            f"configured salt {effective_salt!r} differs from the catalog's "
+            f"configured salt {salt!r} differs from the catalog's "
             f"{manifest['salt']!r}; exporting would reshuffle every split"
         )
+    check_split_settings(manifest, split_level=split_level)
+    effective_salt = manifest["salt"]
     test_bp = manifest["test_bp"]
+    val_bp = manifest.get("val_bp", 0)
+    level = manifest.get("split_level", "row")
     frozen = load_frozen(root, frozen_name)
 
     selected = []
@@ -71,7 +77,7 @@ def select_rows(
             continue
         if tgt_lang is not None and record["tgt_lang"] != tgt_lang:
             continue
-        if split_of(split_key_of(record, "row"), effective_salt, test_bp) == split:
+        if split_of(split_key_of(record, level), effective_salt, test_bp, val_bp) == split:
             selected.append(record)
     return selected
 
@@ -85,6 +91,7 @@ def export(
     domain=None,
     tgt_lang=None,
     salt=None,
+    split_level=None,
     record_usage=True,
 ):
     """Write `<split>.jsonl` plus a manifest; return the row count.
@@ -104,7 +111,13 @@ def export(
     with catalog_lock(root):
         manifest = read_manifest(root)
         rows = select_rows(
-            root, split, domain=domain, tgt_lang=tgt_lang, salt=salt, _manifest=manifest
+            root,
+            split,
+            domain=domain,
+            tgt_lang=tgt_lang,
+            salt=salt,
+            split_level=split_level,
+            _manifest=manifest,
         )
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -156,7 +169,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Export a split for fine-tuning.")
     parser.add_argument("--catalog", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--split", required=True, choices=["train", "test"])
+    parser.add_argument(
+        "--split", required=True, choices=["train", "validation", "test"]
+    )
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--model-tag", default="")
     parser.add_argument("--domain", default=None)
@@ -165,6 +180,12 @@ def main(argv=None):
         "--salt",
         default=None,
         help="assert the catalog's salt matches this value; raises on mismatch",
+    )
+    parser.add_argument(
+        "--split-level",
+        default=None,
+        choices=["row", "document"],
+        help="assert the catalog's split level matches this value; raises on mismatch",
     )
     args = parser.parse_args(argv)
 
@@ -178,6 +199,7 @@ def main(argv=None):
             domain=args.domain,
             tgt_lang=args.tgt_lang,
             salt=args.salt,
+            split_level=args.split_level,
         )
     except CatalogError as exc:
         print(f"error: {exc}", file=sys.stderr)
