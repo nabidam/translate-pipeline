@@ -334,3 +334,12 @@ def test_ingest_groups_chunks_of_one_document(tmp_path):
         by_doc.setdefault(record["source_doc"], set()).add(record["doc_key"])
     assert by_doc["5"] == by_doc["5"] and len(by_doc["5"]) == 1
     assert by_doc["5"] != by_doc["6"]
+
+
+def test_export_translations_header_includes_source_sha256():
+    """The pipeline exporter must emit the column ingest reads for doc identity."""
+    import export_translations
+
+    source = Path(export_translations.__file__).read_text(encoding="utf-8")
+    assert '"source_sha256"' in source
+    assert '["id", "en", "fa", "domain", "source_sha256"]' in source

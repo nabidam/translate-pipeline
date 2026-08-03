@@ -39,6 +39,9 @@ def export(writer, db, chunks_dir, fail_key, stats, batch_size=200):
         for doc_id in doc_ids:
             doc = session.get(Document, doc_id)
             domain = doc.domain if doc else "unknown"
+            # Content-addressed document identity for the catalog: stable across
+            # pipeline instances, unlike the per-instance document_id.
+            source_sha256 = doc.sha256 if doc else ""
             texts = load_chunk_texts(cache_path(chunks_dir, doc_id))
             chunk_texts = texts.get(str(doc_id))
 
@@ -63,7 +66,9 @@ def export(writer, db, chunks_dir, fail_key, stats, batch_size=200):
                 if not en_text:
                     stats["no_en"] += 1
                     continue
-                writer.writerow([f"{doc_id}:{c.chunk_idx}", en_text, fa_text, domain])
+                writer.writerow(
+                    [f"{doc_id}:{c.chunk_idx}", en_text, fa_text, domain, source_sha256]
+                )
                 stats["exported"] += 1
                 stats["domains"][domain] += 1
                 stats["docs"].add(doc_id)
@@ -99,7 +104,7 @@ def main():
     # A UTF-8 BOM lets Windows Excel open Persian text correctly by double-click.
     with open(args.output_path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
-        writer.writerow(["id", "en", "fa", "domain"])
+        writer.writerow(["id", "en", "fa", "domain", "source_sha256"])
         export(writer, db, chunks_dir, fail_key, stats)
 
     print(f"\nExport complete -> {args.output_path}")
