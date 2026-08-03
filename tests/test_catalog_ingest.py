@@ -16,11 +16,13 @@ from catalog.ingest import (
     parse_instance,
 )
 from catalog.store import (
+    CatalogError,
     IngestRunExistsError,
     existing_row_keys,
     init_catalog,
     read_manifest,
     read_rows,
+    write_manifest,
 )
 
 
@@ -341,6 +343,89 @@ def test_main_init_on_existing_catalog_fails_and_preserves_rows(tmp_path):
     assert read_rows(root).num_rows == 1
 
 
+def test_ingest_refuses_pre_split_manifest_and_leaves_rows_untouched(tmp_path):
+    """Finding 2: `existing_row_keys` only projects `row_key`, so it survives
+    a pre-branch manifest that has no `doc_key` column. Ingesting into it
+    would complete with rc=0 and then brick every later read with a duckdb
+    schema-mismatch error. Refuse before any write instead."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    manifest = read_manifest(root)
+    del manifest["split_level"]
+    write_manifest(root, manifest)
+
+    spec = instance(
+        tmp_path, "a", [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}]
+    )
+    with pytest.raises(CatalogError):
+        ingest(root, [spec], "run-1")
+
+    assert read_rows(root).num_rows == 0
+    assert read_manifest(root)["ingest_runs"] == []
+
+
+def test_main_init_with_invalid_bands_reports_error_not_traceback(tmp_path):
+    """Finding 3: `init_catalog` raises bare ValueError for invalid bands;
+    `main` must catch it like `catalog.migrate` does, not let it propagate
+    as an uncaught traceback."""
+    root = tmp_path / "catalog"
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--init",
+            "--salt",
+            "salt-v1",
+            "--test-bp",
+            "9999",
+            "--val-bp",
+            "9999",
+        ]
+    )
+    assert code != 0
+    assert not (root / "manifest.json").is_file()
+
+
+def test_main_rejects_split_flags_without_init(tmp_path):
+    """Finding 4: --split-level/--test-bp/--val-bp only take effect at
+    --init time; supplying them without --init must fail loudly rather than
+    silently proceeding against the catalog's existing manifest."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500, split_level="document")
+    directory = tmp_path / "a"
+    write_csv(
+        directory / "final_translations.csv",
+        [{"id": "1:0", "en": "hello", "fa": "سلام", "domain": "math"}],
+    )
+    original_manifest = read_manifest(root)
+
+    code = main(
+        [
+            "--catalog",
+            str(root),
+            "--instance",
+            f"a={directory}",
+            "--split-level",
+            "row",
+            "--test-bp",
+            "9999",
+            "--val-bp",
+            "9999",
+        ]
+    )
+
+    assert code != 0
+    assert read_manifest(root) == original_manifest
+    assert read_rows(root).num_rows == 0
+
+
 def test_main_rejects_unknown_language(tmp_path):
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
@@ -423,3 +508,21 @@ def test_export_translations_header_includes_source_sha256():
     source = Path(export_translations.__file__).read_text(encoding="utf-8")
     assert '"source_sha256"' in source
     assert '["id", "en", "fa", "domain", "source_sha256"]' in source
+
+
+def test_translation_postprocess_raw_fields_matches_exporter_header():
+    """The daemon-side appender must accept the header the exporter writes.
+
+    export_translations.py and translation_postprocess.py both append to the
+    same live final_translations.csv. If their headers diverge, the daemon's
+    hard header-mismatch check bricks the pipeline on the next commit.
+    """
+    import translation_postprocess
+
+    assert translation_postprocess.RAW_FIELDS == [
+        "id",
+        "en",
+        "fa",
+        "domain",
+        "source_sha256",
+    ]

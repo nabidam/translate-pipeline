@@ -88,6 +88,68 @@ def test_aggregate_csvs_ignores_non_required_columns(tmp_path):
     }
 
 
+def test_aggregate_csvs_passes_through_source_sha256_when_all_instances_have_it(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    header = ["id", "en", "fa", "domain", "source_sha256"]
+    write_csv(
+        first / "final_translations.csv",
+        header,
+        [{"id": "12:0", "en": "a", "fa": "الف", "domain": "math", "source_sha256": "aaa"}],
+    )
+    write_csv(
+        second / "final_translations.csv",
+        header,
+        [{"id": "12:0", "en": "b", "fa": "ب", "domain": "bio", "source_sha256": "bbb"}],
+    )
+    output = tmp_path / "aggregate" / "final_translations_aggregated.csv"
+
+    count, columns = aggregate_csvs(
+        [Instance("math-worker", first), Instance("bio-worker", second)],
+        "final_translations.csv",
+        output,
+    )
+
+    with output.open(newline="", encoding="utf-8-sig") as source:
+        rows = list(csv.DictReader(source))
+    assert count == 2
+    assert columns == ["source_instance", *header]
+    # Two different instances' bare id "12" must not collapse to the same
+    # doc_key downstream: distinct source_sha256 values are what keeps them
+    # apart at the catalog's document-identity layer.
+    assert [row["source_sha256"] for row in rows] == ["aaa", "bbb"]
+
+
+def test_aggregate_csvs_omits_source_sha256_when_any_instance_lacks_it(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    with_sha = ["id", "en", "fa", "domain", "source_sha256"]
+    without_sha = ["id", "en", "fa", "domain"]
+    write_csv(
+        first / "final_translations.csv",
+        with_sha,
+        [{"id": "1:0", "en": "a", "fa": "الف", "domain": "math", "source_sha256": "aaa"}],
+    )
+    write_csv(
+        second / "final_translations.csv",
+        without_sha,
+        [{"id": "2:0", "en": "b", "fa": "ب", "domain": "bio"}],
+    )
+    output = tmp_path / "aggregate" / "final_translations_aggregated.csv"
+
+    count, columns = aggregate_csvs(
+        [Instance("math-worker", first), Instance("bio-worker", second)],
+        "final_translations.csv",
+        output,
+    )
+
+    with output.open(newline="", encoding="utf-8-sig") as source:
+        rows = list(csv.DictReader(source))
+    assert count == 2
+    assert columns == ["source_instance", "id", "en", "fa", "domain"]
+    assert "source_sha256" not in rows[0]
+
+
 def test_aggregate_csvs_rejects_missing_required_columns_without_replacing_output(tmp_path):
     instance = tmp_path / "instance"
     write_csv(instance / "final_translations.csv", ["id", "en"], [])

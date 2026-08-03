@@ -37,7 +37,9 @@ EXPORT_FIELDS = (
 
 
 class SaltMismatchError(SplitSettingsMismatchError):
-    """Kept for backward compatibility; salt mismatches now raise the parent."""
+    """Raised by `select_rows` when a supplied `--salt` differs from the
+    catalog's stored one; reading under the wrong salt would reshuffle
+    every row's train/test assignment."""
 
 
 def select_rows(

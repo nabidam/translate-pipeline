@@ -81,9 +81,13 @@ mistake, not a way to add more data — use "Adding data" below for that.
 ## Changing split settings
 
 `split_level`, `test_bp`, and `val_bp` all determine assignments once the
-catalog exists, and every read asserts them via `check_split_settings`
-(`--split-level` on `catalog.export`, for example). Changing one is its own
-command, and it never mutates anything on a dry run:
+catalog exists. Not every read asserts all three: `catalog.export` accepts
+`--salt` and `--split-level` and checks each against the manifest via
+`check_split_settings` (raising `SplitSettingsMismatchError`, or its
+`SaltMismatchError` subclass for the salt case) on mismatch, but it has no
+`--test-bp`/`--val-bp` flags to assert, and `catalog.freeze_eval` takes no
+operator-supplied split settings at all, so it has nothing to assert.
+Changing one is its own command, and it never mutates anything on a dry run:
 
 ```bash
 # dry run — reports how many rows would move, changes nothing

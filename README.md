@@ -30,7 +30,7 @@ chunks.fa_text (DONE) ── postprocess ──> final_translations.csv (raw)
 
 - **Chunk identity**: a document's integer database id is its `corpus_id`.
   Batch `custom_id` and CSV `id` are `{document_id}:{chunk_idx}`.
-- **CSV columns**: `id,en,fa,domain`.
+- **CSV columns**: `id,en,fa,domain,source_sha256`.
 - **Retries**: failed/errored chunks return to PENDING up to
   `max_chunk_retries` times, then are marked FAILED with the `fail_key`
   sentinel.

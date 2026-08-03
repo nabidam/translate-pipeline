@@ -43,6 +43,12 @@ RAW_FILENAME = "final_translations.csv"
 CLEAN_FILENAME = "preprocessed_translations.csv"
 SOURCE_COLUMN = "source_instance"
 REQUIRED_COLUMNS = ("id", "en", "fa", "domain")
+# Passed through when present, omitted cleanly when not: it is the catalog's
+# cross-instance document identity (see catalog.identity.doc_key_of). Without
+# it, two instances' bare per-instance document ids collide and unrelated
+# documents get merged into one split unit. Older instance CSVs -- exported
+# before this column existed -- must keep aggregating without it.
+OPTIONAL_COLUMNS = ("source_sha256",)
 TSV_SAMPLE_MANIFEST = "tsv_sample_ids.json"
 
 LOGGER = logging.getLogger("aggregate_instance_outputs")
@@ -104,7 +110,9 @@ def validate_instances(instances: Sequence[Instance]) -> None:
         raise ValueError(f"duplicate instance name(s): {', '.join(duplicates)}")
     for instance in instances:
         if not instance.directory.is_dir():
-            raise ValueError(f"{instance.name}: directory does not exist: {instance.directory}")
+            raise ValueError(
+                f"{instance.name}: directory does not exist: {instance.directory}"
+            )
 
 
 def sample_tsv_rows(
@@ -133,9 +141,7 @@ def sample_tsv_rows(
             if not en.strip() or not fa.strip():
                 continue
             eligible_rows += 1
-            pair_hash = hashlib.sha256(
-                (en + "\x1f" + fa).encode("utf-8")
-            ).hexdigest()
+            pair_hash = hashlib.sha256((en + "\x1f" + fa).encode("utf-8")).hexdigest()
             row = TsvSampleRow(
                 line_number=line_number,
                 identifier=f"{id_prefix}:{line_number}",
@@ -211,6 +217,27 @@ def aggregate_csvs(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     LOGGER.info("aggregating %s into %s", filename, output_path)
 
+    # An optional column can only be a single fixed output header if every
+    # instance's input actually has it; otherwise DictReader rows from the
+    # instances that lack it would silently write "" under a header that
+    # falsely implies the value was captured. Peeking headers up front (no
+    # row data read yet) lets the writer's fieldnames be decided once,
+    # before any output bytes are written.
+    present_optional_columns: list[str] = []
+    if instances:
+        headers_by_instance = {}
+        for instance in instances:
+            input_path = instance.directory / filename
+            if not input_path.is_file():
+                raise ValueError(f"{instance.name}: missing input file: {input_path}")
+            with input_path.open("r", newline="", encoding="utf-8-sig") as source:
+                headers_by_instance[instance.name] = next(csv.reader(source), []) or []
+        present_optional_columns = [
+            column
+            for column in OPTIONAL_COLUMNS
+            if all(column in header for header in headers_by_instance.values())
+        ]
+
     # Writing beside the target makes replacement atomic on the destination filesystem.
     temp_fd, temp_name = tempfile.mkstemp(
         prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent
@@ -224,24 +251,36 @@ def aggregate_csvs(
             TimeElapsedColumn(),
             console=CONSOLE,
         )
-        with progress, os.fdopen(temp_fd, "w", newline="", encoding="utf-8-sig") as destination:
+        with (
+            progress,
+            os.fdopen(temp_fd, "w", newline="", encoding="utf-8-sig") as destination,
+        ):
             task_id = progress.add_task(
-                f"{filename}: 0 rows, 0/{len(instances)} instances", total=len(instances)
+                f"{filename}: 0 rows, 0/{len(instances)} instances",
+                total=len(instances),
             )
             writer: csv.DictWriter | None = None
             for instance_index, instance in enumerate(instances, start=1):
                 input_path = instance.directory / filename
                 if not input_path.is_file():
-                    raise ValueError(f"{instance.name}: missing input file: {input_path}")
+                    raise ValueError(
+                        f"{instance.name}: missing input file: {input_path}"
+                    )
                 if input_path.resolve() == output_path.resolve():
-                    raise ValueError(f"output path must not overwrite input file: {input_path}")
+                    raise ValueError(
+                        f"output path must not overwrite input file: {input_path}"
+                    )
 
                 with input_path.open("r", newline="", encoding="utf-8-sig") as source:
                     reader = csv.DictReader(source)
                     header = reader.fieldnames
                     if not header:
-                        raise ValueError(f"{instance.name}: empty CSV or missing header: {input_path}")
-                    missing_columns = [column for column in REQUIRED_COLUMNS if column not in header]
+                        raise ValueError(
+                            f"{instance.name}: empty CSV or missing header: {input_path}"
+                        )
+                    missing_columns = [
+                        column for column in REQUIRED_COLUMNS if column not in header
+                    ]
                     if missing_columns:
                         raise ValueError(
                             f"{instance.name}: {input_path} is missing required column(s): "
@@ -250,7 +289,11 @@ def aggregate_csvs(
                     if writer is None:
                         writer = csv.DictWriter(
                             destination,
-                            fieldnames=[SOURCE_COLUMN, *REQUIRED_COLUMNS],
+                            fieldnames=[
+                                SOURCE_COLUMN,
+                                *REQUIRED_COLUMNS,
+                                *present_optional_columns,
+                            ],
                             extrasaction="raise",
                         )
                         writer.writeheader()
@@ -261,11 +304,17 @@ def aggregate_csvs(
                             {
                                 SOURCE_COLUMN: instance.name,
                                 **{column: row[column] for column in REQUIRED_COLUMNS},
+                                **{
+                                    column: row[column]
+                                    for column in present_optional_columns
+                                },
                             }
                         )
                         row_count += 1
                         instance_rows += 1
-                LOGGER.info("%s: %s rows=%s", instance.name, filename, f"{instance_rows:,}")
+                LOGGER.info(
+                    "%s: %s rows=%s", instance.name, filename, f"{instance_rows:,}"
+                )
                 progress.update(
                     task_id,
                     advance=1,
@@ -283,7 +332,7 @@ def aggregate_csvs(
 
     LOGGER.info("wrote %s rows to %s", f"{row_count:,}", output_path)
     assert writer is not None
-    return row_count, [SOURCE_COLUMN, *REQUIRED_COLUMNS]
+    return row_count, [SOURCE_COLUMN, *REQUIRED_COLUMNS, *present_optional_columns]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -349,7 +398,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     log_file = setup_logging(args.log_file)
     try:
         if bool(args.tsv_sample_path) != bool(args.tsv_sample_rows):
-            raise ValueError("--tsv-sample-path and --tsv-sample-rows must be used together")
+            raise ValueError(
+                "--tsv-sample-path and --tsv-sample-rows must be used together"
+            )
         validate_instances(args.instance)
         output_dir = args.output_dir.expanduser()
         sampled_rows: list[TsvSampleRow] = []
@@ -373,7 +424,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             log_file,
         )
         raw_rows, _ = aggregate_csvs(
-            args.instance, args.raw_filename, output_dir / "final_translations_aggregated.csv"
+            args.instance,
+            args.raw_filename,
+            output_dir / "final_translations_aggregated.csv",
         )
         clean_rows, _ = aggregate_csvs(
             args.instance,
@@ -405,7 +458,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         CONSOLE.print(f"[bold red]aggregation failed:[/bold red] {error}")
         return 2
 
-    CONSOLE.print(f"[bold green]Aggregated[/bold green] {len(args.instance)} instance(s).")
+    CONSOLE.print(
+        f"[bold green]Aggregated[/bold green] {len(args.instance)} instance(s)."
+    )
     CONSOLE.print(
         f"raw rows=[cyan]{raw_rows}[/cyan] "
         f"output=[cyan]{output_dir / 'final_translations_aggregated.csv'}[/cyan]"
@@ -419,7 +474,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"clean rows=[cyan]{clean_rows}[/cyan] "
         f"output=[cyan]{output_dir / 'preprocessed_translations_aggregated.csv'}[/cyan]"
     )
-    CONSOLE.print(f"Use [bold]({SOURCE_COLUMN}, id)[/bold] as the cross-instance row identity.")
+    CONSOLE.print(
+        f"Use [bold]({SOURCE_COLUMN}, id)[/bold] as the cross-instance row identity."
+    )
     LOGGER.info(
         "raw rows=%s output=%s",
         raw_rows,

@@ -13,6 +13,7 @@ from catalog.split import (
     DEFAULT_VAL_BP,
     SPLIT_LEVELS,
     InvalidSplitLevelError,
+    MissingSplitKeyError,
     split_key_of,
     split_of,
 )
@@ -153,3 +154,15 @@ def test_unknown_split_level_raises():
     record = {"src_key": "S", "doc_key": "D", "cluster_key": None}
     with pytest.raises(InvalidSplitLevelError):
         split_key_of(record, "paragraph")
+
+
+def test_split_key_of_document_level_on_pre_branch_row_raises_named_error():
+    """Finding 5: a pre-branch record has no `doc_key`; the failure must be a
+    typed, named error rather than a bare KeyError."""
+    record = {"src_key": "S", "cluster_key": None}
+    with pytest.raises(MissingSplitKeyError, match="doc_key"):
+        split_key_of(record, "document")
+
+
+def test_missing_split_key_error_is_a_key_error():
+    assert issubclass(MissingSplitKeyError, KeyError)

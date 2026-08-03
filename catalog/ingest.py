@@ -25,7 +25,7 @@ from catalog.identity import (
     row_key_of,
     src_key_of,
 )
-from catalog.split import SPLIT_LEVELS
+from catalog.split import DEFAULT_TEST_BP, DEFAULT_VAL_BP, SPLIT_LEVELS
 from catalog.store import (
     CatalogError,
     append_rows,
@@ -91,6 +91,15 @@ def ingest(root, instances, ingest_run, filename=DEFAULT_FILENAME):
     """Append rows not already present; return per-instance statistics."""
     manifest = read_manifest(root)
     check_normalizer_version(manifest)
+    if "split_level" not in manifest:
+        raise CatalogError(
+            "catalog manifest predates document-level splitting (no "
+            "'split_level' key); existing_row_keys only projects row_key, "
+            "so ingest would appear to succeed but every later read would "
+            "fail with a duckdb schema mismatch on the missing 'doc_key' "
+            "column. Rebuild the catalog with `catalog.ingest --init` (or "
+            "migrate an existing one) before ingesting into it."
+        )
     # Fail before reading any CSVs: append_rows enforces this too, but
     # checking here avoids doing all the instance parsing work only to
     # discover the run id is already taken.
@@ -207,18 +216,28 @@ def main(argv=None):
     parser.add_argument("--ingest-run", default=None)
     parser.add_argument("--init", action="store_true", help="create the catalog first")
     parser.add_argument("--salt", default=None, help="required with --init")
-    parser.add_argument("--test-bp", type=int, default=500)
+    parser.add_argument(
+        "--test-bp",
+        type=int,
+        default=None,
+        help=f"test band in basis points, --init only (default {DEFAULT_TEST_BP})",
+    )
     parser.add_argument(
         "--split-level",
         choices=sorted(SPLIT_LEVELS),
-        default="document",
+        default=None,
         help=(
             "split granularity, set once at --init and recorded in the "
-            "manifest; changing it on an existing catalog requires "
-            "`python -m catalog.migrate`, not this flag"
+            "manifest (default 'document'); changing it on an existing "
+            "catalog requires `python -m catalog.migrate`, not this flag"
         ),
     )
-    parser.add_argument("--val-bp", type=int, default=0)
+    parser.add_argument(
+        "--val-bp",
+        type=int,
+        default=None,
+        help=f"validation band in basis points, --init only (default {DEFAULT_VAL_BP})",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -235,6 +254,23 @@ def main(argv=None):
         # lock can be taken; creating the directory here does not mutate
         # catalog state, so it is safe to do outside the lock.
         args.catalog.mkdir(parents=True, exist_ok=True)
+    elif (
+        args.split_level is not None
+        or args.test_bp is not None
+        or args.val_bp is not None
+    ):
+        # These flags only take effect at --init time; init_catalog is never
+        # called otherwise, so silently accepting them here would make an
+        # operator believe they changed an existing catalog's split when
+        # nothing happened. That is exactly the manifest-guard hazard this
+        # catalog's design intentionally raises loud errors for elsewhere.
+        print(
+            "error: --split-level/--test-bp/--val-bp only take effect with "
+            "--init; to change these on an existing catalog use "
+            "`python -m catalog.migrate` instead",
+            file=sys.stderr,
+        )
+        return 2
 
     ingest_run = args.ingest_run or _default_ingest_run()
 
@@ -244,12 +280,14 @@ def main(argv=None):
                 init_catalog(
                     args.catalog,
                     salt=args.salt,
-                    test_bp=args.test_bp,
-                    val_bp=args.val_bp,
-                    split_level=args.split_level,
+                    test_bp=args.test_bp
+                    if args.test_bp is not None
+                    else DEFAULT_TEST_BP,
+                    val_bp=args.val_bp if args.val_bp is not None else DEFAULT_VAL_BP,
+                    split_level=args.split_level or "document",
                 )
             stats = ingest(args.catalog, specs, ingest_run, filename=args.filename)
-    except (CatalogError, UnsupportedLanguageError) as exc:
+    except (CatalogError, UnsupportedLanguageError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

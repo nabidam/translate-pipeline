@@ -21,6 +21,14 @@ class InvalidSplitLevelError(ValueError):
     """Raised when a split level is not one of SPLIT_LEVELS."""
 
 
+class MissingSplitKeyError(KeyError):
+    """Raised when a record lacks the column its split level requires.
+
+    A pre-branch row has no `doc_key`; reading it at document level should
+    name the missing column and explain why, not surface a bare KeyError.
+    """
+
+
 def split_of(split_key, salt, test_bp=DEFAULT_TEST_BP, val_bp=DEFAULT_VAL_BP):
     """Return "train", "validation", or "test" for `split_key` under `salt`.
 
@@ -63,4 +71,12 @@ def split_key_of(record, split_level):
     cluster_key = record.get("cluster_key")
     if cluster_key:
         return cluster_key
-    return record["doc_key"] if split_level == "document" else record["src_key"]
+    column = "doc_key" if split_level == "document" else "src_key"
+    try:
+        return record[column]
+    except KeyError:
+        raise MissingSplitKeyError(
+            f"record has no {column!r} column; this catalog predates "
+            f"document-level splitting and must be rebuilt or migrated "
+            f"before it can be read at split_level={split_level!r}"
+        ) from None
