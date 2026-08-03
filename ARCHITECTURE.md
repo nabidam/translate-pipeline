@@ -966,6 +966,25 @@ silently — `rel_path` uniqueness let 20.9% of the standards corpus in twice, a
 quarantine row keeps a durable record of which file was skipped and what it
 duplicated, where a log line would not. (§19.6)
 
+2026-08-03 — Set `source.extractor: pymupdf4llm` on the books instance rather
+than changing the default or adding a per-document setting — measured over 485
+production books it retains +1.2% approved text for −28.5% translation requests,
+and every domain gains. Per-instance because prod runs one instance per corpus,
+so the article/thesis regression question of §19.7 stays open and unaffected.
+(§20.2)
+
+2026-08-03 — Accept the known books losses instead of adding gate rules — 43
+scanned books have no text layer and no backend can read them, 5 books extract
+poorly under markdown, and 1 loses text to `markup_like` over `<mark>` tags.
+Books needed NO new gate rule, and adding rules to chase a handful of documents
+would widen the acceptance boundary for every corpus that shares it. (§20.3)
+
+2026-08-03 — Report rejected CHARACTERS per gate reason, not only counts — the
+gate-aware packer isolates junk into its own chunks, so the most frequent reason
+is one-token units while the text actually lost went elsewhere. Counting reasons
+attributed 55 of 65 measured regressions to a rule responsible for almost no
+text. (§20.4)
+
 2026-07-29 — Score `reference_like` on bibliography ENTRIES and their density,
 not on a count of citation mentions — the count-based test asked "does this text
 cite things?", which scientific review prose always does. On the PDG Electroweak
@@ -1170,3 +1189,78 @@ both `source_gate` (pre-translation) and the post-translation `FILTERS` chain.
 It has to be one implementation: the two stages share the reason name and the
 config block, and a chunk the gate approves but postprocess discards is a
 translation already paid for.
+
+## 20. Books/textbook PDF support
+
+### 20.1 The document class
+
+Textbooks under `books/<domain>/`, one directory per taxonomy domain. Measured
+2026-08-02/03 on 542 production PDFs with `scripts/books_readiness_report.py`
+and `scripts/compare_books_backends.py`; the full narrative is
+`analysis/BOOKS_REPORT.md`.
+
+Books are **not** a repeat of the standards class of §19. Every readable book
+has a healthy text layer, glyph explosion does not occur (max measured document
+ratio 0.161 against the 0.5 fallback trigger, so the §19.5 fallback never
+fires), and no new gate rule was needed to make the class safe. The existing
+`source_gate` rules transfer without modification.
+
+### 20.2 What the class costs, and why the extractor changed
+
+The defect that does apply is fragmentation. The `plain` path splits on blank
+lines and never re-packs — only the markdown path has the gate-aware packer of
+§19.4 — so a book whose text layer breaks around display equations emits
+hundreds of sub-100-character chunks. Each is a full translation request that
+returns an untranslated echo, the §19.5 failure mode in miniature. No
+configuration catches it: explosion never reaches the fallback threshold.
+
+Measured over the 485 books both backends ingested:
+
+| metric | `plain` | `pymupdf4llm` |
+|---|---|---|
+| approved dense chars | 524,947,552 | 530,998,494 (+1.2%) |
+| translation requests | 427,450 | 305,486 (−28.5%) |
+| chars per request | 1,228 | 1,738 (+42%) |
+| median per-doc median approved chunk | 1,838 | 3,548 |
+
+Every domain gains; request savings run −8.4% to −41.5% with per-domain
+retention 0.977–1.049. `source.extractor: pymupdf4llm` is therefore set **on the
+books instance**. This is a per-instance configuration choice, not a change of
+default: prod runs one pipeline instance per corpus, and the article/thesis
+regression question of §19.7 remains open and untouched.
+
+Judge a backend here by approved dense characters, never by approval rate — the
+packer isolates every junk unit into its own chunk, so markdown's approval
+*rate* collapses while its retained text rises (§19.4, `analysis/REPORT.md` §6).
+
+### 20.3 Known losses, accepted
+
+Three populations are known to lose text under this configuration and were
+accepted rather than fixed:
+
+1. **43 scanned books (8% of the corpus)** extract as `no_text_layer` under both
+   backends and are quarantined. There is no OCR in this pipeline; this is a
+   content decision, not a tuning one.
+2. **5 books** where `pymupdf4llm` returns 2–42% of `plain`'s text. Three carry
+   real prose (~1.55 M chars). Ingesting them under `plain` needs a second pass
+   over a disjoint directory: there is no per-document extractor setting, and
+   `source.extractor` is per instance.
+3. **1 book** (Trefethen, *Numerical Linear Algebra*) where markdown extracts
+   1.69x more text than `plain` and 3,472 chunks are then rejected `markup_like`:
+   `pymupdf4llm` wraps highlighted and struck text in `<mark>` / `~~`, which
+   `extractors.unwrap_sci_tags` does not unwrap (it handles `<sup>/<sub>/<u>`
+   only). The text is intact; a markup-artifact rule is discarding it.
+
+Two further observations that are not backend faults: a book whose OCR text
+layer is corrupt (`"solid slate devices"`) or whose encoding is mojibake
+(`ÓÛÜ×ÝßÔ` for `MEDICAL`) passes `plain` in volume and is rejected wholesale
+under both backends. The deterministic gate cannot see semantic garbage — that
+blind spot is unchanged from §19.
+
+### 20.4 Reading the measurement artifacts
+
+Reject **counts** misattribute where text goes: because the packer isolates junk,
+the most frequent reason on a markdown run is a pile of one-token units (`5`,
+`# **1**`) that cost almost no characters. Use `gate_reason_chars` (rejected
+dense characters per reason), recorded per document and aggregated into
+`summary.json`. The 2026-08-03 production runs predate that field.

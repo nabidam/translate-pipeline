@@ -312,6 +312,11 @@ and they are approved.
 not occur. This is not a repeat of `stds/` — no new gate rules are needed to make
 books safe.
 
+**DECIDED 2026-08-03:** `chemistry` and `ocean` added to `source.domain_dirs`;
+`source.extractor: pymupdf4llm` set on the books instance. The durable contract
+is ARCHITECTURE.md §20; this file stays the measured narrative. The rest of this
+section is the reasoning that led there.
+
 Two things should be settled before a full run, in this order:
 
 1. **Add `chemistry` and `ocean`** to `source.domain_dirs` (and `domains.json` +
