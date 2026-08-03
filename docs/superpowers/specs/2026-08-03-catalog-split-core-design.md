@@ -83,6 +83,27 @@ doc_key = stable_hash("doc",  source_sha256)                     if source_sha25
 split_key = cluster_key or (doc_key if split_level == "document" else src_key)
 ```
 
+### Rows with no document
+
+Many sources have no document structure at all — a bare TSV of sentence pairs
+(Spec B), a scraped corpus, an existing parallel dataset. For those rows
+`doc_key` falls through to `src_key`, which means **each text is its own
+document**.
+
+The consequence is deliberate and worth stating plainly: under
+`split_level = "document"`, a document-less row splits by its own content, which
+is precisely row-level behaviour. That is the correct degenerate case — a
+document of one chunk has no siblings to leak — not a special case needing
+separate handling.
+
+So one catalog may freely mix both kinds. Book chunks group by their PDF and move
+as a unit; standalone sentence pairs split individually; both obey the same
+`split_level` setting and the same hash function. No per-source configuration and
+no second code path.
+
+Two document-less rows sharing a `src_key` cannot occur: ingest would have
+collapsed them into a single row before any split is computed.
+
 Because `split_key` is derived at read time, switching a catalog between row and
 document level is a manifest edit plus a re-freeze, not a data migration.
 
