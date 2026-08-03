@@ -67,3 +67,89 @@ def test_split_is_order_independent(keys, salt):
     forward = {k: split_of(k, salt) for k in keys}
     backward = {k: split_of(k, salt) for k in reversed(keys)}
     assert forward == backward
+
+
+from catalog.split import (
+    DEFAULT_VAL_BP,
+    SPLIT_LEVELS,
+    InvalidSplitLevelError,
+    split_key_of,
+)
+
+
+def test_val_bp_defaults_to_zero_for_backward_compatibility():
+    assert DEFAULT_VAL_BP == 0
+
+
+def test_zero_val_bp_reproduces_two_way_assignments():
+    """A catalog with no validation band must split exactly as it did before."""
+    for i in range(5_000):
+        key = f"key-{i}"
+        assert split_of(key, "salt-v1", 500, 0) in {"train", "test"}
+        assert split_of(key, "salt-v1", 500, 0) == split_of(key, "salt-v1", 500)
+
+
+def test_three_way_distribution():
+    keys = [f"key-{i}" for i in range(100_000)]
+    counts = {"train": 0, "validation": 0, "test": 0}
+    for k in keys:
+        counts[split_of(k, "salt-v1", 500, 500)] += 1
+    assert 0.047 <= counts["test"] / len(keys) <= 0.053
+    assert 0.047 <= counts["validation"] / len(keys) <= 0.053
+    assert 0.894 <= counts["train"] / len(keys) <= 0.906
+
+
+def test_validation_band_does_not_overlap_test_band():
+    """No key may be reported as both; bands are disjoint by construction."""
+    for i in range(20_000):
+        result = split_of(f"key-{i}", "s", 500, 500)
+        assert result in {"train", "validation", "test"}
+
+
+def test_adding_validation_band_never_moves_a_test_row():
+    """Widening into validation must take rows from train, never from test."""
+    for i in range(20_000):
+        key = f"key-{i}"
+        if split_of(key, "s", 500, 0) == "test":
+            assert split_of(key, "s", 500, 500) == "test"
+
+
+def test_bands_exceeding_buckets_raise():
+    with pytest.raises(ValueError):
+        split_of("k", "s", 9_000, 2_000)
+
+
+def test_negative_val_bp_raises():
+    with pytest.raises(ValueError):
+        split_of("k", "s", 500, -1)
+
+
+def test_split_levels_are_row_and_document():
+    assert SPLIT_LEVELS == frozenset({"row", "document"})
+
+
+def test_split_key_of_row_level_uses_src_key():
+    record = {"src_key": "S", "doc_key": "D", "cluster_key": None}
+    assert split_key_of(record, "row") == "S"
+
+
+def test_split_key_of_document_level_uses_doc_key():
+    record = {"src_key": "S", "doc_key": "D", "cluster_key": None}
+    assert split_key_of(record, "document") == "D"
+
+
+def test_cluster_key_overrides_both_levels():
+    record = {"src_key": "S", "doc_key": "D", "cluster_key": "C"}
+    assert split_key_of(record, "row") == "C"
+    assert split_key_of(record, "document") == "C"
+
+
+def test_empty_cluster_key_is_treated_as_absent():
+    record = {"src_key": "S", "doc_key": "D", "cluster_key": ""}
+    assert split_key_of(record, "document") == "D"
+
+
+def test_unknown_split_level_raises():
+    record = {"src_key": "S", "doc_key": "D", "cluster_key": None}
+    with pytest.raises(InvalidSplitLevelError):
+        split_key_of(record, "paragraph")
