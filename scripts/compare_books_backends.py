@@ -153,12 +153,23 @@ def main(argv=None) -> int:
     regressions = [r for r in rows if r["verdict"] == "baseline" and "loses" in r.get("note", "")]
     wins = [r for r in rows if r["verdict"] == "candidate"]
 
-    base_chars = sum(r.get("base_approved_chars", 0) for r in rows)
-    cand_chars = sum(r.get("cand_approved_chars", 0) for r in rows)
-    base_reqs = sum(r.get("base_approved_chunks", 0) for r in rows)
-    cand_reqs = sum(r.get("cand_approved_chunks", 0) for r in rows)
-    base_flagged = sum(r.get("base_flagged", 0) or 0 for r in rows)
-    cand_flagged = sum(r.get("cand_flagged", 0) or 0 for r in rows)
+    # Corpus totals are computed ONLY over documents both runs ingested. A book
+    # that errored or timed out on one side contributes zero characters there,
+    # which reads as "this backend loses text" when the real cause is a broken
+    # PDF or a timeout — that would push the corpus verdict on evidence about
+    # the environment rather than about extraction quality. One-sided outcomes
+    # are counted and listed instead.
+    comparable = [
+        r for r in rows if r["base_outcome"] == "ingested" and r["cand_outcome"] == "ingested"
+    ]
+    one_sided = [r for r in rows if r not in comparable]
+
+    base_chars = sum(r["base_approved_chars"] for r in comparable)
+    cand_chars = sum(r["cand_approved_chars"] for r in comparable)
+    base_reqs = sum(r["base_approved_chunks"] for r in comparable)
+    cand_reqs = sum(r["cand_approved_chunks"] for r in comparable)
+    base_flagged = sum(r.get("base_flagged", 0) or 0 for r in comparable)
+    cand_flagged = sum(r.get("cand_flagged", 0) or 0 for r in comparable)
 
     corpus_retention = (cand_chars / base_chars) if base_chars else 0.0
     verdict = (
@@ -171,8 +182,18 @@ def main(argv=None) -> int:
         "baseline": {"dir": args.baseline, "extractor": base_summary.get("extractor")},
         "candidate": {"dir": args.candidate, "extractor": cand_summary.get("extractor")},
         "documents_compared": len(shared),
+        "documents_in_corpus_totals": len(comparable),
         "only_in_baseline": only_base,
         "only_in_candidate": only_cand,
+        "one_sided_outcomes": [
+            {
+                "rel_path": r["rel_path"],
+                "baseline": r["base_outcome"],
+                "candidate": r["cand_outcome"],
+                "note": r.get("note"),
+            }
+            for r in one_sided
+        ],
         "corpus": {
             "base_approved_chars": base_chars,
             "cand_approved_chars": cand_chars,
@@ -211,9 +232,14 @@ def main(argv=None) -> int:
     cand_name = cand_summary.get("extractor", "candidate")
     print(f"\n=== {base_name} (baseline) vs {cand_name} (candidate) ===")
     print(f"documents compared     : {len(shared)}")
+    print(f"  in corpus totals     : {len(comparable)} (both runs ingested)")
     if only_base or only_cand:
         print(f"  only in baseline     : {len(only_base)}")
         print(f"  only in candidate    : {len(only_cand)}")
+    if one_sided:
+        print(f"  one-sided outcomes   : {len(one_sided)} (excluded from totals)")
+        for r in one_sided[:15]:
+            print(f"     {r['base_outcome']} -> {r['cand_outcome']}  {r['rel_path']}")
     print(f"approved chars         : {base_chars} -> {cand_chars} "
           f"(retention {100 * corpus_retention:.1f}%)")
     print(f"translation requests   : {base_reqs} -> {cand_reqs} "
