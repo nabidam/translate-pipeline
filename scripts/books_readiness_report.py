@@ -436,6 +436,11 @@ def analyze_document(job: dict) -> dict:
 
         # Approver replay: gate every chunk exactly as worker_approver does.
         reasons: dict[str, int] = {}
+        # Rejected characters per reason. Counts alone mislead: the packer
+        # isolates junk into its own chunks, so the most FREQUENT reason is
+        # usually a pile of one-token units while the text actually lost went to
+        # some other rule.
+        reason_chars: dict[str, int] = {}
         samples: dict[str, list[str]] = {}
         flag_counts: dict[str, int] = {}
         approved_chars = rejected_chars = 0
@@ -449,6 +454,7 @@ def analyze_document(job: dict) -> dict:
             dense = _dense_chars(text)
             if reason:
                 rejected_chars += dense
+                reason_chars[reason] = reason_chars.get(reason, 0) + dense
                 rejected_lengths.append(len(text))
             else:
                 approved_chars += dense
@@ -500,6 +506,7 @@ def analyze_document(job: dict) -> dict:
                     )
                 ),
                 "gate_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
+                "gate_reason_chars": dict(sorted(reason_chars.items(), key=lambda kv: -kv[1])),
                 "samples": samples,
             }
         )
@@ -619,6 +626,10 @@ def summarize(records: list[dict], unmapped: dict, duplicates: list[dict]) -> di
         for reason, n in r.get("gate_reasons", {}).items():
             totals[reason] = totals.get(reason, 0) + n
     total_chunks = sum(totals.values())
+    reason_char_totals: dict[str, int] = {}
+    for r in ingested:
+        for reason, n in r.get("gate_reason_chars", {}).items():
+            reason_char_totals[reason] = reason_char_totals.get(reason, 0) + n
     flag_totals: dict[str, int] = {}
     for r in ingested:
         for flag, n in r.get("advisory_flags", {}).items():
@@ -665,6 +676,9 @@ def summarize(records: list[dict], unmapped: dict, duplicates: list[dict]) -> di
         "max_doc_explosion": max((r.get("doc_explosion", 0.0) for r in ingested), default=0.0),
         "fallback_ran_docs": sum(1 for r in ingested if r.get("fallback_ran")),
         "gate_reason_totals": dict(sorted(totals.items(), key=lambda kv: -kv[1])),
+        "gate_reason_char_totals": dict(
+            sorted(reason_char_totals.items(), key=lambda kv: -kv[1])
+        ),
         "approved_tiny_chunks": sum(r.get("approved_tiny_chunks", 0) for r in ingested),
         "clean_approved_chunks": sum(r.get("clean_approved", 0) for r in ingested),
         "advisory_flag_totals": dict(sorted(flag_totals.items(), key=lambda kv: -kv[1])),
@@ -718,6 +732,9 @@ def run(args) -> dict:
     preflight_backends(source_cfg, args.jobs)
 
     mapped, unmapped = discover(root, domain_dirs)
+    if args.only:
+        mapped = [t for t in mapped if any(frag in t[0] for frag in args.only)]
+        print(f"--only: {len(mapped)} document(s) match {args.only}")
     if args.limit:
         mapped = mapped[: args.limit]
     print(
@@ -884,8 +901,10 @@ def print_summary(s: dict) -> None:
             print(f"   - {path}")
     print("\ngate reasons (chunk counts):")
     total = s["total_chunks"] or 1
+    reject_chars = s.get("gate_reason_char_totals", {})
     for reason, n in s["gate_reason_totals"].items():
-        print(f"   {reason:<28} {n:>8}  {100.0 * n / total:5.1f}%")
+        chars = reject_chars.get(reason, 0)
+        print(f"   {reason:<28} {n:>8}  {100.0 * n / total:5.1f}%  {chars:>12,} chars")
     if s["advisory_flag_totals"]:
         print("\nadvisory flags on APPROVED chunks (not gate rules — the LLM-gap population):")
         for flag, n in s["advisory_flag_totals"].items():
@@ -908,6 +927,14 @@ def main(argv=None) -> int:
     parser.add_argument("--limit", type=int, help="analyze only the first N PDFs")
     parser.add_argument("--extractor", help="override source.extractor (plain|pymupdf4llm|docling)")
     parser.add_argument("--force", action="store_true", help="ignore cached per-doc reports")
+    parser.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        metavar="SUBSTRING",
+        help="restrict the run to rel_paths containing this (repeatable); "
+        "use with --force to re-measure a subset without redoing the corpus",
+    )
     parser.add_argument(
         "--retry-failed",
         action="store_true",
