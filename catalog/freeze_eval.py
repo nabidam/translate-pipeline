@@ -14,7 +14,7 @@ import re
 import sys
 from pathlib import Path
 
-from catalog.split import split_of
+from catalog.split import split_key_of, split_of
 from catalog.store import CatalogError, read_manifest, read_rows
 
 _VERSION_SUFFIX = re.compile(r"_v(\d+)$")
@@ -49,7 +49,7 @@ def freeze(root, name="eval_v1", domain=None):
     for record in read_rows(root).to_pylist():
         if domain is not None and record["domain"] != domain:
             continue
-        if split_of(record["split_key"], salt, test_bp) == "test":
+        if split_of(split_key_of(record, "row"), salt, test_bp) == "test":
             row_keys.append(record["row_key"])
 
     path.write_text(

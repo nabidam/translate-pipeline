@@ -90,7 +90,7 @@ def test_ingest_is_idempotent(tmp_path):
 
 
 def test_ingest_keeps_language_pairs_as_distinct_rows(tmp_path):
-    """Same source, two target languages -> two rows sharing a split_key."""
+    """Same source, two target languages -> two rows sharing a src_key."""
     root = tmp_path / "catalog"
     init_catalog(root, salt="s", test_bp=500)
     text = "shared source"
@@ -107,7 +107,7 @@ def test_ingest_keeps_language_pairs_as_distinct_rows(tmp_path):
     table = read_rows(root).to_pylist()
     assert len(table) == 2
     assert {r["tgt_lang"] for r in table} == {"fa", "ar"}
-    assert len({r["split_key"] for r in table}) == 1
+    assert len({r["src_key"] for r in table}) == 1
 
 
 def test_ingest_drops_malformed_rows(tmp_path):
@@ -273,3 +273,64 @@ def test_main_rejects_unknown_language(tmp_path):
     )
     code = main(["--catalog", str(root), "--instance", f"a={directory}:en:klingon"])
     assert code != 0
+
+
+def test_ingest_populates_doc_key_from_sha_column(tmp_path):
+    """Same PDF from two instances resolves to one document."""
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    header = ["id", "en", "fa", "domain", "source_sha256"]
+    for name, doc_id in (("a", "1"), ("b", "77")):
+        directory = tmp_path / name
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / "final_translations.csv").open(
+            "w", newline="", encoding="utf-8-sig"
+        ) as handle:
+            writer = csv.DictWriter(handle, fieldnames=header)
+            writer.writeheader()
+            writer.writerow(
+                {
+                    "id": f"{doc_id}:0",
+                    "en": f"text from {name}",
+                    "fa": "متن",
+                    "domain": "math",
+                    "source_sha256": "SHA-SAME",
+                }
+            )
+    specs = [
+        InstanceSpec(name="a", path=tmp_path / "a"),
+        InstanceSpec(name="b", path=tmp_path / "b"),
+    ]
+    ingest(root, specs, "run-1")
+    rows = read_rows(root).to_pylist()
+    assert len(rows) == 2
+    assert len({r["doc_key"] for r in rows}) == 1
+    assert all(r["source_sha256"] == "SHA-SAME" for r in rows)
+
+
+def test_ingest_without_sha_column_falls_back_to_instance_scope(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    spec = instance(tmp_path, "a", [{"id": "5:0", "en": "hello", "fa": "سلام", "domain": "math"}])
+    ingest(root, [spec], "run-1")
+    record = read_rows(root).to_pylist()[0]
+    assert record["source_sha256"] == ""
+    assert record["doc_key"]
+    assert record["doc_key"] != record["src_key"]
+
+
+def test_ingest_groups_chunks_of_one_document(tmp_path):
+    root = tmp_path / "catalog"
+    init_catalog(root, salt="s", test_bp=500)
+    rows = [
+        {"id": "5:0", "en": "chunk zero", "fa": "صفر", "domain": "math"},
+        {"id": "5:1", "en": "chunk one", "fa": "یک", "domain": "math"},
+        {"id": "6:0", "en": "other doc", "fa": "دیگر", "domain": "math"},
+    ]
+    ingest(root, [instance(tmp_path, "a", rows)], "run-1")
+    records = read_rows(root).to_pylist()
+    by_doc = {}
+    for record in records:
+        by_doc.setdefault(record["source_doc"], set()).add(record["doc_key"])
+    assert by_doc["5"] == by_doc["5"] and len(by_doc["5"]) == 1
+    assert by_doc["5"] != by_doc["6"]

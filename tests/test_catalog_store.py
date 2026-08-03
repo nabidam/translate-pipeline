@@ -28,11 +28,13 @@ from catalog.store import (
 )
 
 
-def make_row(row_key, src_key=None, tgt_lang="fa"):
+def make_row(row_key, src_key=None, tgt_lang="fa", doc_key=None):
+    src = src_key or f"src-{row_key}"
     return {
         "row_key": row_key,
-        "src_key": src_key or f"src-{row_key}",
-        "split_key": src_key or f"src-{row_key}",
+        "src_key": src,
+        "doc_key": doc_key or f"doc-{row_key}",
+        "cluster_key": None,
         "src_lang": "en",
         "tgt_lang": tgt_lang,
         "src_text": "hello",
@@ -308,6 +310,58 @@ def test_verify_reports_leftover_tmp_staging_directory(tmp_path):
     assert any(
         "leftover staging directory" in p and ".tmp-run-2" in p for p in problems
     )
+
+
+def test_schema_has_doc_and_cluster_keys_not_split_key():
+    assert "doc_key" in ROWS_SCHEMA.names
+    assert "cluster_key" in ROWS_SCHEMA.names
+    assert "split_key" not in ROWS_SCHEMA.names
+
+
+def test_init_records_split_settings(tmp_path):
+    manifest = init_catalog(tmp_path, salt="s", test_bp=500, val_bp=250, split_level="row")
+    assert manifest["val_bp"] == 250
+    assert manifest["split_level"] == "row"
+
+
+def test_init_defaults_to_document_level(tmp_path):
+    manifest = init_catalog(tmp_path, salt="s", test_bp=500)
+    assert manifest["split_level"] == "document"
+    assert manifest["val_bp"] == 0
+
+
+def test_init_rejects_unknown_split_level(tmp_path):
+    with pytest.raises(ValueError):
+        init_catalog(tmp_path, salt="s", test_bp=500, split_level="paragraph")
+
+
+def test_init_rejects_bands_exceeding_buckets(tmp_path):
+    with pytest.raises(ValueError):
+        init_catalog(tmp_path, salt="s", test_bp=9_000, val_bp=2_000)
+
+
+def test_check_split_settings_accepts_matching(tmp_path):
+    from catalog.store import check_split_settings
+
+    init_catalog(tmp_path, salt="s", test_bp=500, val_bp=100, split_level="row")
+    check_split_settings(read_manifest(tmp_path), salt="s", split_level="row")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"salt": "other"},
+        {"test_bp": 100},
+        {"val_bp": 999},
+        {"split_level": "document"},
+    ],
+)
+def test_check_split_settings_rejects_each_mismatch(tmp_path, kwargs):
+    from catalog.store import SplitSettingsMismatchError, check_split_settings
+
+    init_catalog(tmp_path, salt="s", test_bp=500, val_bp=100, split_level="row")
+    with pytest.raises(SplitSettingsMismatchError):
+        check_split_settings(read_manifest(tmp_path), **kwargs)
 
 
 def test_verify_detects_orphan_usage(tmp_path):

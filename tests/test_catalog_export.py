@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from catalog.export import SaltMismatchError, export, main, select_rows
 from catalog.freeze_eval import freeze, load_frozen
 from catalog.freeze_eval import main as freeze_main
-from catalog.split import split_of
+from catalog.split import split_key_of, split_of
 from catalog.store import append_rows, init_catalog, read_manifest
 
 
@@ -22,7 +22,8 @@ def seed(root, count=400, tgt_lang="fa", domain="math"):
             {
                 "row_key": f"row-{index}-{tgt_lang}",
                 "src_key": src_key,
-                "split_key": src_key,
+                "doc_key": f"doc-{index}",
+                "cluster_key": None,
                 "src_lang": "en",
                 "tgt_lang": tgt_lang,
                 "src_text": f"source {index}",
@@ -61,7 +62,7 @@ def test_select_rows_matches_split_function(tmp_path):
     root = tmp_path / "catalog"
     seed(root)
     for record in select_rows(root, "test"):
-        assert split_of(record["split_key"], "salt-v1") == "test"
+        assert split_of(split_key_of(record, "row"), "salt-v1") == "test"
 
 
 def test_select_rows_filters_by_domain(tmp_path):
@@ -148,7 +149,8 @@ def test_split_is_stable_when_catalog_grows(tmp_path):
             {
                 "row_key": f"row-late-{index}",
                 "src_key": src_key,
-                "split_key": src_key,
+                "doc_key": f"doc-{index}",
+                "cluster_key": None,
                 "src_lang": "en",
                 "tgt_lang": "fa",
                 "src_text": f"late {index}",

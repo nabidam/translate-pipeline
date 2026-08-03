@@ -18,6 +18,7 @@ from pathlib import Path
 
 from catalog.identity import (
     UnsupportedLanguageError,
+    doc_key_of,
     normalize_lang,
     row_key_of,
     src_key_of,
@@ -116,6 +117,9 @@ def ingest(root, instances, ingest_run, filename=DEFAULT_FILENAME):
 
             src_key = src_key_of(src_text)
             row_key = row_key_of(src_key, src_lang, tgt_lang)
+            source_id = row.get("id") or ""
+            source_doc = source_id.split(":")[0]
+            source_sha256 = (row.get("source_sha256") or "").strip()
             if row_key in seen:
                 # Distinguish "already in the catalog" from "another instance
                 # in this same run got here first" -- different operator signals.
@@ -131,16 +135,19 @@ def ingest(root, instances, ingest_run, filename=DEFAULT_FILENAME):
                 {
                     "row_key": row_key,
                     "src_key": src_key,
-                    "split_key": src_key,
+                    "doc_key": doc_key_of(
+                        source_sha256, spec.name, source_doc, src_key
+                    ),
+                    "cluster_key": None,
                     "src_lang": src_lang,
                     "tgt_lang": tgt_lang,
                     "src_text": src_text,
                     "tgt_text": tgt_text,
                     "domain": row.get("domain") or "unknown",
                     "source_instance": spec.name,
-                    "source_id": row.get("id") or "",
-                    "source_doc": (row.get("id") or "").split(":")[0],
-                    "source_sha256": "",
+                    "source_id": source_id,
+                    "source_doc": source_doc,
+                    "source_sha256": source_sha256,
                     "created_at": created_at,
                     "ingest_run": ingest_run,
                     "curation_note": f"pipeline export from instance {spec.name}",

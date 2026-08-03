@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from catalog.freeze_eval import load_frozen
-from catalog.split import split_of
+from catalog.split import split_key_of, split_of
 from catalog.store import (
     CatalogError,
     append_usage,
@@ -71,7 +71,7 @@ def select_rows(
             continue
         if tgt_lang is not None and record["tgt_lang"] != tgt_lang:
             continue
-        if split_of(record["split_key"], effective_salt, test_bp) == split:
+        if split_of(split_key_of(record, "row"), effective_salt, test_bp) == split:
             selected.append(record)
     return selected
 
