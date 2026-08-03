@@ -234,12 +234,20 @@ layer is corrupt — plain's "1,043,135 approved characters" read
 `"solid slate devices"`, `"a veiy siguificant factor svas"`. Plain's volume here
 is junk the gate cannot see, so counting it as a markdown regression is wrong.
 
-**3. Markdown markup trips the gate — 1 book.** *Numerical Linear Algebra*
+**3. Markdown markup trips the gate — 1 book. FIXED 2026-08-03.** *Numerical Linear Algebra*
 (Trefethen): markdown extracts **1.69x more text** than plain, then 3,472 chunks
 are rejected `markup_like` because pymupdf4llm wraps highlighted/struck text in
 `<mark>` and `~~`. `extractors.unwrap_sci_tags` only unwraps `<sup>/<sub>/<u>`.
 The text is present and fine; a rule meant for markup artifacts is eating it.
-Fixable, and not fixed here.
+
+Re-measured with `gate_reason_chars` over all 65 regressing books: `markup_like`
+is the second-largest reject population by CHARACTERS (1,539,636 across 6,466
+chunks, 238 chars each — real paragraphs), behind only
+`low_english_latin_signal`, which is 4.6 M chars across 184,865 chunks averaging
+25 characters, i.e. the isolated junk the packer is meant to isolate.
+`extractors.unwrap_sci_tags` now unwraps `<mark>` and strips `~~`
+(ARCHITECTURE.md §20.5): on Landau, `markup_like` 1,070 → 0 rejects and approved
+characters 903,758 → 1,013,244 (+12.1%) for 21 extra requests.
 
 **4. The moderate tail — 56 books** (retention 0.5–0.95). Markdown keeps 76–100%
 of plain's raw text and the outcome is close to a wash: 75.1M→66.4M approved

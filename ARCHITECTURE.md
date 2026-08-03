@@ -979,6 +979,15 @@ poorly under markdown, and 1 loses text to `markup_like` over `<mark>` tags.
 Books needed NO new gate rule, and adding rules to chase a handful of documents
 would widen the acceptance boundary for every corpus that shares it. (§20.3)
 
+2026-08-03 — Unwrap `<mark>` / `~~` in the extractor rather than loosening
+`markup_like` — the tags are a pymupdf4llm rendering artifact, so removing them
+at the source restores the prose (+12.1% approved characters on the measured
+book) while leaving the gate rule's threshold intact for genuine markup. The
+mirrored `repeated_character_run` whitespace false positive was NOT taken:
+that rule is shared with the post-translation FILTERS chain, so it changes
+acceptance for theses and standards and needs its own regression measurement.
+(§20.5)
+
 2026-08-03 — Report rejected CHARACTERS per gate reason, not only counts — the
 gate-aware packer isolates junk into its own chunks, so the most frequent reason
 is one-token units while the text actually lost went elsewhere. Counting reasons
@@ -1245,17 +1254,51 @@ accepted rather than fixed:
    real prose (~1.55 M chars). Ingesting them under `plain` needs a second pass
    over a disjoint directory: there is no per-document extractor setting, and
    `source.extractor` is per instance.
-3. **1 book** (Trefethen, *Numerical Linear Algebra*) where markdown extracts
-   1.69x more text than `plain` and 3,472 chunks are then rejected `markup_like`:
-   `pymupdf4llm` wraps highlighted and struck text in `<mark>` / `~~`, which
-   `extractors.unwrap_sci_tags` does not unwrap (it handles `<sup>/<sub>/<u>`
-   only). The text is intact; a markup-artifact rule is discarding it.
+3. ~~**1 book** (Trefethen) losing text to `markup_like` over `<mark>` / `~~`.~~
+   **FIXED 2026-08-03**, see §20.5.
 
 Two further observations that are not backend faults: a book whose OCR text
 layer is corrupt (`"solid slate devices"`) or whose encoding is mojibake
 (`ÓÛÜ×ÝßÔ` for `MEDICAL`) passes `plain` in volume and is rejected wholesale
 under both backends. The deterministic gate cannot see semantic garbage — that
 blind spot is unchanged from §19.
+
+### 20.5 Highlight markup discarded real prose (fixed)
+
+`pymupdf4llm` wraps text it reads as highlighted in `<mark>` and struck text in
+`~~`. `MARKUP_RE` counts HTML tags and `markup_like` rejects at three per chunk,
+so ordinary prose was discarded wherever the backend saw highlighting — 10,678
+chunks corpus-wide, ~2.5 M characters, including plain theorem statements.
+
+Measured per-reason rejected CHARACTERS over the 65 regressing books
+(`--only` re-run, `gate_reason_chars`) put this second behind
+`low_english_latin_signal`: 1,539,636 chars across 6,466 chunks, averaging 238
+characters each — real paragraphs, where the larger `low_english_latin_signal`
+population averages 25 characters and is the isolated junk the packer is
+supposed to isolate.
+
+`extractors.unwrap_sci_tags` now unwraps `<mark>` alongside `<sup>/<sub>/<u>`,
+for the same reason: it is a rendering artifact, not content, and the inner text
+must reach translation. Only the doubled `~~` marker is stripped — a single
+tilde is a real character in prose and maths. Genuine markup still reaches the
+gate, so `markup_like` keeps its purpose.
+
+Measured on Landau, *Computational Physics*: `markup_like` 1,070 → 0 rejects,
+approved dense characters 903,758 → 1,013,244 (+12.1%) for 21 extra translation
+requests, no code listings promoted into the approved set.
+
+**Operational note:** this changes extraction output, and chunk identity is
+frozen at ingest (§19, CONVENTIONS "Pipeline stage responsibilities"). A books
+corpus ingested before this fix does not pick it up by restarting — it needs
+`scripts/reset_pipeline.py` and a re-ingest.
+
+`repeated_character_run` has a related false-positive class that was NOT fixed:
+the rule is `(.)\1{8,}`, so a run of eight spaces matches, and `pymupdf4llm`
+pads table cells with spaces (34,699 chunks corpus-wide, 655 k chars in the
+regressing subset, mixed with genuine hits such as `ﬃ`-ligature radicals).
+Excluding whitespace touches a rule shared with the post-translation FILTERS
+chain and so changes acceptance for theses and standards too; it needs a
+regression re-measure on those corpora first.
 
 ### 20.4 Reading the measurement artifacts
 
