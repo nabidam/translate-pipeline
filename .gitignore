@@ -27,3 +27,8 @@ preprocessed_translations_stds.csv
 
 # investigation report (kept locally, not committed)
 docs/RUSSIAN_INGESTION_INVESTIGATION.md
+
+# ide / agent scratch & sample books
+.claude/
+.opencode/
+books/
