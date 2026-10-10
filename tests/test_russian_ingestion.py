@@ -1,0 +1,252 @@
+"""Investigation tests: Russian (Cyrillic) source ingestion.
+
+Documents how the current EN-only pipeline handles the CyberLeninka Russian
+sample corpus at /home/dev/projects/scraper/data/pdfs/physics (probe:
+scripts/analyze_russian_probe.py). These tests pin current behavior, not a
+desired behavior: they show (a) extraction works, (b) the source gate and the
+post-translation pass both veto Cyrillic sources as things stand, and
+(c) the proposed script-aware fix keeps the dataset clean (echoes still
+caught) while stopping the paid-translation drop.
+
+PDF-dependent tests skip when the sample corpus is not present. No network,
+no OpenAI calls, no database.
+"""
+
+import copy
+import csv
+import os
+import re
+import sys
+import tempfile
+
+import pytest
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO_ROOT)
+sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
+
+import preprocess_translations as pp  # noqa: E402
+from source_gate import source_gate_reason  # noqa: E402
+
+import analyze_russian_probe as probe  # noqa: E402
+
+SCRAPER_DIR = "/home/dev/projects/scraper/data/pdfs/physics"
+SMALL_PDF = os.path.join(SCRAPER_DIR, "000001.pdf")
+
+pytest.importorskip("pymupdf")
+
+RUSSIAN_PROSE = (
+    "Настоящая работа посвящена исследованию влияния величины дозы "
+    "предварительного облучения на спектрально-кинетические параметры "
+    "уранового зеленого свечения в диапазоне 2,6...2,1 эВ при 300 К в "
+    "кристаллах LiF. Актуальность исследований определяется широким "
+    "использованием активированных ураном кристаллов в качестве детекторов "
+    "ионизирующих излучений, оптических сред для записи и хранения "
+    "информации, а также рабочих сред для термоэкзоэмиссионных детекторов."
+)
+
+RUSSIAN_WITH_MATH = (
+    "Полная энергия частицы определяется соотношением $E = mc^2$, где "
+    "масса покоя связана с энергией через постоянную скорости света."
+)
+
+ENGLISH_PROSE = (
+    "The International Commission on Radiological Protection is the primary "
+    "body in protection against ionizing radiation and publishes "
+    "recommendations adopted by a large number of countries."
+)
+
+CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+
+
+def _gate_cfg():
+    return pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+
+
+def _fake_fa(en, math_enabled=True):
+    # preserve_latin=True: for Cyrillic sources Latin tokens are units and
+    # identifiers that the fidelity prompt keeps verbatim (LiF, 300 K, ...).
+    return probe.fake_persian(en, math_enabled, preserve_latin=True, seed="test")
+
+
+def _run_pp(rows):
+    """Run the daemon postprocess pass over rows; return (accepted, reasons)."""
+    cfg = copy.deepcopy(_gate_cfg())
+    with tempfile.TemporaryDirectory(prefix="ru-test-") as directory:
+        cfg.setdefault("output", {})
+        cfg["output"].update(
+            {"directory": directory, "prefix": "cleaned", "report_prefix": "rep"}
+        )
+        cfg.setdefault("logging", {}).setdefault("progress", {})["enabled"] = False
+        input_path = os.path.join(directory, "in.csv")
+        with open(input_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=["id", "en", "fa", "domain"])
+            writer.writeheader()
+            for r in rows:
+                writer.writerow(r)
+        _csv, _rep, report = pp.preprocess(input_path, cfg)
+    reasons = {item["reason"]: item["count"] for item in report["rejection_reasons"]}
+    return report["summary"]["accepted"], reasons
+
+
+# ---------------------------------------------------------------- ingestion
+
+
+def test_russian_pdf_extracts_clean_cyrillic_text():
+    if not os.path.exists(SMALL_PDF):
+        pytest.skip(f"sample corpus not present at {SCRAPER_DIR}")
+    from extractors import extract
+
+    result = extract(SMALL_PDF, "plain", {})
+    assert result.page_count > 0
+    chars = [c for c in result.text if not c.isspace()]
+    cyr = sum(1 for c in chars if CYRILLIC_RE.match(c)) / len(chars)
+    assert cyr > 0.5, f"expected a Cyrillic-dominant paper, got ratio {cyr:.2f}"
+
+
+def test_russian_chunks_respect_budget_and_are_nonempty():
+    if not os.path.exists(SMALL_PDF):
+        pytest.skip(f"sample corpus not present at {SCRAPER_DIR}")
+    from extractors import extract
+    from translate_text import split_into_chunks
+
+    result = extract(SMALL_PDF, "plain", {})
+    chunks = split_into_chunks(result.text, 4000)
+    assert chunks
+    assert all(c.strip() for c in chunks)
+    assert all(len(c) <= 4000 for c in chunks)
+
+
+# ------------------------------------------------- current gate behavior
+
+
+def test_current_gate_rejects_russian_prose():
+    reason = source_gate_reason(RUSSIAN_PROSE, _gate_cfg(), math_protection_enabled=True)
+    assert reason == "low_english_latin_signal"
+
+
+def test_current_gate_rejects_russian_with_math():
+    reason = source_gate_reason(RUSSIAN_WITH_MATH, _gate_cfg(), math_protection_enabled=True)
+    assert reason == "low_english_latin_signal"
+
+
+def test_current_gate_still_passes_english_prose():
+    assert source_gate_reason(ENGLISH_PROSE, _gate_cfg(), math_protection_enabled=True) is None
+
+
+# ------------------------------------------- current postprocess behavior
+
+
+def test_current_postprocess_drops_perfect_russian_pair():
+    """The paid-translation waste: even a perfect ru->fa pair is rejected by
+    the EN-Latin source check in reject_language."""
+    row = {"id": "1:0", "en": RUSSIAN_PROSE, "fa": _fake_fa(RUSSIAN_PROSE), "domain": "Physics"}
+    accepted, reasons = _run_pp([row])
+    assert accepted == 0
+    assert reasons.get("low_english_latin_signal") == 1
+
+
+def test_current_postprocess_catches_echo_translation():
+    row = {"id": "1:0", "en": RUSSIAN_PROSE, "fa": RUSSIAN_PROSE, "domain": "Physics"}
+    accepted, reasons = _run_pp([row])
+    assert accepted == 0
+    # The EN-side check fires first inside reject_language; either language
+    # reason is the point: the untranslated row never reaches the dataset.
+    assert set(reasons) & {"low_english_latin_signal", "low_persian_script_signal"}
+
+
+# --------------------------------------------------- proposed fix behavior
+
+
+def test_script_aware_gate_passes_russian_rejects_english_unchanged():
+    assert probe.script_aware_gate_reason(RUSSIAN_PROSE, _gate_cfg(), math_protection_enabled=True) is None
+    assert probe.script_aware_gate_reason(RUSSIAN_WITH_MATH, _gate_cfg(), math_protection_enabled=True) is None
+    # English behavior is untouched by the fix.
+    assert probe.script_aware_gate_reason(ENGLISH_PROSE, _gate_cfg(), math_protection_enabled=True) is None
+    # A low-signal equation/numeric chunk is still rejected pre-translation.
+    digit_junk = "\n".join(f"{i:04d} {i * 3}" for i in range(60))
+    assert probe.script_aware_gate_reason(digit_junk, _gate_cfg(), math_protection_enabled=True) == "digit_dominated"
+
+
+def test_script_aware_postprocess_keeps_perfect_russian_pair():
+    cfg = _gate_cfg()
+    original = pp.FILTERS
+    pp.FILTERS = tuple(
+        probe.relaxed_reject_language if f is pp.reject_language else f for f in pp.FILTERS
+    )
+    try:
+        row = {"id": "1:0", "en": RUSSIAN_PROSE, "fa": _fake_fa(RUSSIAN_PROSE), "domain": "Physics"}
+        accepted, reasons = _run_pp([row])
+        assert accepted == 1, reasons
+    finally:
+        pp.FILTERS = original
+
+
+def test_script_aware_postprocess_keeps_math_pair():
+    cfg = _gate_cfg()
+    original = pp.FILTERS
+    pp.FILTERS = tuple(
+        probe.relaxed_reject_language if f is pp.reject_language else f for f in pp.FILTERS
+    )
+    try:
+        fa = probe.fake_persian(RUSSIAN_WITH_MATH, True, preserve_latin=True, seed="m")
+        row = {"id": "1:0", "en": RUSSIAN_WITH_MATH, "fa": fa, "domain": "Physics"}
+        accepted, reasons = _run_pp([row])
+        assert accepted == 1, reasons
+    finally:
+        pp.FILTERS = original
+
+
+def test_script_aware_postprocess_still_catches_echo():
+    """The fa-side Persian-script check must survive the fix: an untranslated
+    echo must not reach the cleaned dataset."""
+    original = pp.FILTERS
+    pp.FILTERS = tuple(
+        probe.relaxed_reject_language if f is pp.reject_language else f for f in pp.FILTERS
+    )
+    try:
+        row = {"id": "1:0", "en": RUSSIAN_PROSE, "fa": RUSSIAN_PROSE, "domain": "Physics"}
+        accepted, reasons = _run_pp([row])
+        assert accepted == 0
+        assert "low_persian_script_signal" in reasons
+    finally:
+        pp.FILTERS = original
+
+
+def test_script_aware_postprocess_still_catches_english_swap():
+    """A Russian source with an English (untranslated, Latin) target must not
+    pass: the swap/latin checks on the fa side stay intact."""
+    original = pp.FILTERS
+    pp.FILTERS = tuple(
+        probe.relaxed_reject_language if f is pp.reject_language else f for f in pp.FILTERS
+    )
+    try:
+        row = {"id": "1:0", "en": RUSSIAN_PROSE, "fa": ENGLISH_PROSE, "domain": "Physics"}
+        accepted, reasons = _run_pp([row])
+        assert accepted == 0
+        assert "low_persian_script_signal" in reasons
+    finally:
+        pp.FILTERS = original
+
+
+# ------------------------------------------------- chunking language check
+
+
+def test_pysbd_english_segmenter_is_hardcoded_and_differs_on_russian():
+    """translate_text splits with a `language='en'` segmenter for every source.
+    On a full Russian sample document the `ru` segmenter makes a different
+    number of cuts, i.e. chunk boundaries shift when the source is Russian."""
+    import pysbd
+    from extractors import extract
+    from translate_text import _segmenter
+
+    assert _segmenter.language == "en"
+    doc_pdf = os.path.join(SCRAPER_DIR, "000004.pdf")
+    if not os.path.exists(doc_pdf):
+        pytest.skip(f"sample corpus not present at {SCRAPER_DIR}")
+    text = extract(doc_pdf, "plain", {}).text
+    ru_seg = pysbd.Segmenter(language="ru", clean=False)
+    en_sents = [s for s in _segmenter.segment(text) if s.strip()]
+    ru_sents = [s for s in ru_seg.segment(text) if s.strip()]
+    assert en_sents and ru_sents
+    assert len(en_sents) != len(ru_sents)

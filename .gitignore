@@ -24,3 +24,6 @@ thesis/
 scripts/out/
 final_translations_stds.csv
 preprocessed_translations_stds.csv
+
+# investigation report (kept locally, not committed)
+docs/RUSSIAN_INGESTION_INVESTIGATION.md
