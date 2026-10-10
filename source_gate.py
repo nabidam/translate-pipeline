@@ -324,16 +324,7 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
 
     # --- language signal, source side only ---
     if pp.is_enabled(cfg, "filters.language_validation"):
-        min_en = float(
-            pp.cfg_get(
-                cfg,
-                "filters.language_validation.short_text_min_en_latin_ratio"
-                if short
-                else "filters.language_validation.min_en_latin_ratio",
-                0.20 if short else 0.30,
-            )
-        )
-        if pp.char_ratio(pp.LATIN_RE, en) < min_en:
+        if not pp.source_script_ok(en, cfg):
             return "low_english_latin_signal"
 
     # --- foreign-language (non-English) source, lingua ---
@@ -360,10 +351,21 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
                         cfg, "filters.foreign_language_filter.min_confidence", 0.65
                     )
                 )
+                allowed_names = [
+                    str(name).strip().upper()
+                    for name in pp.cfg_get(
+                        cfg, "filters.foreign_language_filter.allowed", ["English"]
+                    )
+                ]
+                allowed_langs = {
+                    getattr(Language, name)
+                    for name in allowed_names
+                    if hasattr(Language, name)
+                }
                 ranked = detector.compute_language_confidence_values(en)
                 if (
                     ranked
-                    and ranked[0].language != Language.ENGLISH
+                    and ranked[0].language not in allowed_langs
                     and ranked[0].value >= min_conf
                 ):
                     return "non_english_language"

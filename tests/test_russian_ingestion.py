@@ -69,9 +69,16 @@ def _fake_fa(en, math_enabled=True):
     return probe.fake_persian(en, math_enabled, preserve_latin=True, seed="test")
 
 
-def _run_pp(rows):
-    """Run the daemon postprocess pass over rows; return (accepted, reasons)."""
+def _en_only_cfg():
     cfg = copy.deepcopy(_gate_cfg())
+    cfg.setdefault("filters", {}).setdefault("language_validation", {})["min_source_cyrillic_ratio"] = 0.0
+    cfg.setdefault("filters", {}).setdefault("language_validation", {})["short_text_min_source_cyrillic_ratio"] = 0.0
+    return cfg
+
+
+def _run_pp(rows, cfg_override=None):
+    """Run the daemon postprocess pass over rows; return (accepted, reasons)."""
+    cfg = copy.deepcopy(cfg_override or _gate_cfg())
     with tempfile.TemporaryDirectory(prefix="ru-test-") as directory:
         cfg.setdefault("output", {})
         cfg["output"].update(
@@ -117,41 +124,52 @@ def test_russian_chunks_respect_budget_and_are_nonempty():
     assert all(len(c) <= 4000 for c in chunks)
 
 
-# ------------------------------------------------- current gate behavior
+# ------------------------------------------------- gate behavior
 
 
-def test_current_gate_rejects_russian_prose():
-    reason = source_gate_reason(RUSSIAN_PROSE, _gate_cfg(), math_protection_enabled=True)
+def test_en_only_gate_rejects_russian_prose():
+    reason = source_gate_reason(RUSSIAN_PROSE, _en_only_cfg(), math_protection_enabled=True)
     assert reason == "low_english_latin_signal"
 
 
-def test_current_gate_rejects_russian_with_math():
-    reason = source_gate_reason(RUSSIAN_WITH_MATH, _gate_cfg(), math_protection_enabled=True)
+def test_en_only_gate_rejects_russian_with_math():
+    reason = source_gate_reason(RUSSIAN_WITH_MATH, _en_only_cfg(), math_protection_enabled=True)
     assert reason == "low_english_latin_signal"
+
+
+def test_russian_gate_passes_russian_prose():
+    assert source_gate_reason(RUSSIAN_PROSE, _gate_cfg(), math_protection_enabled=True) is None
+    assert source_gate_reason(RUSSIAN_WITH_MATH, _gate_cfg(), math_protection_enabled=True) is None
 
 
 def test_current_gate_still_passes_english_prose():
     assert source_gate_reason(ENGLISH_PROSE, _gate_cfg(), math_protection_enabled=True) is None
 
 
-# ------------------------------------------- current postprocess behavior
+# ------------------------------------------- postprocess behavior
 
 
-def test_current_postprocess_drops_perfect_russian_pair():
-    """The paid-translation waste: even a perfect ru->fa pair is rejected by
+def test_en_only_postprocess_drops_perfect_russian_pair():
+    """Under EN-only config, even a perfect ru->fa pair is rejected by
     the EN-Latin source check in reject_language."""
     row = {"id": "1:0", "en": RUSSIAN_PROSE, "fa": _fake_fa(RUSSIAN_PROSE), "domain": "Physics"}
-    accepted, reasons = _run_pp([row])
+    accepted, reasons = _run_pp([row], cfg_override=_en_only_cfg())
     assert accepted == 0
     assert reasons.get("low_english_latin_signal") == 1
+
+
+def test_russian_postprocess_keeps_perfect_russian_pair():
+    row = {"id": "1:0", "en": RUSSIAN_PROSE, "fa": _fake_fa(RUSSIAN_PROSE), "domain": "Physics"}
+    accepted, reasons = _run_pp([row])
+    assert accepted == 1
+    assert not reasons
 
 
 def test_current_postprocess_catches_echo_translation():
     row = {"id": "1:0", "en": RUSSIAN_PROSE, "fa": RUSSIAN_PROSE, "domain": "Physics"}
     accepted, reasons = _run_pp([row])
     assert accepted == 0
-    # The EN-side check fires first inside reject_language; either language
-    # reason is the point: the untranslated row never reaches the dataset.
+    # The untranslated row never reaches the dataset (low_persian_script_signal).
     assert set(reasons) & {"low_english_latin_signal", "low_persian_script_signal"}
 
 

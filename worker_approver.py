@@ -30,26 +30,31 @@ APPROVAL_RESPONSE_FORMAT = {
     },
 }
 
-APPROVAL_SYSTEM_PROMPT = (
-    "You are a quality filter for academic text chunks that will be translated "
-    "from English to Persian. Evaluate the given text chunk and determine if it "
-    "is worth translating.\n\n"
-    "A chunk is NOT worth translating if:\n"
-    "- It is garbled, nonsensical, or machine-generated gibberish\n"
-    "- It contains only formatting artifacts, XML/HTML tags, or markup noise\n"
-    "- It is a raw URL, DOI, or identifier string with no surrounding prose\n"
-    "- It is purely mathematical notation or code without any explanatory text\n\n"
-    "Formula-only chunks are rejected by a deterministic gate before this "
-    "review. Do not reject a chunk merely because it contains equations when "
-    "meaningful explanatory prose remains.\n\n"
-    "A chunk IS worth translating if:\n"
-    "- It contains any meaningful English prose, even a single word or short phrase\n"
-    "- It has explanatory text, arguments, descriptions, or analysis\n"
-    "- It conveys knowledge that would be valuable to a Persian-speaking reader\n"
-    "- It is a meaningful sentence, title, or heading (even if short)\n\n"
-    "When in doubt, approve the chunk.\n\n"
-    'Respond only with a JSON object: {"approve": true} or {"approve": false}.'
-)
+def build_approval_prompt(source_language="English", target_language="Persian"):
+    src = "Russian or English" if str(source_language).lower() in ("ru", "russian") else str(source_language)
+    return (
+        f"You are a quality filter for academic text chunks that will be translated "
+        f"from {src} to {target_language}. Evaluate the given text chunk and determine if it "
+        f"is worth translating.\n\n"
+        f"A chunk is NOT worth translating if:\n"
+        f"- It is garbled, nonsensical, or machine-generated gibberish\n"
+        f"- It contains only formatting artifacts, XML/HTML tags, or markup noise\n"
+        f"- It is a raw URL, DOI, or identifier string with no surrounding prose\n"
+        f"- It is purely mathematical notation or code without any explanatory text\n\n"
+        f"Formula-only chunks are rejected by a deterministic gate before this "
+        f"review. Do not reject a chunk merely because it contains equations when "
+        f"meaningful explanatory prose remains.\n\n"
+        f"A chunk IS worth translating if:\n"
+        f"- It contains any meaningful {src} prose, even a single word or short phrase\n"
+        f"- It has explanatory text, arguments, descriptions, or analysis\n"
+        f"- It conveys knowledge that would be valuable to a {target_language}-speaking reader\n"
+        f"- It is a meaningful sentence, title, or heading (even if short)\n\n"
+        f"When in doubt, approve the chunk.\n\n"
+        f'Respond only with a JSON object: {{"approve": true}} or {{"approve": false}}.'
+    )
+
+
+APPROVAL_SYSTEM_PROMPT = build_approval_prompt()
 
 
 class ApproverWorker:
@@ -69,7 +74,11 @@ class ApproverWorker:
             else False
         )
 
-        # Deterministic EN-only source gate. Runs before the approval LLM call:
+        self.approval_system_prompt = build_approval_prompt(
+            cfg.get("source_language", "English"),
+            cfg.get("target_language", "Persian"),
+        )
+        # Deterministic source gate. Runs before the approval LLM call:
         # chunks whose English source is clearly junk (DOI/URL/reference/table/
         # affiliation/markup/etc.) are rejected without spending an LLM call OR a
         # downstream translation call. Thresholds come from the preprocess config
@@ -305,7 +314,7 @@ class ApproverWorker:
                     temperature=0,
                     response_format=APPROVAL_RESPONSE_FORMAT,
                     messages=[
-                        {"role": "system", "content": APPROVAL_SYSTEM_PROMPT},
+                        {"role": "system", "content": self.approval_system_prompt},
                         {"role": "user", "content": en_text},
                     ],
                 ),

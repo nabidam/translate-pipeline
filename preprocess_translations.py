@@ -31,6 +31,7 @@ CONSOLE = Console()
 
 ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
 LATIN_RE = re.compile(r"[A-Za-z]")
+CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 ALPHA_RE = re.compile(r"[^\W\d_]", re.UNICODE)
 URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
@@ -41,9 +42,14 @@ DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGN
 # ("as shown in [41,50]") never take this shape, which is what separates a
 # reference list from a page of prose that happens to cite one.
 REFERENCE_ENTRY_RE = re.compile(
-    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z]" r"|(?m:^)[A-Z][A-Za-z'\-]{1,20},\s+(?:[A-Z]\.\s*)+"
+    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F]"
+    r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F])"
+    r"|(?m:^)[A-Z\u0410-\u042F][A-Za-z\u0410-\u044F'\-]{1,20},\s+(?:[A-Z\u0410-\u042F]\.\s*)+"
 )
-REFERENCE_HEADING_RE = re.compile(r"^(?:references|bibliography)\b", re.IGNORECASE)
+REFERENCE_HEADING_RE = re.compile(
+    r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература)\b",
+    re.IGNORECASE,
+)
 CONTROL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
 INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
 PUNCT_ONLY_RE = re.compile(r"^[\W_]+$", re.UNICODE)
@@ -134,6 +140,10 @@ def normalize_text(text, cfg):
         if cfg_get(cfg, "normalization.unicode.normalize_invisible_chars", True):
             for src, dst in INVISIBLE_CHARS.items():
                 text = text.replace(src, dst)
+
+        if cfg_get(cfg, "normalization.unicode.deduplicate_hyphenation", True):
+            text = re.sub(r"([^\W\d_])[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+\n\s*", r"\1", text)
+            text = re.sub(r"([^\W\d_])[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+([^\W\d_])", r"\1-\2", text)
 
     text = CONTROL_RE.sub("", text)
 
@@ -400,19 +410,37 @@ def reject_references(row, cfg):
     return None
 
 
-def reject_language(row, cfg):
-    if not is_enabled(cfg, "filters.language_validation"):
-        return None
-    short_pair = is_short_pair(row["en"], row["fa"], cfg)
+def source_script_ok(text, cfg):
+    """True when the source text carries a usable dominant script (Latin, or
+    Cyrillic when a Cyrillic threshold is configured)."""
+    short = word_count(text) <= int(cfg_get(cfg, "filters.short_text_policy.max_en_words", 3))
     min_en = float(
         cfg_get(
             cfg,
             "filters.language_validation.short_text_min_en_latin_ratio"
-            if short_pair
+            if short
             else "filters.language_validation.min_en_latin_ratio",
-            0.20 if short_pair else 0.30,
+            0.20 if short else 0.30,
         )
     )
+    min_cyr = float(
+        cfg_get(
+            cfg,
+            "filters.language_validation.short_text_min_source_cyrillic_ratio"
+            if short
+            else "filters.language_validation.min_source_cyrillic_ratio",
+            0.0,
+        )
+    )
+    if min_cyr <= 0:
+        return char_ratio(LATIN_RE, text) >= min_en
+    return char_ratio(LATIN_RE, text) >= min_en or char_ratio(CYRILLIC_RE, text) >= min_cyr
+
+
+def reject_language(row, cfg):
+    if not is_enabled(cfg, "filters.language_validation"):
+        return None
+    short_pair = is_short_pair(row["en"], row["fa"], cfg)
     min_fa = float(
         cfg_get(
             cfg,
@@ -422,17 +450,22 @@ def reject_language(row, cfg):
             0.20 if short_pair else 0.25,
         )
     )
-    en_latin = char_ratio(LATIN_RE, row["en"])
-    fa_arabic = char_ratio(ARABIC_RE, row["fa"])
-    if en_latin < min_en:
+    if not source_script_ok(row["en"], cfg):
         return "low_english_latin_signal"
+
+    fa_arabic = char_ratio(ARABIC_RE, row["fa"])
     if fa_arabic < min_fa:
         return "low_persian_script_signal"
 
     if cfg_get(cfg, "filters.language_validation.reject_probable_swaps", True):
+        en_latin = char_ratio(LATIN_RE, row["en"])
+        en_cyr = char_ratio(CYRILLIC_RE, row["en"])
         en_arabic = char_ratio(ARABIC_RE, row["en"])
+        source_signal = max(en_latin, en_cyr)
         fa_latin = char_ratio(LATIN_RE, row["fa"])
-        if en_arabic > en_latin and fa_latin > fa_arabic:
+        fa_cyr = char_ratio(CYRILLIC_RE, row["fa"])
+        fa_source_signal = max(fa_latin, fa_cyr)
+        if en_arabic > source_signal and fa_source_signal > fa_arabic:
             return "probable_language_swap"
 
     return None

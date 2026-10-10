@@ -6,6 +6,16 @@ import pysbd
 # clean=False keeps the original substrings intact (no whitespace munging),
 # so re-joined chunks stay faithful to the source text.
 _segmenter = pysbd.Segmenter(language="en", clean=False)
+_SEGMENTERS = {"en": _segmenter}
+
+
+def _get_segmenter_for(text):
+    cyr = sum(1 for c in (text or "")[:2000] if "\u0400" <= c <= "\u04FF")
+    lang = "ru" if cyr > 20 else "en"
+    seg = _SEGMENTERS.get(lang)
+    if seg is None:
+        seg = _SEGMENTERS[lang] = pysbd.Segmenter(language=lang, clean=False)
+    return seg
 
 
 def build_full_text(row):
@@ -176,7 +186,8 @@ def _split_paragraph(paragraph, max_chars):
     """Split an oversized paragraph on sentence boundaries (pysbd), greedily
     packing whole sentences into chunks up to ``max_chars``. A single sentence
     longer than ``max_chars`` is hard-sliced as a last resort."""
-    sentences = [s.strip() for s in _segmenter.segment(paragraph) if s.strip()]
+    seg = _get_segmenter_for(paragraph)
+    sentences = [s.strip() for s in seg.segment(paragraph) if s.strip()]
 
     chunks = []
     current = ""

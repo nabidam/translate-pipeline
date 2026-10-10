@@ -55,6 +55,8 @@ source:
     interdisciplinary: "Interdisciplinary Domains"
 
 translate:
+  source_language: ru # 'en' | 'ru' (default: 'en')
+  target_language: fa # 'fa' (default: 'fa')
   llm:
     base_url: "https://api.openai.com/v1"
     model: gpt-4o-mini
@@ -124,5 +126,22 @@ llm_a:
   base_url: "https://api.openai.com/v1"
   api_key_env: OPENAI_API_KEY_1
   model: gpt-4o-mini
+  timeout: 120
+  max_retries: 3
+
+# Optional local LLM sections (served via local vLLM)
+local_gemma:
+  provider: openai
+  base_url: "http://127.0.0.1:40002/v1"
+  api_key_env: OPENAI_API_KEY_1 # local endpoint accepts any key
+  model: gemma4
+  timeout: 120
+  max_retries: 3
+
+local_qwen:
+  provider: openai
+  base_url: "http://127.0.0.1:40000/v1"
+  api_key_env: OPENAI_API_KEY_1
+  model: qwen
   timeout: 120
   max_retries: 3

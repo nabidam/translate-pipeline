@@ -36,8 +36,17 @@ def _gate_cfg():
     return pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
 
 
-def _run_pp(rows, relaxed_language=False):
+def _en_only_cfg():
     cfg = copy.deepcopy(_gate_cfg())
+    cfg.setdefault("filters", {}).setdefault("language_validation", {})[
+        "min_source_cyrillic_ratio"
+    ] = 0.0
+    cfg["filters"]["language_validation"]["short_text_min_source_cyrillic_ratio"] = 0.0
+    return cfg
+
+
+def _run_pp(rows, relaxed_language=False, cfg_override=None):
+    cfg = copy.deepcopy(cfg_override) if cfg_override is not None else copy.deepcopy(_gate_cfg())
     original = pp.FILTERS
     if relaxed_language:
         pp.FILTERS = tuple(
@@ -120,13 +129,13 @@ def test_table_extraction_and_chunking_on_physics_pdf():
 
 
 # =========================================================================
-# 3. Reference and bibliography detection (The Leakage Problem)
+# 3. Reference and bibliography detection
 # =========================================================================
 
 
-def test_russian_reference_filter_leakage():
-    """Demonstrate that Russian bibliographies are NOT detected by current reference_filter
-    because REFERENCE_ENTRY_RE uses [A-Z] (Latin only) and REFERENCE_HEADING_RE is English only."""
+def test_russian_reference_filter_detection():
+    """Verify that Russian bibliographies and headings are detected by reference_filter
+    with Cyrillic support."""
     russian_heading = "БИБЛИОГРАФИЧЕСКИЕ ССЫЛКИ"
     russian_bib_entries = (
         "1. Грабов В. М., Кондаков О. В. Межзонные и внутризонные магнитооптические переходы "
@@ -138,17 +147,12 @@ def test_russian_reference_filter_leakage():
 
     cfg = _gate_cfg()
 
-    # The Russian heading is NOT caught by reject_references
-    assert pp.reject_references({"en": russian_heading}, cfg) is None
+    # The Russian heading is detected as reference_like
+    assert pp.reject_references({"en": russian_heading}, cfg) == "reference_like"
 
-    # Pure Russian reference entries are NOT caught by reject_references because [A-Z] is Latin!
-    assert pp.reject_references({"en": russian_bib_entries}, cfg) is None
-
-    # Under current gate, it is only blocked because of low_english_latin_signal!
-    assert source_gate_reason(russian_bib_entries, cfg) == "low_english_latin_signal"
-
-    # But under script-aware gate, it would LEAK into translation unless reference_filter is updated!
-    assert probe.script_aware_gate_reason(russian_bib_entries, cfg) is None
+    # Russian reference entries are detected as reference_like
+    assert pp.reject_references({"en": russian_bib_entries}, cfg) == "reference_like"
+    assert source_gate_reason(russian_bib_entries, cfg) == "reference_like"
 
 
 # =========================================================================
@@ -156,20 +160,18 @@ def test_russian_reference_filter_leakage():
 # =========================================================================
 
 
-def test_russian_affiliations_and_boilerplate_leakage():
-    """Russian affiliations and publisher markers bypass existing artifact/boilerplate filters
-    because existing keywords and markers are English-only."""
+def test_russian_affiliations_and_boilerplate_detection():
+    """Russian affiliations and publisher markers are detected by artifact/boilerplate filters."""
     cfg = _gate_cfg()
 
     affiliation_text = "Институт физики Национальной академии наук Кыргызской Республики, Бишкек"
-    # English affiliation filter does not detect Russian academic institutions
-    assert pp.reject_artifacts({"en": affiliation_text, "fa": "مؤسسه فیزیک"}, cfg) is None
+    # Russian affiliation keywords are detected
+    assert pp.reject_artifacts({"en": affiliation_text, "fa": "مؤسسه فیزیک"}, cfg) == "affiliation_like"
 
     boilerplate_text = "Все права защищены. Научная электронная библиотека КиберЛенинка."
-    # English boilerplate filter does not detect Russian copyright notices
-    assert pp.is_enabled(cfg, "filters.boilerplate_filter")
+    # Russian boilerplate markers are detected
     markers = [str(m).casefold() for m in pp.cfg_get(cfg, "filters.boilerplate_filter.markers", [])]
-    assert not any(m in boilerplate_text.casefold() for m in markers)
+    assert any(m in boilerplate_text.casefold() for m in markers)
 
 
 # =========================================================================
@@ -177,16 +179,16 @@ def test_russian_affiliations_and_boilerplate_leakage():
 # =========================================================================
 
 
-def test_soft_hyphen_control_character_split():
+def test_soft_hyphen_dehyphenation():
     """In CyberLeninka PDFs, line-break hyphens extract as control characters (e.g. \\x1a, \\x16).
-    Current normalization removes control characters, leaving newline-separated broken words like 'облуче\\nния'."""
+    Normalization re-joins the word stem before stripping control characters."""
     raw_text = "влияния величины дозы предварительного облуче\x1a\nния на параметры"
     cfg = _gate_cfg()
     normalized = pp.normalize_text(raw_text, cfg)
 
-    # Current normalize_text produces newline between 'облуче' and 'ния' rather than joining them
-    assert "облуче\nния" in normalized
-    assert "облучения" not in normalized
+    # De-hyphenation re-joins 'облуче' and 'ния' into 'облучения'
+    assert "облучения" in normalized
+    assert "облуче\nния" not in normalized
 
 
 # =========================================================================
@@ -196,8 +198,8 @@ def test_soft_hyphen_control_character_split():
 
 def test_post_translation_drop_rate_credit_trap():
     """Simulate a set of 5 real Russian physics chunks with perfect translations.
-    - Current pipeline drops 100% (0 accepted) due to low_english_latin_signal and artifact filters.
-    - Script-aware fix recovers the genuine prose chunks (accepted >= 80%).
+    - Legacy English-only pipeline drops 100% (0 accepted) due to low_english_latin_signal.
+    - Script-aware pipeline recovers the genuine prose chunks (accepted >= 80%).
     """
     if not os.path.exists(PDF_000004):
         pytest.skip(f"Corpus missing: {PDF_000004}")
@@ -212,13 +214,13 @@ def test_post_translation_drop_rate_credit_trap():
         fa = probe.fake_persian(c, math_enabled=True, preserve_latin=True, seed=f"row_{i}")
         rows.append({"id": f"p4:{i}", "en": c, "fa": fa, "domain": "Physics"})
 
-    # 1. Under current postprocess: 0 accepted, 100% dropped!
-    accepted_curr, reasons_curr = _run_pp(rows, relaxed_language=False)
-    assert accepted_curr == 0
-    assert "low_english_latin_signal" in reasons_curr
+    # 1. Under legacy English-only config: 0 accepted, 100% dropped!
+    accepted_legacy, reasons_legacy = _run_pp(rows, cfg_override=_en_only_cfg())
+    assert accepted_legacy == 0
+    assert "low_english_latin_signal" in reasons_legacy
 
-    # 2. Under script-aware postprocess: prose chunks accepted (4/5, with 1 email chunk filtered)
-    accepted_rel, reasons_rel = _run_pp(rows, relaxed_language=True)
-    assert accepted_rel == 4
-    assert reasons_rel == {"too_many_emails": 1}
+    # 2. Under production script-aware config: prose chunks accepted (4/5, with 1 email chunk filtered)
+    accepted_prod, reasons_prod = _run_pp(rows)
+    assert accepted_prod == 4
+    assert reasons_prod == {"too_many_emails": 1}
 

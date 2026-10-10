@@ -139,6 +139,7 @@ def main():
             if cfg["math_protection"]["enabled"]
             else None
         ),
+        source_language=cfg.get("source_language", "English"),
     )
 
     logger.info("Initializing workers...")

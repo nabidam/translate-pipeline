@@ -12,6 +12,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "pysbd>=0.3.4",
     "pymupdf>=1.24",
+    "pymupdf4llm>=1.28.0",
     "rich>=13.0",
     "pylatexenc==2.10",
     "lingua-language-detector>=2.1.1",
