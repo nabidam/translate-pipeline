@@ -227,9 +227,9 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
             pp.cfg_get(cfg, "filters.artifact_filter.max_url_count", 2)
         ):
             return "too_many_urls"
-        if pp.count_pattern(pp.EMAIL_RE, en) > int(
-            pp.cfg_get(cfg, "filters.artifact_filter.max_email_count", 1)
-        ):
+        max_email = int(pp.cfg_get(cfg, "filters.artifact_filter.max_email_count", 2))
+        source_max_email = max_email // 2 if max_email > 1 else max_email
+        if pp.count_pattern(pp.EMAIL_RE, en) > source_max_email:
             return "too_many_emails"
 
         # Digit-ratio: carve out SHORT source. Short numeric strings are almost

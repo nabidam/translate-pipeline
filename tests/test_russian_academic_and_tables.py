@@ -240,8 +240,14 @@ def test_post_translation_drop_rate_credit_trap():
     assert accepted_legacy == 0
     assert "low_english_latin_signal" in reasons_legacy
 
-    # 2. Under production script-aware config: prose chunks accepted (4/5, with 1 email chunk filtered)
+    # 2. Under production script-aware config: all 5 prose chunks accepted (single author email footnote preserved)
     accepted_prod, reasons_prod = _run_pp(rows)
-    assert accepted_prod == 4
-    assert reasons_prod == {"too_many_emails": 1}
+    assert accepted_prod == 5
+    assert reasons_prod == {}
+
+    # Chunks with multiple distinct emails remain rejected as contact/spam artifacts
+    multi_email_row = {"id": "p4:spam", "en": "Contact us: a@tpu.ru or b@tpu.ru", "fa": "تماس: a@tpu.ru یا b@tpu.ru", "domain": "Physics"}
+    accepted_spam, reasons_spam = _run_pp([multi_email_row])
+    assert accepted_spam == 0
+    assert "too_many_emails" in reasons_spam
 

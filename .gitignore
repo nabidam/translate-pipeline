@@ -29,6 +29,7 @@ preprocessed_translations_stds.csv
 docs/RUSSIAN_INGESTION_INVESTIGATION.md
 docs/CODE_REVIEW_RU_MULTI_LANGUAGE.md
 docs/CODE_REVIEW_RU_MULTI_LANGUAGE_R2.md
+docs/RUSSIAN_E2E_CANARY_EVALUATION.md
 
 # ide / agent scratch & sample books
 .claude/

@@ -39,8 +39,8 @@ filters:
   artifact_filter:
     enabled: true
     max_url_count: 2
-    max_email_count: 1
-    # A DOI retained verbatim in Persian appears once in each side of the pair.
+    # An email or DOI retained verbatim in Persian appears once in each side of the pair.
+    max_email_count: 2
     max_doi_count: 2
     max_digit_ratio: 0.45
     reject_affiliation_like: true
