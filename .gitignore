@@ -28,6 +28,7 @@ preprocessed_translations_stds.csv
 # investigation report & code review (kept locally, not committed)
 docs/RUSSIAN_INGESTION_INVESTIGATION.md
 docs/CODE_REVIEW_RU_MULTI_LANGUAGE.md
+docs/CODE_REVIEW_RU_MULTI_LANGUAGE_R2.md
 
 # ide / agent scratch & sample books
 .claude/
