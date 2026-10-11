@@ -55,6 +55,11 @@ source:
     interdisciplinary: "Interdisciplinary Domains"
 
 translate:
+  # LLM prompt configuration: parameterizes system prompts for the translation worker
+  # (translate_batch.py / main.py) and pre-translation LLM approver (worker_approver.py).
+  # Note: text-level ingestion gating and post-translation filtering thresholds
+  # (e.g. min_source_cyrillic_ratio, foreign_language_filter.allowed) are governed
+  # separately by preprocess_translations.yaml.
   source_language: ru # 'en' | 'ru' (default: 'en')
   target_language: fa # 'fa' (default: 'fa')
   llm:

@@ -142,8 +142,8 @@ def normalize_text(text, cfg):
                 text = text.replace(src, dst)
 
         if cfg_get(cfg, "normalization.unicode.deduplicate_hyphenation", True):
-            text = re.sub(r"([^\W\d_])[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+\n\s*", r"\1", text)
-            text = re.sub(r"([^\W\d_])[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+([^\W\d_])", r"\1-\2", text)
+            text = re.sub(r"([^\W\d_])[\x16\x1a\xad]+[\s\x0c]*\n?\s*", r"\1", text)
+            text = re.sub(r"([^\W\d_])[\x16\x1a\xad]+([^\W\d_])", r"\1\2", text)
 
     text = CONTROL_RE.sub("", text)
 
@@ -410,10 +410,11 @@ def reject_references(row, cfg):
     return None
 
 
-def source_script_ok(text, cfg):
+def source_script_ok(text, cfg, *, short=None):
     """True when the source text carries a usable dominant script (Latin, or
     Cyrillic when a Cyrillic threshold is configured)."""
-    short = word_count(text) <= int(cfg_get(cfg, "filters.short_text_policy.max_en_words", 3))
+    if short is None:
+        short = word_count(text) <= int(cfg_get(cfg, "filters.short_text_policy.max_en_words", 3))
     min_en = float(
         cfg_get(
             cfg,
@@ -450,7 +451,7 @@ def reject_language(row, cfg):
             0.20 if short_pair else 0.25,
         )
     )
-    if not source_script_ok(row["en"], cfg):
+    if not source_script_ok(row["en"], cfg, short=short_pair):
         return "low_english_latin_signal"
 
     fa_arabic = char_ratio(ARABIC_RE, row["fa"])

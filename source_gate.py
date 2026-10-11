@@ -362,6 +362,11 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
                     for name in allowed_names
                     if hasattr(Language, name)
                 }
+                if not allowed_langs:
+                    _warn_once(
+                        "foreign_language_filter: allowed list resolved to empty; falling back to English"
+                    )
+                    allowed_langs = {Language.ENGLISH}
                 ranked = detector.compute_language_confidence_values(en)
                 if (
                     ranked

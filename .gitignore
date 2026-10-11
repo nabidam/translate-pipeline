@@ -25,8 +25,9 @@ scripts/out/
 final_translations_stds.csv
 preprocessed_translations_stds.csv
 
-# investigation report (kept locally, not committed)
+# investigation report & code review (kept locally, not committed)
 docs/RUSSIAN_INGESTION_INVESTIGATION.md
+docs/CODE_REVIEW_RU_MULTI_LANGUAGE.md
 
 # ide / agent scratch & sample books
 .claude/

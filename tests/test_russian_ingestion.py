@@ -268,3 +268,36 @@ def test_pysbd_english_segmenter_is_hardcoded_and_differs_on_russian():
     ru_sents = [s for s in ru_seg.segment(text) if s.strip()]
     assert en_sents and ru_sents
     assert len(en_sents) != len(ru_sents)
+
+
+def test_reject_language_short_text_pair_aware():
+    """Verify that reject_language respects is_short_pair (relaxed 0.20 threshold
+    when either the EN source <= 3 words OR the Persian target <= 5 words)."""
+    cfg = _gate_cfg()
+    # 4 words in EN (> 3 max_en_words), Latin ratio = 4/16 = 0.25 (between 0.20 and 0.30)
+    en_text = "term 1234 5678 9012"
+    # 3 words in FA (<= 5 max_fa_words), so is_short_pair is True
+    fa_text = "اصطلاح ۱۲۳۴ ۵۶۷۸"
+
+    assert pp.is_short_pair(en_text, fa_text, cfg) is True
+    assert pp.source_script_ok(en_text, cfg, short=True) is True
+    assert pp.source_script_ok(en_text, cfg, short=False) is False
+
+    # Under reject_language, short_pair=True relaxes Latin ratio to 0.20 -> row accepted
+    row = {"id": "1:0", "en": en_text, "fa": fa_text, "domain": "Physics"}
+    assert pp.reject_language(row, cfg) is None
+
+
+def test_source_gate_empty_allowed_list_fallback():
+    """When foreign_language_filter.allowed is empty or misconfigured, the gate
+    falls back to English rather than failing closed on all valid English chunks."""
+    cfg = copy.deepcopy(_gate_cfg())
+    cfg["filters"]["foreign_language_filter"]["allowed"] = []
+
+    english_chunk = (
+        "This is a genuine English academic paragraph explaining quantum mechanics in detail, "
+        "discussing energy levels, wavefunctions, and harmonic oscillators."
+    )
+    # The chunk must not be rejected with 'non_english_language'
+    reason = source_gate_reason(english_chunk, cfg)
+    assert reason is None

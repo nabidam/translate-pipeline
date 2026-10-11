@@ -190,6 +190,27 @@ def test_soft_hyphen_dehyphenation():
     assert "облучения" in normalized
     assert "облуче\nния" not in normalized
 
+    # Mid-line control char joins WITHOUT inserted hyphen
+    assert pp.normalize_text("облуче\x1aния", cfg) == "облучения"
+
+    # Form feed between columns is NOT hyphenated
+    out = pp.normalize_text("конец\x0cНачало", cfg)
+    assert "-" not in out
+
+
+def test_pymupdf4llm_table_and_markdown_extraction():
+    """Verify that pymupdf4llm extracts markdown with intact tables on a sample physics PDF."""
+    if not os.path.exists(PDF_000031):
+        pytest.skip(f"Corpus missing: {PDF_000031}")
+    from extractors import extract
+
+    res = extract(PDF_000031, "pymupdf4llm", {})
+    assert res.is_markdown is True
+    assert res.page_count == 17
+    # Tables are formatted as markdown pipe tables
+    assert "|" in res.text
+    assert "Таблица" in res.text
+
 
 # =========================================================================
 # 6. Post-translation drop rate: credit trap verification
