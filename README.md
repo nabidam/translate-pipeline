@@ -1,8 +1,10 @@
 # quick_pipeline
 
-Translate domain-categorized English PDF documents into Persian with the
+Translate domain-categorized English and Russian academic PDF documents into Persian with the
 OpenAI Batch API. A port of the s2orc v1 translation pipeline with PDF
-directories replacing parquet shards as the input source.
+directories replacing parquet shards as the input source, featuring configurable
+multi-language pairs (`en->fa`, `ru->fa`), script-aware pre-translation gating, and
+math-safe fidelity preservation.
 
 PostgreSQL is the durable source of truth: every chunk's state, translation,
 and batch linkage lives in the database, so the daemon can be killed and
@@ -102,6 +104,8 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `extraction_fallback.backend_options` | Options passed to that backend. |
 | | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — no OCR exists to recover it. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
+| `translate` | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
+| | `target_language` | Target language code/name (`fa`, default `fa`). |
 | `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings. |
 | | `api_key_envs` | Ordered env-var names; each is one account in the rotation pool. |
 | | `disabled_keys` | Keys blocked from **new** submissions (still poll their in-flight batches). |
@@ -114,22 +118,37 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `min_poll_seconds`, `poll_interval_minutes` | Adaptive poll backoff floor/ceiling. |
 | | `max_chunk_retries` | Attempts before a chunk is terminally FAILED. |
 | | `domain_clean_limits` | Soft cap per domain by cleaned-row count; omit a domain for unlimited. |
-| `translate.approval` | `source_gate.enabled` | Deterministic EN-only junk filter (thresholds from `preprocess_translations.yaml`). |
+| `translate.approval` | `source_gate.enabled` | Deterministic script-aware junk filter (thresholds from `preprocess_translations.yaml`). |
 | | `llm.enabled`, `llm.config` | Optional semantic approval LLM (section name, e.g. `llm_a`). |
 | | `batch_size`, `workers`, `max_per_cycle` | Approval throughput knobs. |
 | `translate.postprocess` | `export_path` | Raw incremental CSV (every successful translation). |
 | | `preprocessed_path` | Cleaned incremental CSV (rows that pass the preprocess filters). |
 | | `preprocess_config` | Shared thresholds file, also used by the source gate. |
+| `local_gemma` / `local_qwen` | `base_url`, `model` | Optional local LLM profiles (e.g. Gemma 4 / Qwen served via local vLLM) for offline review and evaluation. |
 
 `preprocess_translations.yaml` holds all normalization/filter/dedup thresholds
 used both by the pre-translation source gate and the post-translation cleaning
 pass. Keep the two pipelines agreeing by editing only this file.
 
 Standards-specific gate rules live there too, each with an `enabled` flag and
-thresholds (ARCHITECTURE §19): `foreign_language_filter` (lingua, non-English
-source), `boilerplate_filter` and `toc_index_filter` (dominance-based), and
+thresholds (ARCHITECTURE §19): `foreign_language_filter` (lingua / script-aware
+source check), `boilerplate_filter` and `toc_index_filter` (dominance-based), and
 `extraction_integrity_filter` — the backstop for glyph-exploded text, whose
 primary defence is `source.extraction_fallback` in `config.yaml`.
+
+### Multi-Language & Russian (`ru→fa`) Academic Ingestion
+
+The pipeline supports both English and Russian scientific literature, configured via `config.yaml` (`translate.source_language: ru`, `translate.target_language: fa`) and `preprocess_translations.yaml`.
+
+Key features for Russian academic ingestion (e.g., CyberLeninka papers):
+- **Dynamic Sentence Boundary Disambiguation (SBD)**: Sentence chunking automatically selects the `pysbd` Russian segmenter (`ru`) when Cyrillic prose is detected, keeping multi-token academic abbreviations intact (`т.е.`, `и т.д.`, `рис. 1`, `табл. 2`, `см.`, `с. 88–94`).
+- **PDF Control Character De-Hyphenation**: Cyrillic PDF soft-hyphen breaks (extracted as `\x1a\n` or `\x16\n`) are re-joined into clean words (`облуче\x1a\nния` → `облучения`), without inserting hyphens or altering column breaks (`\x0c`).
+- **Script-Aware Source Gating**: The deterministic pre-translation gate verifies that source text carries sufficient Latin or Cyrillic content (`min_source_cyrillic_ratio: 0.30` in `preprocess_translations.yaml`).
+- **Russian Academic Bibliography & Affiliations**:
+  - `REFERENCE_ENTRY_RE` recognizes GOST numbered citations (`1. Иванов И. И.`) in addition to bracketed styles (`[1] Author`).
+  - `affiliation_keywords` includes Russian inflected forms (`института`, `кафедры`, `университета`, `факультета`, `лаборатории`, `академии`).
+  - Publisher boilerplate detection filters CyberLeninka, Open Access, and Russian copyright stamps (`все права защищены`, `киберленинка`).
+- **Aligned Artifact Thresholds**: `max_email_count: 2` permits a single author contact footnote without triggering false post-translation rejections due to source/target duplication.
 
 ### Mathematics and LaTex training pairs
 
@@ -210,6 +229,9 @@ exported CSVs and PDFs — safe on a workstation with prod exports copied over.
 | `review_non_approved_sources.py` | Reviews chunks the gate did not approve. |
 | `export_gate_bundle.py` | Packages one or more documents' gate evidence for another machine: chunk cache, DB rows, a gate replay done on that box, both YAML snapshots, git revision, PDF hashes. Needs the DB; SELECTs only. |
 | `compare_gate_bundle.py` | Diffs a bundle against the local checkout and attributes any divergence to data, config, or code. No DB. |
+| `analyze_russian_probe.py` | Zero-credit funnel probe for Russian/Cyrillic PDFs (extraction, SBD chunking, source-gate, and postprocess simulation with synthetic perfect/echo pairs). |
+| `russian_translation_canary.py` | Micro-canary translating 4 representative chunks via OpenAI API with math protection to verify live Russian translation and postprocessing. |
+| `run_russian_5pdf_canary.py` | Full end-to-end 5-PDF canary: extraction, de-hyphenation, gating, live translation, postprocess filtering, and local Gemma 4 audit. |
 
 ### Visual PDF investigation casebook
 
@@ -322,6 +344,21 @@ round-trip mismatch.
 Math protection covers only recognized literal TeX in extracted chunk text. It
 cannot reconstruct rendered equations from a compiled PDF, and it does not
 guarantee safety for equations that the literal-TeX recognizer cannot identify.
+
+### Russian & multi-language validation runs
+
+Validate extraction, gating, and end-to-end translation quality for Russian academic corpora without risking credit waste:
+
+```bash
+# 1. Zero-credit funnel simulation across PDFs (probes extraction, gating, and postprocess filters)
+uv run python scripts/analyze_russian_probe.py --pdf-dir /home/dev/projects/scraper/data/pdfs/physics --limit 12
+
+# 2. Targeted micro-canary (< $0.01) verifying live prompt, math protection, and filters on 4 real chunks
+uv run python scripts/russian_translation_canary.py --pdf-dir /home/dev/projects/scraper/data/pdfs/physics --key-env OPENAI_API_KEY_1
+
+# 3. Full 5-PDF end-to-end canary evaluation with local Gemma 4 audit
+uv run python scripts/run_russian_5pdf_canary.py
+```
 
 Before first running a checkout upgraded to source-level deduplication, migrate
 and backfill the existing database. New installations need no extra step:
