@@ -116,7 +116,7 @@ _DELIMITED_TEX_RE = re.compile(
     r"|\\\[[\s\S]*?\\\]"
     r"|\\\([\s\S]*?\\\)"
     r"|\$\$[\s\S]*?\$\$"
-    r"|(?<!\\)\$(?=\S)(?:\\.|[^$\n])+?\$(?!\w)"
+    r"|(?<!\\)\$(?=\S)(?:\\.|[^\\$\n])+?\$(?!\w)"
 )
 _SINGLE_DOLLAR_MATH_SIGNAL_RE = re.compile(r"[A-Za-z\\_=+\-*/^<>]")
 _PLACEHOLDER_TEMPLATE = "__QP_MATH_{namespace}_{ordinal:04d}__"

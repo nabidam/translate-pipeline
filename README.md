@@ -232,6 +232,8 @@ exported CSVs and PDFs — safe on a workstation with prod exports copied over.
 | `analyze_russian_probe.py` | Zero-credit funnel probe for Russian/Cyrillic PDFs (extraction, SBD chunking, source-gate, and postprocess simulation with synthetic perfect/echo pairs). |
 | `russian_translation_canary.py` | Micro-canary translating 4 representative chunks via OpenAI API with math protection to verify live Russian translation and postprocessing. |
 | `run_russian_5pdf_canary.py` | Full end-to-end 5-PDF canary: extraction, de-hyphenation, gating, live translation, postprocess filtering, and local Gemma 4 audit. |
+| `diagnose_production_approval.py` | Fast read-only diagnostic analyzing approval drop rates, rejection reasons, and script metrics across the database. |
+| `repair_cp1251_mojibake.py` | Detects and repairs CP1251 mojibake characters in extracted chunk cache files, requeuing recovered chunks for approval. |
 
 ### Visual PDF investigation casebook
 

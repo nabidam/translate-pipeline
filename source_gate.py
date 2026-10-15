@@ -41,6 +41,7 @@ GATE_REASONS = (
     "too_many_dois",
     "too_many_urls",
     "too_many_emails",
+    "too_many_control_chars",
     "digit_dominated",
     "reference_like",
     "affiliation_like",
@@ -231,6 +232,12 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
         source_max_email = max_email // 2 if max_email > 1 else max_email
         if pp.count_pattern(pp.EMAIL_RE, en) > source_max_email:
             return "too_many_emails"
+
+        max_c0 = int(
+            pp.cfg_get(cfg, "filters.artifact_filter.max_c0_control_count", 50)
+        )
+        if max_c0 > 0 and len(pp.CORRUPT_C0_RE.findall(en)) >= max_c0:
+            return "too_many_control_chars"
 
         # Digit-ratio: carve out SHORT source. Short numeric strings are almost
         # always unit/measurement terms ("50mm", "1.5 kV") whose Persian target

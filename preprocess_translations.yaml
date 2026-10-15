@@ -42,6 +42,7 @@ filters:
     # An email or DOI retained verbatim in Persian appears once in each side of the pair.
     max_email_count: 2
     max_doi_count: 2
+    max_c0_control_count: 50
     max_digit_ratio: 0.45
     reject_affiliation_like: true
     reject_table_like: true

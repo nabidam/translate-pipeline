@@ -51,9 +51,10 @@ REFERENCE_HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 CONTROL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
+CORRUPT_C0_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x15\x17-\x19\x1B-\x1F\x7F]")
 INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
 PUNCT_ONLY_RE = re.compile(r"^[\W_]+$", re.UNICODE)
-REPEATED_CHAR_RE_TEMPLATE = r"(.)\1{{{min_run},}}"
+REPEATED_CHAR_RE_TEMPLATE = r"([^\s])\1{{{min_run},}}"
 TABLE_SEPARATORS_RE = re.compile(r"(\|.*\|)|(\t{2,})|(\s{3,}\S+\s{3,})")
 # Match actual HTML/XML tags only. The earlier broad ``<[^>]+>`` pattern
 # treated mathematical comparisons such as ``< 8 ... <111>`` as one tag, and
@@ -70,7 +71,7 @@ MATH_SPAN_RE = re.compile(
     r"|\\\[[\s\S]*?\\\]"
     r"|\\\([\s\S]*?\\\)"
     r"|\$\$[\s\S]*?\$\$"
-    r"|(?<!\\)\$(?=\S)(?:\\.|[^$\n])+?\$(?!\w)"
+    r"|(?<!\\)\$(?=\S)(?:\\.|[^\\$\n])+?\$(?!\w)"
 )
 
 PERSIAN_CHAR_MAP = str.maketrans(
@@ -308,12 +309,15 @@ def parse_id(row_id):
 
 def canonicalize_row(row, cfg):
     row_id = (row.get("id") or "").strip()
-    en_text = normalize_text(row.get("en", ""), cfg)
-    fa_text = normalize_text(row.get("fa", ""), cfg)
+    raw_en = row.get("en", "") or ""
+    raw_fa = row.get("fa", "") or ""
+    c0_count = max(len(CORRUPT_C0_RE.findall(raw_en)), len(CORRUPT_C0_RE.findall(raw_fa)))
+    en_text = normalize_text(raw_en, cfg)
+    fa_text = normalize_text(raw_fa, cfg)
     domain = normalize_text(row.get("domain", ""), cfg) or cfg_get(
         cfg, "input.default_domain", "unknown"
     )
-    result = {"id": row_id, "en": en_text, "fa": fa_text, "domain": domain}
+    result = {"id": row_id, "en": en_text, "fa": fa_text, "domain": domain, "c0_count": c0_count}
     result.update(math_metadata(en_text, fa_text))
     return result
 
@@ -343,6 +347,14 @@ def reject_artifacts(row, cfg):
         return None
     en_text = row["en"]
     combined = f"{row['en']}\n{row['fa']}"
+
+    max_c0 = int(cfg_get(cfg, "filters.artifact_filter.max_c0_control_count", 50))
+    if max_c0 > 0 and (
+        row.get("c0_count", 0) >= max_c0
+        or len(CORRUPT_C0_RE.findall(row.get("en", ""))) >= max_c0
+        or len(CORRUPT_C0_RE.findall(row.get("fa", ""))) >= max_c0
+    ):
+        return "too_many_control_chars"
 
     if count_pattern(URL_RE, combined) > int(cfg_get(cfg, "filters.artifact_filter.max_url_count", 2)):
         return "too_many_urls"
