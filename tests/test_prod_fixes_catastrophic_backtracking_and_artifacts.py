@@ -110,3 +110,97 @@ def test_legitimate_soft_hyphens_not_treated_as_corrupt_c0():
     row = {"id": "1:0", "en": prose, "fa": "داده‌های تجربی نشان می‌دهند که تمام اندازه‌گیری‌ها دقیق هستند.", "domain": "Physics"}
     c_row = pp.canonicalize_row(row, cfg)
     assert pp.reject_artifacts(c_row, cfg) is None
+
+
+def test_chunk_cache_loads_canonical_and_dict_formats(tmp_path):
+    """chunk_cache.load_chunk_texts must seamlessly load canonical and dict formats without KeyError."""
+    import json
+    from chunk_cache import load_chunk_texts
+    from scripts.repair_cp1251_mojibake import canonicalize_cache_files
+
+    # 1. Canonical format
+    f1 = tmp_path / "doc_1.chunks.jsonl"
+    f1.write_text(json.dumps({"corpus_id": "1", "chunks": ["c1_0", "c1_1"]}) + "\n", encoding="utf-8")
+    t1 = load_chunk_texts(str(f1))
+    assert t1 == {"1": ["c1_0", "c1_1"]}
+
+    # 2. Dict format: {"2": ["c2_0", "c2_1"]} (from previous repair rewrite)
+    f2 = tmp_path / "doc_2.chunks.jsonl"
+    f2.write_text(json.dumps({"2": ["c2_0", "c2_1"]}) + "\n", encoding="utf-8")
+    t2 = load_chunk_texts(str(f2))
+    assert t2 == {"2": ["c2_0", "c2_1"]}
+
+    # 3. Mixed / malformed lines (must skip gracefully without throwing KeyError or JSONDecodeError)
+    f3 = tmp_path / "doc_3.chunks.jsonl"
+    f3.write_text(
+        "\n"
+        + "not valid json\n"
+        + json.dumps({"unexpected_key": "unexpected_val"}) + "\n"
+        + json.dumps([1, 2, 3]) + "\n"
+        + json.dumps({"corpus_id": "3", "chunks": ["valid_chunk"]}) + "\n",
+        encoding="utf-8",
+    )
+    t3 = load_chunk_texts(str(f3))
+    assert t3 == {"3": ["valid_chunk"]}
+
+    # 4. Canonicalize function rewrites non-canonical files (f2 and f3) into clean canonical format
+    total, fixed = canonicalize_cache_files(str(tmp_path))
+    assert total == 3
+    assert fixed == 2
+    # Check that f2 now contains "corpus_id" and "chunks"
+    data_f2 = json.loads(f2.read_text(encoding="utf-8").strip())
+    assert data_f2 == {"corpus_id": "2", "chunks": ["c2_0", "c2_1"]}
+    # Check that f3 was also cleaned to only valid canonical entry
+    data_f3 = json.loads(f3.read_text(encoding="utf-8").strip())
+    assert data_f3 == {"corpus_id": "3", "chunks": ["valid_chunk"]}
+
+
+def test_mojibake_repair_preserves_scientific_symbols():
+    """CP1251 repair must preserve degree, multiply, and superscript symbols in math/units."""
+    from scripts.repair_cp1251_mojibake import repair_cp1251_text
+
+    mixed = "°ãðàðíûé âåñòíèê c T = 20°; A = 5 × 2; v = 3 m²"
+    repaired = repair_cp1251_text(mixed)
+    assert repaired == "Аграрный вестник c T = 20°; A = 5 × 2; v = 3 m²"
+
+
+def test_source_copy_ratio_detects_cyrillic_echoes():
+    """Source copy detection must catch copied Russian text in Persian translations."""
+    cfg = pp.load_config("preprocess_translations.yaml")
+    cfg["filters"]["pair_consistency"]["max_source_copy_ratio"] = 0.35
+    ru_source = "Экспериментальные данные подтверждают теоретическую модель квантового перехода."
+    # Target that prefixes Persian sentence but copies the rest of Russian source
+    fa_target = f"نتایج نشان می‌دهد که {ru_source}"
+
+    row = {"id": "1:0", "en": ru_source, "fa": fa_target, "domain": "Physics"}
+    c_row = pp.canonicalize_row(row, cfg)
+    assert pp.reject_pair_consistency(c_row, cfg) == "source_copied_to_target"
+
+
+def test_reference_entry_re_distinguishes_numbered_prose_from_gost_citations():
+    """Numbered instructions must not be mistaken for bibliography entries."""
+    cfg = pp.load_config("preprocess_translations.yaml")
+
+    # Numbered procedure (prose)
+    numbered_procedure = (
+        "1. Measure the energy distribution across all detectors.\n"
+        "2. Calculate the total momentum of the collision products.\n"
+        "3. Compare the resulting distribution with the theoretical simulation."
+    )
+    assert pp.reject_references({"en": numbered_procedure}, cfg) is None
+
+    # Russian numbered procedure (prose)
+    ru_procedure = (
+        "1. Вычислить полную энергию исследуемой системы.\n"
+        "2. Измерить температуру на границе раздела фаз.\n"
+        "3. Сравнить полученные результаты с теоретической моделью."
+    )
+    assert pp.reject_references({"en": ru_procedure}, cfg) is None
+
+    # Real GOST bibliography entries
+    gost_bibliography = (
+        "1. Иванов И. И. Квантовая теория поля. 2018. 200 с.\n"
+        "2. Петров А. Б., Сидоров В. Г. Физика твердого тела. 2020. 150 с.\n"
+        "3. Smith, J. D. Advanced quantum optics. 2019. 320 p."
+    )
+    assert pp.reject_references({"en": gost_bibliography}, cfg) == "reference_like"

@@ -43,7 +43,8 @@ DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGN
 # reference list from a page of prose that happens to cite one.
 REFERENCE_ENTRY_RE = re.compile(
     r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F]"
-    r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F])"
+    r"|(?m:^\s*\d{1,3}\.\s+(?:[A-Z\u0410-\u042F]\.\s*)+[A-Z\u0410-\u042F][a-z\u0410-\u044F])"
+    r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F][a-z\u0410-\u044F'\-]{1,25},?\s+(?:[A-Z\u0410-\u042F]\.\s*)+)"
     r"|(?m:^)[A-Z\u0410-\u042F][A-Za-z\u0410-\u044F'\-]{1,20},\s+(?:[A-Z\u0410-\u042F]\.\s*)+"
 )
 REFERENCE_HEADING_RE = re.compile(
@@ -621,10 +622,12 @@ def reject_math_policy(row, cfg):
 def source_copy_ratio(en_text, fa_text):
     en_tokens = set(token_words(en_text))
     fa_tokens = set(token_words(fa_text))
-    latin_fa_tokens = {tok for tok in fa_tokens if LATIN_RE.search(tok)}
+    source_script_tokens = {
+        tok for tok in fa_tokens if LATIN_RE.search(tok) or CYRILLIC_RE.search(tok)
+    }
     if not en_tokens:
         return 0.0
-    return len(en_tokens & latin_fa_tokens) / len(en_tokens)
+    return len(en_tokens & source_script_tokens) / len(en_tokens)
 
 
 def reject_pair_consistency(row, cfg):

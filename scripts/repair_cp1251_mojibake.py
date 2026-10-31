@@ -50,13 +50,24 @@ CMAP_FIXES = {
 
 
 def repair_cp1251_text(text: str) -> str:
-    """Repair Latin-1 mapped CP1251 Cyrillic bytes into Unicode Russian text."""
+    """Repair Latin-1 mapped CP1251 Cyrillic bytes into Unicode Russian text.
+
+    Ambiguous symbols ('°', '±', '×', '²') are only converted when adjacent
+    to evidence-backed mojibake characters, preserving legitimate scientific
+    units and math (e.g. '20°', '5 × 2', '3 m²').
+    """
     if not text:
         return text
     chars = []
-    for ch in text:
+    n = len(text)
+    for i, ch in enumerate(text):
         if ch in CMAP_FIXES:
-            chars.append(CMAP_FIXES[ch])
+            prev_is_moji = i > 0 and (0xC0 <= ord(text[i - 1]) <= 0xFF or ord(text[i - 1]) in (0xA8, 0xB8))
+            next_is_moji = i + 1 < n and (0xC0 <= ord(text[i + 1]) <= 0xFF or ord(text[i + 1]) in (0xA8, 0xB8))
+            if prev_is_moji or next_is_moji:
+                chars.append(CMAP_FIXES[ch])
+            else:
+                chars.append(ch)
         elif 0xC0 <= ord(ch) <= 0xFF or ord(ch) in (0xA8, 0xB8):
             try:
                 chars.append(bytes([ord(ch)]).decode("cp1251"))
@@ -76,12 +87,48 @@ def has_mojibake(text: str) -> bool:
 
 
 def save_chunk_texts(path: str, texts_dict: Dict[str, List[str]]) -> None:
-    """Atomically rewrite a doc_{id}.chunks.jsonl file."""
+    """Atomically rewrite a doc_{id}.chunks.jsonl file in canonical format."""
     tmp_path = f"{path}.tmp_{os.getpid()}"
     with open(tmp_path, "w", encoding="utf-8") as f:
         for corpus_id, chunks in texts_dict.items():
-            f.write(json.dumps({corpus_id: chunks}, ensure_ascii=False) + "\n")
+            f.write(
+                json.dumps(
+                    {"corpus_id": str(corpus_id), "chunks": chunks},
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
     os.replace(tmp_path, path)
+
+
+def canonicalize_cache_files(chunks_dir: str) -> Tuple[int, int]:
+    """Scan all chunk files in chunks_dir and normalize non-canonical formats."""
+    import glob
+
+    pattern = os.path.join(chunks_dir, "doc_*.chunks.jsonl")
+    files = sorted(glob.glob(pattern))
+    fixed = 0
+    for path in files:
+        needs_fix = False
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if not (isinstance(entry, dict) and "corpus_id" in entry and "chunks" in entry):
+                        needs_fix = True
+                        break
+                except Exception:
+                    needs_fix = True
+                    break
+        if needs_fix:
+            texts = load_chunk_texts(path)
+            if texts:
+                save_chunk_texts(path, texts)
+                fixed += 1
+    return len(files), fixed
 
 
 def main():
@@ -90,6 +137,7 @@ def main():
     parser.add_argument("--gate-config", default="preprocess_translations.yaml", help="Path to gate YAML")
     parser.add_argument("--doc-id", type=int, help="Optional single document ID to inspect/repair")
     parser.add_argument("--apply", action="store_true", help="Apply repairs to chunk cache and database")
+    parser.add_argument("--canonicalize", action="store_true", help="Normalize all cache files in chunks_dir to canonical format")
     args = parser.parse_args()
 
     load_dotenv()
@@ -103,6 +151,11 @@ def main():
 
     gate_cfg = pp.load_config(args.gate_config)
     chunks_dir = cfg.get("translate", {}).get("chunks_dir", "translate_chunks")
+
+    if args.canonicalize:
+        total, fixed = canonicalize_cache_files(chunks_dir)
+        print(f"Scanned {total:,} cache files: normalized {fixed:,} files to canonical format.")
+        return
 
     db = DBManager(db_url)
 

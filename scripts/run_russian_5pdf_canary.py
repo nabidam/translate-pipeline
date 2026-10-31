@@ -140,23 +140,22 @@ def main():
             continue
 
         res = extractors.extract(pdf_path, "plain", {})
-        norm_text = pp.normalize_text(res.text, pp_cfg)
-        chunks = split_into_chunks(norm_text, max_chars)
+        # Split raw extracted text matching production pdf_ingester path
+        chunks = split_into_chunks(res.text, max_chars)
         total_raw_chunks += len(chunks)
 
         stage1_extraction[pdf_name] = {
             "page_count": res.page_count,
             "raw_chars": len(res.text),
-            "norm_chars": len(norm_text),
-            "cyrillic_ratio": round(pp.char_ratio(pp.CYRILLIC_RE, norm_text), 3),
+            "cyrillic_ratio": round(pp.char_ratio(pp.CYRILLIC_RE, res.text), 3),
         }
 
         # Check Russian SBD abbreviation preservation
         abbr_checks = {
-            "т.е.": "т.е." in norm_text,
-            "и т.д.": "и т.д." in norm_text,
-            "рис.": "рис." in norm_text,
-            "табл.": "табл." in norm_text,
+            "т.е.": "т.е." in res.text,
+            "и т.д.": "и т.д." in res.text,
+            "рис.": "рис." in res.text,
+            "табл.": "табл." in res.text,
         }
 
         stage2_chunking[pdf_name] = {

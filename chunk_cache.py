@@ -23,7 +23,8 @@ def load_chunk_texts(cache_file):
     """Load a `*.chunks.jsonl` file into `{corpus_id: [chunk_str, ...]}`.
 
     Returns an empty dict if the file is missing. Malformed lines are skipped
-    rather than aborting the whole load.
+    rather than aborting the whole load. Supports both canonical
+    `{"corpus_id": id, "chunks": [...]}` and `{id: [...]}` line formats.
     """
     texts = {}
     if not os.path.exists(cache_file):
@@ -40,5 +41,22 @@ def load_chunk_texts(cache_file):
             except json.JSONDecodeError:
                 logger.warning(f"Skipping malformed line in {cache_file}")
                 continue
-            texts[entry["corpus_id"]] = entry["chunks"]
+            if not isinstance(entry, dict):
+                logger.warning(f"Skipping non-dict entry in {cache_file}")
+                continue
+
+            # 1. Canonical format: {"corpus_id": "...", "chunks": [...]}
+            if "chunks" in entry and "corpus_id" in entry and isinstance(entry["chunks"], list):
+                texts[str(entry["corpus_id"])] = entry["chunks"]
+            else:
+                # 2. Key-value format: {"<corpus_id>": [...]}
+                found_any = False
+                for k, v in entry.items():
+                    if isinstance(v, list):
+                        texts[str(k)] = v
+                        found_any = True
+                if not found_any:
+                    logger.warning(
+                        f"Skipping unrecognized entry structure in {cache_file}: keys={list(entry.keys())}"
+                    )
     return texts
