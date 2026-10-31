@@ -81,6 +81,18 @@
       "Materials Processing"
     ]
   },
+  "Chemical Sciences": [
+    "Analytical Chemistry",
+    "Organic Chemistry",
+    "Inorganic Chemistry",
+    "Physical Chemistry",
+    "Biochemistry",
+    "Polymer Chemistry",
+    "Catalysis",
+    "Electrochemistry",
+    "Medicinal Chemistry",
+    "Chemical Engineering"
+  ],
   "Computer Science": [
     "Artificial Intelligence",
     "Machine Learning",
