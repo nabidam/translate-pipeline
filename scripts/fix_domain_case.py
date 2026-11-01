@@ -36,13 +36,33 @@ def main() -> None:
     ap.add_argument("--from-label", required=True, help="current label, e.g. physics")
     ap.add_argument("--to-label", required=True, help="target label, e.g. Physics")
     ap.add_argument("--dry-run", action="store_true", help="report counts only, no writes")
+    ap.add_argument(
+        "--tag",
+        default=None,
+        help="backup table tag (default: <from-label-slug>_<date>). "
+        "Override when the default table name already exists.",
+    )
+    ap.add_argument("--force", action="store_true", help="skip the domains.json taxonomy check")
     args = ap.parse_args()
 
     if args.from_label == args.to_label:
         raise SystemExit("--from-label and --to-label must differ")
 
+    # Safety net: refuse to relabel to a string that is not a taxonomy domain,
+    # unless explicitly forced. (Catches e.g. shell word-splitting of
+    # multi-word labels like "Chemical Sciences".)
+    taxo = ROOT / "domains.json"
+    if taxo.exists() and not args.force:
+        import json
+
+        if args.to_label not in json.loads(taxo.read_text()):
+            raise SystemExit(
+                f"refusing: {args.to_label!r} is not a top-level domain in domains.json "
+                "(use --force to override)"
+            )
+
     eng = create_engine(env["POSTGRES_URL"])
-    tag = f"{_slug(args.from_label)}_{dt.date.today():%Y%m%d}"
+    tag = args.tag or f"{_slug(args.from_label)}_{dt.date.today():%Y%m%d}"
 
     with eng.connect() as c:
         docs = c.execute(
