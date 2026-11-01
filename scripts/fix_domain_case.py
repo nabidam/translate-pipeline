@@ -1,7 +1,7 @@
 """One-off: unify case-variant domain labels in the pipeline DB.
 
 Reads POSTGRES_URL from .env next to this script's project root.
-Backs up affected rows to *_bak_<date> tables, then relabels in one
+Backs up affected rows to *_bak_<label>_<date> tables, then relabels in one
 transaction. Safe to re-run (second run affects 0 rows).
 
 Usage (on prod):
@@ -12,6 +12,7 @@ No other writes. Run DRY-RUN first, check the counts, then run for real.
 """
 import argparse
 import datetime as dt
+import re
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
@@ -26,6 +27,10 @@ for line in (ROOT / ".env").read_text().splitlines():
         env[k.strip()] = v.strip().strip('"').strip("'")
 
 
+def _slug(label: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--from-label", required=True, help="current label, e.g. physics")
@@ -37,7 +42,7 @@ def main() -> None:
         raise SystemExit("--from-label and --to-label must differ")
 
     eng = create_engine(env["POSTGRES_URL"])
-    tag = dt.date.today().strftime("%Y%m%d")
+    tag = f"{_slug(args.from_label)}_{dt.date.today():%Y%m%d}"
 
     with eng.connect() as c:
         docs = c.execute(
@@ -55,7 +60,8 @@ def main() -> None:
         if args.dry_run:
             print("dry-run: no changes made")
             return
-
+        # count SELECTs autobegan a transaction; release it before an explicit begin
+        c.rollback()
         d = {"f": args.from_label, "t": args.to_label}
         with c.begin():
             c.execute(
@@ -82,6 +88,8 @@ def main() -> None:
             f"backed up + relabeled: documents={n_docs} chunks={n_chunks} "
             f"(backups: documents_bak_{tag}, chunks_bak_{tag})"
         )
+
+    with eng.connect() as c:
         left = c.execute(
             text("SELECT count(*) FROM documents WHERE domain = :f"),
             {"f": args.from_label},
