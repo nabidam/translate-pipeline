@@ -1,0 +1,93 @@
+"""One-off: unify case-variant domain labels in the pipeline DB.
+
+Reads POSTGRES_URL from .env next to this script's project root.
+Backs up affected rows to *_bak_<date> tables, then relabels in one
+transaction. Safe to re-run (second run affects 0 rows).
+
+Usage (on prod):
+  .venv/bin/python scripts/fix_domain_case.py --from-label physics --to-label Physics
+  .venv/bin/python scripts/fix_domain_case.py --from-label physics --to-label Physics --dry-run
+
+No other writes. Run DRY-RUN first, check the counts, then run for real.
+"""
+import argparse
+import datetime as dt
+from pathlib import Path
+
+from sqlalchemy import create_engine, text
+
+ROOT = Path(__file__).resolve().parent.parent
+
+env = {}
+for line in (ROOT / ".env").read_text().splitlines():
+    line = line.strip()
+    if line and not line.startswith("#") and "=" in line:
+        k, v = line.split("=", 1)
+        env[k.strip()] = v.strip().strip('"').strip("'")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--from-label", required=True, help="current label, e.g. physics")
+    ap.add_argument("--to-label", required=True, help="target label, e.g. Physics")
+    ap.add_argument("--dry-run", action="store_true", help="report counts only, no writes")
+    args = ap.parse_args()
+
+    if args.from_label == args.to_label:
+        raise SystemExit("--from-label and --to-label must differ")
+
+    eng = create_engine(env["POSTGRES_URL"])
+    tag = dt.date.today().strftime("%Y%m%d")
+
+    with eng.connect() as c:
+        docs = c.execute(
+            text("SELECT count(*) FROM documents WHERE domain = :f"),
+            {"f": args.from_label},
+        ).scalar_one()
+        chunks = c.execute(
+            text("SELECT count(*) FROM chunks WHERE domain = :f"),
+            {"f": args.from_label},
+        ).scalar_one()
+        print(f"label {args.from_label!r}: documents={docs} chunks={chunks}")
+        if docs == 0 and chunks == 0:
+            print("nothing to do")
+            return
+        if args.dry_run:
+            print("dry-run: no changes made")
+            return
+
+        d = {"f": args.from_label, "t": args.to_label}
+        with c.begin():
+            c.execute(
+                text(
+                    f"CREATE TABLE documents_bak_{tag} AS "
+                    "SELECT * FROM documents WHERE domain = :f"
+                ),
+                d,
+            )
+            c.execute(
+                text(
+                    f"CREATE TABLE chunks_bak_{tag} AS "
+                    "SELECT * FROM chunks WHERE domain = :f"
+                ),
+                d,
+            )
+            n_docs = c.execute(
+                text("UPDATE documents SET domain = :t WHERE domain = :f"), d
+            ).rowcount
+            n_chunks = c.execute(
+                text("UPDATE chunks SET domain = :t WHERE domain = :f"), d
+            ).rowcount
+        print(
+            f"backed up + relabeled: documents={n_docs} chunks={n_chunks} "
+            f"(backups: documents_bak_{tag}, chunks_bak_{tag})"
+        )
+        left = c.execute(
+            text("SELECT count(*) FROM documents WHERE domain = :f"),
+            {"f": args.from_label},
+        ).scalar_one()
+        print(f"remaining {args.from_label!r} documents after update: {left} (expect 0)")
+
+
+if __name__ == "__main__":
+    main()
