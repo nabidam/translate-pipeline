@@ -93,3 +93,43 @@ Progress is shown in the terminal. A rotating log is written to
 
 Run `uv run python scripts/aggregate_instance_outputs.py --help` for every
 available option.
+
+## Live Pipeline Status Monitor
+
+`watch_pipeline.py` provides a live, interactive Rich terminal UI dashboard for monitoring the pipeline in real-time.
+
+### Features
+- **Chunk Approval breakdown**: Total chunks, approved, rejected, pending evaluation, approval rate %.
+- **Pipeline Execution lifecycle**: Pending queue, Submitting, Submitted in-flight, Done (translated), Failed.
+- **Batch API & Spend Guard**: Active submitted OpenAI batches, in-flight translation requests, spend safety status.
+- **Output Artifacts**: Live row counts and sizes of `final_translations.csv` and `preprocessed_translations.csv`.
+- **Domain Distribution**: Table with domain-level chunk volume, approved, rejected, pending eval, and translated counts.
+- **Document Ingestion & Quarantine**: Active docs, completed docs, quarantined docs, and top quarantine causes.
+- **Throughput & Velocity**: Chunks evaluated per second/minute and estimated time to completion (ETA).
+- **Process Health**: Daemon PID, CPU, Memory, and Uptime.
+
+### Usage
+
+```bash
+# Real-time interactive dashboard (refreshes every 3s):
+uv run python scripts/watch_pipeline.py
+
+# Single-shot report (print once and exit):
+uv run python scripts/watch_pipeline.py --once
+
+# Custom refresh interval:
+uv run python scripts/watch_pipeline.py --interval 5.0
+```
+
+## Check Ingestion Health & Deduplication Audit
+
+`check_ingestion_health.py` provides deep diagnostic inspection of running processes, database deduplication integrity, disk vs DB ingestion status, and OpenAI spend protection.
+
+```bash
+# Snapshot report:
+uv run python scripts/check_ingestion_health.py
+
+# Continuous live monitoring:
+uv run python scripts/check_ingestion_health.py --watch
+```
+
