@@ -210,6 +210,16 @@ class PdfIngesterWorker:
                     ingested += 1
                 except Exception as e:
                     logger.error(f"Failed to ingest {rel_path}: {e}")
+                    try:
+                        self._quarantine(
+                            rel_path,
+                            sha256_file(abs_path),
+                            domain,
+                            None,
+                            f"unexpected_ingest_error: {e}",
+                        )
+                    except Exception as q_err:
+                        logger.error(f"Failed to quarantine {rel_path}: {q_err}")
         finally:
             if own_executor:
                 ex.shutdown()
@@ -327,19 +337,23 @@ class PdfIngesterWorker:
             )
             return
 
-        if result.is_markdown:
-            # Gate-aware packing runs in-thread: the block gate closes over the
-            # lingua detector (not picklable to the process pool). pysbd is only
-            # invoked for the rare oversized block.
-            chunks = split_markdown_into_chunks(
-                full_text, self.max_chars, block_gate=self._block_gate
-            )
-        else:
-            # Plain text: pysbd splitting is the CPU-heavy part; hand it to the
-            # process pool. Unchanged from the original behavior.
-            chunks = executor.submit(
-                split_into_chunks, full_text, self.max_chars
-            ).result()
+        try:
+            if result.is_markdown:
+                # Gate-aware packing runs in-thread: the block gate closes over the
+                # lingua detector (not picklable to the process pool). pysbd is only
+                # invoked for the rare oversized block.
+                chunks = split_markdown_into_chunks(
+                    full_text, self.max_chars, block_gate=self._block_gate
+                )
+            else:
+                # Plain text: pysbd splitting is the CPU-heavy part; hand it to the
+                # process pool. Unchanged from the original behavior.
+                chunks = executor.submit(
+                    split_into_chunks, full_text, self.max_chars
+                ).result()
+        except Exception as e:
+            self._quarantine(rel_path, sha, domain, page_count, f"split_error: {e}")
+            return
         if not chunks:
             self._quarantine(rel_path, sha, domain, page_count, "no_chunks_after_split")
             return

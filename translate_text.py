@@ -187,7 +187,17 @@ def _split_paragraph(paragraph, max_chars):
     packing whole sentences into chunks up to ``max_chars``. A single sentence
     longer than ``max_chars`` is hard-sliced as a last resort."""
     seg = _get_segmenter_for(paragraph)
-    sentences = [s.strip() for s in seg.segment(paragraph) if s.strip()]
+    try:
+        sentences = [s.strip() for s in seg.segment(paragraph) if s.strip()]
+    except Exception:
+        # pysbd crashes when C0 control characters precede digits (e.g. '\x1d78')
+        # because its numbered list replacer attempts int(token).
+        # Sanitize C0 control characters and re-segment.
+        sanitized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", paragraph)
+        try:
+            sentences = [s.strip() for s in seg.segment(sanitized) if s.strip()]
+        except Exception:
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", paragraph) if s.strip()] or [paragraph]
 
     chunks = []
     current = ""

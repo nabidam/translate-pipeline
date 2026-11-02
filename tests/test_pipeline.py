@@ -790,3 +790,40 @@ def test_submission_refills_slots_dropped_by_cache_hits(tmp_path):
         record for record in fake._files.values() if record["kind"] == "input"
     )
     assert len(input_file["lines"]) == 2
+
+
+def test_split_into_chunks_survives_c0_numbered_list_corruption():
+    noisy_paragraph = "Here is some lead text that runs for a while to exceed max_chars.\n" + (
+        "Item \x1d78. Some important text following item. "
+        "Item \x1c8. Another piece of text. "
+        "Item \x1e3. Final piece of text. "
+    ) * 30
+    chunks = split_into_chunks(noisy_paragraph, 300)
+    assert len(chunks) > 1
+    assert any("Item" in c for c in chunks)
+
+
+def test_pdf_ingester_quarantines_on_unexpected_split_error(tmp_path):
+    pdf = tmp_path / "corrupt_split.pdf"
+    pdf.write_bytes(b"%PDF-1.4 mock")
+
+    db = FakeDB()
+    worker = PdfIngesterWorker(
+        db,
+        {"max_chars": 3000, "chunks_dir": str(tmp_path / "chunks")},
+        {"input_root": str(tmp_path), "domain_dirs": {"physics": "Physics"}},
+    )
+
+    from extractors import ExtractResult
+    worker._extract_with_fallback = lambda p: (ExtractResult("A" * 500, 2, False), 0.0, False)
+
+    class BrokenExecutor:
+        def submit(self, fn, *args):
+            raise RuntimeError("unexpected splitting explosion")
+
+    worker._ingest_one("physics/corrupt_split.pdf", str(pdf), "Physics", BrokenExecutor())
+
+    with db.get_session() as session:
+        doc = session.query(Document).filter_by(rel_path="physics/corrupt_split.pdf").one()
+        assert doc.status == DocumentStatus.QUARANTINED
+        assert "split_error" in doc.quarantine_reason
