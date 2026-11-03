@@ -1170,3 +1170,33 @@ both `source_gate` (pre-translation) and the post-translation `FILTERS` chain.
 It has to be one implementation: the two stages share the reason name and the
 config block, and a chunk the gate approves but postprocess discards is a
 translation already paid for.
+
+## 20. Ingestion robustness, SBD shadow-string segmentation, and quarantine invariants
+
+### 20.1 The C0 numbered-list parser crash
+
+Real-world academic PDFs (e.g., CyberLeninka and older scanned/OCR'd born-digital literature) frequently contain font-encoding artifacts: unprintable ASCII C0 control characters (`\x1c` File Separator, `\x1d` Group Separator, `\x1e` Record Separator, `\x1f` Unit Separator) directly preceding numbers in lists or section headers (e.g., `\x1d78.`, `\x1c8.`).
+
+During sentence boundary disambiguation in `translate_text.split_into_chunks()`, `pysbd` uses regular expressions to match numbered lists. Because ASCII control characters are non-word characters, `lists_item_replacer.py` captured `\x1d78` as the list item number and executed `map(int, list_array)`. This threw an unhandled `ValueError: invalid literal for int() with base 10: '\x1d78'`.
+
+### 20.2 Ingestion loop prevention invariant
+
+In the original ingester, when `_ingest_one()` raised an unhandled exception during splitting, `ingest_new_pdfs()` logged `Failed to ingest {rel_path}: {e}` but did not insert a database row. On the next 30-second cycle, `discover_pdfs()` discovered the same un-ingested files again and re-attempted ingestion, resulting in an infinite failure loop.
+
+The durable invariant: **Every discovered PDF that fails ingestion must either be resolved or permanently recorded as `DocumentStatus.QUARANTINED`.**
+- If an unhandled document-level error occurs, `_quarantine()` writes a row with `quarantine_reason="unexpected_ingest_error: {e}"`.
+- Subsequent cycles see the relative path in `Document.rel_path` and never re-attempt it.
+
+### 20.3 Shadow-string span segmentation (preserving raw text fidelity)
+
+Per `CONVENTIONS.md:61–65`, cleaning and filtering belong strictly to the approver's source gate, not the ingester. Persisting pre-sanitized text would strip corruption evidence, causing severely corrupted chunks (>50 control bytes) to evade `corrupt_c0_control_chars` gating.
+
+To prevent third-party parser crashes while preserving exact source text:
+1. `_split_paragraph()` creates a same-length shadow string where single C0 control characters (`[\x00-\x08\x0b\x0c\x0e-\x1f]`) are replaced with single space characters (` `).
+2. The PySBD span segmenter computes sentence boundaries `(span.start, span.end)` on the sanitized shadow string without throwing parser exceptions.
+3. Chunks are extracted by slicing the **original raw paragraph** (`paragraph[span.start:span.end]`).
+4. All raw bytes, soft hyphens (`\x16`, `\x1a`), and control characters remain intact for evaluation by `source_gate.py`.
+
+### 20.4 Infrastructure vs document fault isolation
+
+Infrastructure failures (such as `BrokenProcessPool` or `ProcessPoolShutdown` from the process pool executor) must never quarantine innocent documents. Infrastructure exceptions are propagated to abort and restart the execution pool cleanly, isolating true document data corruptions from worker system faults.

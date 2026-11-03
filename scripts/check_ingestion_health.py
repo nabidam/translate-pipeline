@@ -85,16 +85,45 @@ def check_running_processes() -> Tuple[List[dict], List[dict]]:
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 
-    # Identify root execution instances (e.g. filter out child python spawned by uv)
-    pids = {p["pid"] for p in all_procs}
-    root_instances = [p for p in all_procs if p["ppid"] not in pids]
+    # Identify root execution instances:
+    # A launcher wrapper (bash, sh, zsh, dash, uv) is not the actual Python entrypoint.
+    # Collapse launcher wrappers only when they have child pipeline processes, and do not
+    # collapse distinct Python processes running under a launcher.
+    LAUNCHER_NAMES = {"bash", "sh", "zsh", "dash", "uv"}
+    proc_by_pid = {p["pid"]: p for p in all_procs}
+    children_pids = {p["ppid"] for p in all_procs}
+
+    def _is_launcher(p):
+        name = (p.get("name") or "").lower()
+        first_token = p.get("cmd", "").split()[0].lower() if p.get("cmd") else ""
+        return name in LAUNCHER_NAMES or Path(first_token).name in LAUNCHER_NAMES
+
+    root_instances = []
+    for p in all_procs:
+        ppid = p["ppid"]
+        # If this process is a launcher that spawned child pipeline processes, omit the wrapper
+        if _is_launcher(p) and p["pid"] in children_pids:
+            continue
+        # If parent is an actual entrypoint (not a launcher), this process is a child worker
+        if ppid in proc_by_pid and not _is_launcher(proc_by_pid[ppid]):
+            continue
+        root_instances.append(p)
 
     return root_instances, all_procs
 
 
+class DomainDiskCounts(dict):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.paths = set()
+        self.paths_by_domain = {}
+
+
 def scan_pdfs_on_disk(input_root: str, domain_dirs: Dict[str, str]) -> Dict[str, int]:
     """Count PDF files on disk grouped by domain."""
-    counts = {dom: 0 for dom in domain_dirs.values()}
+    counts = DomainDiskCounts({dom: 0 for dom in domain_dirs.values()})
+    for dom in domain_dirs.values():
+        counts.paths_by_domain[dom] = set()
     if not os.path.isdir(input_root):
         return counts
 
@@ -110,6 +139,9 @@ def scan_pdfs_on_disk(input_root: str, domain_dirs: Dict[str, str]) -> Dict[str,
             for name in files:
                 if name.lower().endswith(".pdf"):
                     pdf_count += 1
+                    rel_path = os.path.relpath(os.path.join(root, name), input_root)
+                    counts.paths.add(rel_path)
+                    counts.paths_by_domain.setdefault(domain, set()).add(rel_path)
         counts[domain] = counts.get(domain, 0) + pdf_count
 
     return counts
@@ -199,8 +231,11 @@ def get_db_stats(db: DBManager) -> dict:
             Chunk.status.in_((ChunkStatus.SUBMITTING, ChunkStatus.SUBMITTED, ChunkStatus.DONE))
         ).count()
 
+        db_rel_paths = {row[0] for row in s.query(Document.rel_path).all()}
+
     stats["documents"] = {
         "total": total_docs,
+        "rel_paths": db_rel_paths,
         "by_status": {str(k.value if hasattr(k, "value") else k): v for k, v in doc_status_counts.items()},
         "by_domain": doc_domain_counts,
         "quarantines": quarantine_counts,
@@ -300,14 +335,23 @@ def render_report(root_instances: list[dict], all_procs: list[dict], disk_counts
     if quar:
         print("  - Quarantined duplicates / corruptions safely handled:")
         for r, cnt in quar.items():
-            print(f"      * {r:<25}: {cnt:,} documents")
+            r_str = str(r) if r is not None else "(none)"
+            print(f"      * {r_str:<25}: {cnt:,} documents")
 
     # 3. Disk vs DB Ingestion Progress
     docs = db_stats["documents"]
     total_disk_pdfs = sum(disk_counts.values())
     total_db_docs = docs["total"]
-    remaining = max(0, total_disk_pdfs - total_db_docs)
-    pct_done = (total_db_docs / total_disk_pdfs * 100.0) if total_disk_pdfs > 0 else 0.0
+    db_rel_paths = set(docs.get("rel_paths") or [])
+
+    disk_paths = getattr(disk_counts, "paths", None)
+    if disk_paths:
+        remaining = len(disk_paths - db_rel_paths)
+        ingested_disk = len(disk_paths & db_rel_paths)
+        pct_done = (ingested_disk / total_disk_pdfs * 100.0) if total_disk_pdfs > 0 else 0.0
+    else:
+        remaining = max(0, total_disk_pdfs - total_db_docs)
+        pct_done = (total_db_docs / total_disk_pdfs * 100.0) if total_disk_pdfs > 0 else 0.0
 
     print("\n[3] INGESTION PROGRESS (Discovered PDFs on Disk vs PostgreSQL)")
     if total_disk_pdfs > 0:
@@ -322,11 +366,17 @@ def render_report(root_instances: list[dict], all_procs: list[dict], disk_counts
         print("\n  Per-domain breakdown:")
         print(f"    {'Domain':<30} {'Disk':>8} {'In DB':>8} {'Remaining':>10} {'Done%':>7}")
         print("    " + "-" * 67)
+        paths_by_dom = getattr(disk_counts, "paths_by_domain", {})
         for dom in sorted(set(list(disk_counts.keys()) + list(docs["by_domain"].keys()))):
             d_disk = disk_counts.get(dom, 0)
             d_db = docs["by_domain"].get(dom, 0)
-            d_rem = max(0, d_disk - d_db)
-            d_pct = (d_db / d_disk * 100.0) if d_disk > 0 else 0.0
+            if dom in paths_by_dom and paths_by_dom[dom]:
+                d_rem = len(paths_by_dom[dom] - db_rel_paths)
+                d_ingested = len(paths_by_dom[dom] & db_rel_paths)
+                d_pct = (d_ingested / d_disk * 100.0) if d_disk > 0 else 0.0
+            else:
+                d_rem = max(0, d_disk - d_db)
+                d_pct = (d_db / d_disk * 100.0) if d_disk > 0 else 0.0
             print(f"    {dom[:30]:<30} {d_disk:>8,} {d_db:>8,} {d_rem:>10,} {d_pct:>6.1f}%")
 
     # 4. Live Velocity & ETA
@@ -352,11 +402,11 @@ def render_report(root_instances: list[dict], all_procs: list[dict], disk_counts
 
     # 5. Spend / Submission Guard Check
     sub = db_stats["submissions"]
-    print("\n[5] OPENAI SUBMISSION & SPEND GUARD CHECK")
+    print("\n[5] RECORDED TRANSLATION SUBMISSION COUNTERS")
     if sub["api_batches"] == 0 and sub["translation_requests"] == 0 and sub["submitted_chunks"] == 0:
-        print("  \033[92m[ZERO SPEND CONFIRMED]\033[0m: 0 batches submitted, 0 requests submitted to OpenAI.")
+        print("  [RECORDED SUBMISSIONS: NONE]: 0 translation batches, 0 translation requests submitted.")
     else:
-        print(f"  [ACTIVE BATCHES]: {sub['api_batches']} batches in flight, {sub['submitted_chunks']} chunks submitted.")
+        print(f"  [RECORDED SUBMISSIONS]: {sub['api_batches']} batches, {sub['submitted_chunks']} chunks submitted.")
 
     # 6. Recent Logs Preview
     print("\n[6] RECENT PIPELINE LOGS (tail logs/quick_pipeline.log)")
@@ -387,10 +437,8 @@ def main():
 
     db = DBManager(db_url)
 
-    # Disk scan
-    disk_counts = scan_pdfs_on_disk(input_root, domain_dirs)
-
     while True:
+        disk_counts = scan_pdfs_on_disk(input_root, domain_dirs)
         root_procs, all_procs = check_running_processes()
         db_stats = get_db_stats(db)
         log_lines = read_recent_logs()

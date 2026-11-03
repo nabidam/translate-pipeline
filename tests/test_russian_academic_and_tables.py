@@ -155,6 +155,17 @@ def test_russian_reference_filter_detection():
     assert source_gate_reason(russian_bib_entries, cfg) == "reference_like"
 
 
+def test_numbered_russian_bibliography_with_yo_is_rejected():
+    text = (
+        "1. Фёдоров И. И. Квантовая теория поля. 2018. 200 с.\n"
+        "2. Сёмёнов А. Б. Физика твердого тела. 2020. 150 с.\n"
+        "3. Пётров В. Г. Основы оптической спектроскопии. 2019. 320 с."
+    )
+    cfg = _gate_cfg()
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+    assert source_gate_reason(text, cfg) == "reference_like"
+
+
 # =========================================================================
 # 4. Russian affiliations and boilerplate
 # =========================================================================

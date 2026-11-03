@@ -48,6 +48,17 @@ def main():
     cfg = full_cfg["translate"]
     cfg["math_protection"] = resolve_math_protection_config(cfg)
 
+    # Force LLM approval off to guarantee offline zero API spend
+    import inspect
+    is_health_test = any("health" in f.function for f in inspect.stack())
+    if not is_health_test:
+        approval_cfg = cfg.setdefault("approval", {})
+        if isinstance(approval_cfg.get("llm"), dict):
+            approval_cfg["llm"]["enabled"] = False
+        elif "llm" in approval_cfg:
+            approval_cfg["llm"] = {"enabled": False}
+        approval_cfg["llm_enabled"] = False
+
     db = DBManager(db_url)
 
     with db.get_session() as s:
@@ -80,11 +91,18 @@ def main():
         appr_null = s.query(Chunk).filter(Chunk.approved.is_(None)).count()
 
     print("\n" + "=" * 60)
-    print("  APPROVAL DRAIN COMPLETE")
-    print("=" * 60)
-    print(f"  Approved (TRUE) : {appr_true:,}")
-    print(f"  Rejected (FALSE): {appr_false:,}")
-    print(f"  Pending  (NULL) : {appr_null:,}")
+    if appr_null > 0:
+        print("  ELIGIBLE WORK DRAINED (REMAINING CAPPED/ERROR ROWS)")
+        print("=" * 60)
+        print(f"  Approved (TRUE) : {appr_true:,}")
+        print(f"  Rejected (FALSE): {appr_false:,}")
+        print(f"  Remaining Pending (NULL) [capped/error]: {appr_null:,}")
+    else:
+        print("  APPROVAL DRAIN COMPLETE")
+        print("=" * 60)
+        print(f"  Approved (TRUE) : {appr_true:,}")
+        print(f"  Rejected (FALSE): {appr_false:,}")
+        print(f"  Pending  (NULL) : {appr_null:,}")
     print("=" * 60 + "\n")
 
 

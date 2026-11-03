@@ -142,10 +142,12 @@ The pipeline supports both English and Russian scientific literature, configured
 
 Key features for Russian academic ingestion (e.g., CyberLeninka papers):
 - **Dynamic Sentence Boundary Disambiguation (SBD)**: Sentence chunking automatically selects the `pysbd` Russian segmenter (`ru`) when Cyrillic prose is detected, keeping multi-token academic abbreviations intact (`т.е.`, `и т.д.`, `рис. 1`, `табл. 2`, `см.`, `с. 88–94`).
+- **Resilient Sentence Splitting & C0 Control Character Protection**: Academic PDFs often contain unprintable ASCII C0 control characters (`\x1c`, `\x1d`, `\x1e`, `\x1f`) embedded directly before numbers in list markers or headings (e.g. `\x1d78.`). `_split_paragraph()` uses shadow-string span segmentation: C0 control bytes are replaced with spaces in a shadow string of identical length for `pysbd` boundary calculation, avoiding `ValueError: invalid literal for int() with base 10` crashes in `lists_item_replacer`, while slicing from the original raw text to preserve all corruption evidence intact for the source gate (`CONVENTIONS.md`).
+- **Unhandled Ingestion Quarantine & Loop Guard**: Unexpected exceptions during extraction or splitting are caught and persisted as `DocumentStatus.QUARANTINED` (`unexpected_ingest_error: ...`), completely preventing infinite retry loops where un-ingested files are re-processed every 30 seconds.
 - **PDF Control Character De-Hyphenation**: Cyrillic PDF soft-hyphen breaks (extracted as `\x1a\n` or `\x16\n`) are re-joined into clean words (`облуче\x1a\nния` → `облучения`), without inserting hyphens or altering column breaks (`\x0c`).
 - **Script-Aware Source Gating**: The deterministic pre-translation gate verifies that source text carries sufficient Latin or Cyrillic content (`min_source_cyrillic_ratio: 0.30` in `preprocess_translations.yaml`).
 - **Russian Academic Bibliography & Affiliations**:
-  - `REFERENCE_ENTRY_RE` recognizes GOST numbered citations (`1. Иванов И. И.`) in addition to bracketed styles (`[1] Author`).
+  - `REFERENCE_ENTRY_RE` recognizes GOST numbered citations (`1. Иванов И. И.`) in addition to bracketed styles (`[1] Author`), supporting Cyrillic letters including `Ё` and `ё`.
   - `affiliation_keywords` includes Russian inflected forms (`института`, `кафедры`, `университета`, `факультета`, `лаборатории`, `академии`).
   - Publisher boilerplate detection filters CyberLeninka, Open Access, and Russian copyright stamps (`все права защищены`, `киберленинка`).
 - **Aligned Artifact Thresholds**: `max_email_count: 2` permits a single author contact footnote without triggering false post-translation rejections due to source/target duplication.
@@ -234,6 +236,10 @@ exported CSVs and PDFs — safe on a workstation with prod exports copied over.
 | `run_russian_5pdf_canary.py` | Full end-to-end 5-PDF canary: extraction, de-hyphenation, gating, live translation, postprocess filtering, and local Gemma 4 audit. |
 | `diagnose_production_approval.py` | Fast read-only diagnostic analyzing approval drop rates, rejection reasons, and script metrics across the database. |
 | `repair_cp1251_mojibake.py` | Detects and repairs CP1251 mojibake characters in extracted chunk cache files, requeuing recovered chunks for approval. |
+| `watch_pipeline.py` | Live, interactive Rich terminal UI monitoring chunk approvals, execution queue, active batches, CSV row counts, and velocity/ETA. |
+| `check_ingestion_health.py` | Read-only diagnostic tool for process deduplication, disk vs DB ingestion accounting, and batch spend verification. |
+| `drain_approver.py` | Zero-spend offline approval runner utilizing the deterministic source gate without running the full daemon. |
+| `fix_domain_case.py` | One-off transactional utility unifying domain casing and backing up affected rows. |
 
 ### Visual PDF investigation casebook
 
@@ -420,6 +426,36 @@ Logs: console + rotating `logs/quick_pipeline.log` (10 MB × 10).
 
 Run exactly **one** daemon per database. Nothing enforces single-daemon
 operation; two submitters would double-submit the same chunks.
+
+### Real-Time Monitoring & Operations Dashboard
+
+To monitor pipeline operations in real time without querying PostgreSQL manually or tailing log files, use `scripts/watch_pipeline.py`. It renders a live terminal dashboard using Rich:
+
+```bash
+# Live interactive dashboard (auto-refreshes every 3 seconds):
+uv run python scripts/watch_pipeline.py
+
+# Single snapshot report (prints once and exits):
+uv run python scripts/watch_pipeline.py --once
+
+# Custom refresh interval:
+uv run python scripts/watch_pipeline.py --interval 5.0
+```
+
+The dashboard displays:
+1. **Chunk Approval Progress**: Evaluated vs total chunks, approved vs rejected counts and percentages, and pending unevaluated chunks.
+2. **Execution Lifecycle**: Live queue counts for PENDING, SUBMITTING, SUBMITTED (in flight), DONE (translated), and FAILED.
+3. **OpenAI Batch API & Output Artifacts**: Active in-flight batch count, completed batches, in-flight translation requests, and disk size/row counts for `final_translations.csv` and `preprocessed_translations.csv`.
+4. **Domain Breakdown**: Tabular summary of chunk volume, approvals, rejections, and translated progress per scientific domain.
+5. **Document Ingestion & Quarantine Health**: Active, completed, and quarantined PDF counts, top quarantine causes, and live evaluation velocity (chunks/sec, chunks/min) with estimated time to completion (ETA).
+6. **Daemon Health**: Monitored daemon process PID, memory footprint (RSS MB), and uptime.
+
+To run a deep offline diagnostic of ingestion deduplication, disk vs database inventory, and process trees, use `scripts/check_ingestion_health.py`:
+
+```bash
+uv run python scripts/check_ingestion_health.py
+uv run python scripts/check_ingestion_health.py --watch
+```
 
 ### Deploying as a service (systemd example)
 

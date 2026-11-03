@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+import csv
 from datetime import datetime, timezone, timedelta
 import os
 from pathlib import Path
@@ -81,12 +82,17 @@ def get_pipeline_processes() -> List[Dict[str, Any]]:
     root_str = str(PROJECT_ROOT).rstrip("/")
     current_pid = os.getpid()
 
-    for p in psutil.process_iter(["pid", "cmdline", "create_time", "cpu_percent", "memory_info"]):
+    for p in psutil.process_iter(["pid", "cmdline", "create_time", "cpu_percent", "memory_info", "cwd"]):
         try:
             if p.info["pid"] == current_pid:
                 continue
             cmdline = p.info.get("cmdline") or []
             cmd_str = " ".join(cmdline)
+            cwd = p.info.get("cwd") or ""
+            # Restrict matches to this project repository
+            is_our_repo = (cwd == root_str or root_str in cmd_str)
+            if not is_our_repo:
+                continue
             if any(target in cmd_str for target in ("main.py", "drain_approver.py", "reapprove_rejected_chunks.py")):
                 mem_mb = (p.info["memory_info"].rss / (1024 * 1024)) if p.info.get("memory_info") else 0.0
                 create_dt = datetime.fromtimestamp(p.info["create_time"], tz=timezone.utc)
@@ -110,25 +116,17 @@ def inspect_csv_file(path: Path) -> Dict[str, Any]:
     try:
         size_bytes = path.stat().st_size
         size_mb = size_bytes / (1024 * 1024)
-        # Fast line count estimate or accurate count for moderate files
-        # Fast byte counting of newlines
         lines = 0
-        with open(path, "rb") as f:
-            buf = f.raw.read(1024 * 1024) if hasattr(f, "raw") else f.read(1024 * 1024)
-            # Sample first chunk to estimate or read all if under 50MB
-            if size_bytes < 50 * 1024 * 1024:
-                while buf:
-                    lines += buf.count(b"\n")
-                    buf = f.read(1024 * 1024)
-            else:
-                # For very large multi-hundred-MB files, sample to avoid blocking the UI loop
-                sample_lines = buf.count(b"\n")
-                if len(buf) > 0 and sample_lines > 0:
-                    avg_line_len = len(buf) / sample_lines
-                    lines = int(size_bytes / avg_line_len)
-                else:
-                    lines = 0
-        return {"exists": True, "size_mb": size_mb, "lines": max(0, lines - 1)}
+        with open(path, "r", encoding="utf-8", errors="replace", newline="") as f:
+            reader = csv.reader(f)
+            # Skip header row if present
+            try:
+                next(reader)
+            except StopIteration:
+                return {"exists": True, "size_mb": size_mb, "lines": 0}
+            for _ in reader:
+                lines += 1
+        return {"exists": True, "size_mb": size_mb, "lines": lines}
     except Exception:
         return {"exists": True, "size_mb": 0.0, "lines": 0}
 
@@ -271,7 +269,7 @@ def make_dashboard(data: Dict[str, Any]) -> Group:
 
     batches = data["batches"]
     active_batch_count = sum(v for k, v in batches.items() if str(k).upper() in ("VALIDATING", "IN_PROGRESS", "FINALIZING"))
-    spend_badge = "[bold red]ACTIVE BATCHES SUBMITTED[/bold red]" if active_batch_count > 0 else "[bold green]ZERO-SPEND GUARD (SAFE)[/bold green]"
+    spend_badge = "[bold red]ACTIVE BATCHES SUBMITTED[/bold red]" if active_batch_count > 0 else "[bold green]NO ACTIVE BATCHES[/bold green]"
 
     header_text = Text.from_markup(
         f"[bold cyan]⚡ QUICK PIPELINE MONITOR[/bold cyan]  •  Host: [bold]{hostname}[/bold]  •  "
@@ -310,7 +308,7 @@ def make_dashboard(data: Dict[str, Any]) -> Group:
     tr = data["translation_requests"]
     in_flight_tr = sum(v for k, v in tr.items() if str(k).lower() in ("prepared", "submitted"))
     t_api.add_row("In-Flight Requests:", f"[cyan]{in_flight_tr:,}[/cyan]")
-    
+
     f_csv = data["final_csv"]
     p_csv = data["prep_csv"]
     final_info = f"{f_csv['lines']:,} rows ({f_csv['size_mb']:.1f} MB)" if f_csv["exists"] else "[dim]not created[/dim]"
@@ -364,7 +362,7 @@ def make_dashboard(data: Dict[str, Any]) -> Group:
     t_docs.add_row("Active Docs:", f"[green]{(docs['active'] or 0):,}[/green]")
     t_docs.add_row("Completed Docs:", f"[cyan]{(docs['completed'] or 0):,}[/cyan]")
     t_docs.add_row("Quarantined Docs:", f"[bold red]{(docs['quarantined'] or 0):,}[/bold red]")
-    
+
     # Top quarantine reasons
     q_reasons = data["quarantine_reasons"]
     if q_reasons:

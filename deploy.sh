@@ -31,7 +31,8 @@ REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$REPO_DIR"
 
 COMMIT="$(git rev-parse --short HEAD)"
-ARCHIVE="quick_pipeline-${COMMIT}.tar.gz"
+DEPLOY_ID="${COMMIT}_$(date +%s%N 2>/dev/null || date +%s)_$$"
+ARCHIVE="quick_pipeline-${DEPLOY_ID}.tar.gz"
 
 WORK_DIR="$(mktemp -d /tmp/opencode/qp-deploy.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -45,15 +46,22 @@ scp -P "${SSH_PORT}" "${WORK_DIR}/${ARCHIVE}" "${SSH_USER}@${SSH_HOST}:${REMOTE_
 echo "2/4 transferred -> ${SSH_USER}@${SSH_HOST}:${REMOTE_DIR}/${ARCHIVE}"
 
 # 3. deploy on the remote (protect local prod edits: backup -> extract -> restore)
-REMOTE_CMD=""
+REMOTE_CMD="set -e; "
+REMOTE_CMD+="excludes=(); "
 for f in ${PROTECTED_FILES}; do
-  REMOTE_CMD+="[ -f '${DEPLOY_DIR}/${f}' ] && cp '${DEPLOY_DIR}/${f}' '${DEPLOY_DIR}/.${f}.prod-backup' || true; "
+  REMOTE_CMD+="if [ -f '${DEPLOY_DIR}/${f}' ]; then "
+  REMOTE_CMD+="  cp '${DEPLOY_DIR}/${f}' '${DEPLOY_DIR}/.${f}.${DEPLOY_ID}.prod-backup'; "
+  REMOTE_CMD+="  excludes+=(\"--exclude=${f}\"); "
+  REMOTE_CMD+="fi; "
 done
-REMOTE_CMD+="mkdir -p '${DEPLOY_DIR}' && tar -xzf '${REMOTE_DIR}/${ARCHIVE}' -C '${DEPLOY_DIR}' --strip-components=1"
+REMOTE_CMD+="mkdir -p '${DEPLOY_DIR}'; "
+REMOTE_CMD+="tar_rc=0; "
+REMOTE_CMD+="tar -xzf '${REMOTE_DIR}/${ARCHIVE}' -C '${DEPLOY_DIR}' --strip-components=1 \"\${excludes[@]}\" || tar_rc=\$?; "
 for f in ${PROTECTED_FILES}; do
-  REMOTE_CMD+="; [ -f '${DEPLOY_DIR}/.${f}.prod-backup' ] && mv -f '${DEPLOY_DIR}/.${f}.prod-backup' '${DEPLOY_DIR}/${f}' || true"
+  REMOTE_CMD+="if [ -f '${DEPLOY_DIR}/.${f}.${DEPLOY_ID}.prod-backup' ]; then mv -f '${DEPLOY_DIR}/.${f}.${DEPLOY_ID}.prod-backup' '${DEPLOY_DIR}/${f}'; fi; "
 done
-[[ "${CLEAN_REMOTE}" == 1 ]] && REMOTE_CMD+=" && rm -f '${REMOTE_DIR}/${ARCHIVE}'"
+REMOTE_CMD+="if [ \$tar_rc -ne 0 ]; then exit \$tar_rc; fi; "
+[[ "${CLEAN_REMOTE}" == 1 ]] && REMOTE_CMD+="rm -f '${REMOTE_DIR}/${ARCHIVE}'; "
 ssh -p "${SSH_PORT}" "${SSH_USER}@${SSH_HOST}" "${REMOTE_CMD}"
 echo "3/4 deployed ${COMMIT} -> ${SSH_USER}@${SSH_HOST}:${DEPLOY_DIR}"
 

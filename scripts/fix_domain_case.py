@@ -62,7 +62,13 @@ def main() -> None:
             )
 
     eng = create_engine(env["POSTGRES_URL"])
-    tag = args.tag or f"{_slug(args.from_label)}_{dt.date.today():%Y%m%d}"
+    raw_tag = args.tag or f"{_slug(args.from_label)}_{dt.date.today():%Y%m%d}"
+    m = re.match(r"^([a-zA-Z0-9_]{1,63})", raw_tag)
+    if not m:
+        raise SystemExit(f"invalid backup tag: {raw_tag!r}")
+    tag = m.group(1)
+    doc_bak = f"documents_bak_{tag}"
+    chunk_bak = f"chunks_bak_{tag}"
 
     with eng.connect() as c:
         docs = c.execute(
@@ -80,20 +86,28 @@ def main() -> None:
         if args.dry_run:
             print("dry-run: no changes made")
             return
+
+        has_metrics = False
+        try:
+            c.execute(text("SELECT 1 FROM dataset_metrics LIMIT 1"))
+            has_metrics = True
+        except Exception:
+            pass
+
         # count SELECTs autobegan a transaction; release it before an explicit begin
         c.rollback()
         d = {"f": args.from_label, "t": args.to_label}
         with c.begin():
             c.execute(
                 text(
-                    f"CREATE TABLE documents_bak_{tag} AS "
+                    f'CREATE TABLE "{doc_bak}" AS '
                     "SELECT * FROM documents WHERE domain = :f"
                 ),
                 d,
             )
             c.execute(
                 text(
-                    f"CREATE TABLE chunks_bak_{tag} AS "
+                    f'CREATE TABLE "{chunk_bak}" AS '
                     "SELECT * FROM chunks WHERE domain = :f"
                 ),
                 d,
@@ -104,9 +118,33 @@ def main() -> None:
             n_chunks = c.execute(
                 text("UPDATE chunks SET domain = :t WHERE domain = :f"), d
             ).rowcount
+            if has_metrics:
+                from_metrics = c.execute(
+                    text("SELECT dataset, count FROM dataset_metrics WHERE domain = :f"),
+                    {"f": args.from_label},
+                ).fetchall()
+                for ds, cnt in from_metrics:
+                    exists_to = c.execute(
+                        text("SELECT count FROM dataset_metrics WHERE dataset = :ds AND domain = :t"),
+                        {"ds": ds, "t": args.to_label},
+                    ).scalar_one_or_none()
+                    if exists_to is not None:
+                        c.execute(
+                            text("UPDATE dataset_metrics SET count = count + :cnt WHERE dataset = :ds AND domain = :t"),
+                            {"cnt": cnt, "ds": ds, "t": args.to_label},
+                        )
+                        c.execute(
+                            text("DELETE FROM dataset_metrics WHERE dataset = :ds AND domain = :f"),
+                            {"ds": ds, "f": args.from_label},
+                        )
+                    else:
+                        c.execute(
+                            text("UPDATE dataset_metrics SET domain = :t WHERE dataset = :ds AND domain = :f"),
+                            {"ds": ds, "t": args.to_label, "f": args.from_label},
+                        )
         print(
             f"backed up + relabeled: documents={n_docs} chunks={n_chunks} "
-            f"(backups: documents_bak_{tag}, chunks_bak_{tag})"
+            f"(backups: {doc_bak}, {chunk_bak})"
         )
 
     with eng.connect() as c:

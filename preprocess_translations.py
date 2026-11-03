@@ -42,10 +42,10 @@ DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGN
 # ("as shown in [41,50]") never take this shape, which is what separates a
 # reference list from a page of prose that happens to cite one.
 REFERENCE_ENTRY_RE = re.compile(
-    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F]"
-    r"|(?m:^\s*\d{1,3}\.\s+(?:[A-Z\u0410-\u042F]\.\s*)+[A-Z\u0410-\u042F][a-z\u0410-\u044F])"
-    r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F][a-z\u0410-\u044F'\-]{1,25},?\s+(?:[A-Z\u0410-\u042F]\.\s*)+)"
-    r"|(?m:^)[A-Z\u0410-\u042F][A-Za-z\u0410-\u044F'\-]{1,20},\s+(?:[A-Z\u0410-\u042F]\.\s*)+"
+    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F\u0401]"
+    r"|(?m:^\s*\d{1,3}\.\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451])"
+    r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451'\-]{1,25},?\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+)"
+    r"|(?m:^)[A-Z\u0410-\u042F\u0401][A-Za-z\u0410-\u044F\u0401\u0451'\-]{1,20},\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+"
 )
 REFERENCE_HEADING_RE = re.compile(
     r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература)\b",

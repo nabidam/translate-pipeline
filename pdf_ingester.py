@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
 
 import pymupdf
@@ -148,6 +149,14 @@ class PdfIngesterWorker:
             while not stop_event.is_set():
                 try:
                     n = self.ingest_new_pdfs(executor=executor)
+                except BrokenProcessPool as e:
+                    logger.error(f"Process pool broken ({e}); recreating pool")
+                    try:
+                        executor.shutdown(wait=False)
+                    except Exception:
+                        pass
+                    executor = self._make_executor()
+                    n = 0
                 except Exception as e:
                     logger.error(f"Ingest cycle crashed, continuing: {e}")
                     n = 0
@@ -208,6 +217,8 @@ class PdfIngesterWorker:
                 try:
                     self._ingest_one(rel_path, abs_path, domain, ex)
                     ingested += 1
+                except BrokenProcessPool:
+                    raise
                 except Exception as e:
                     logger.error(f"Failed to ingest {rel_path}: {e}")
                     try:
@@ -351,6 +362,8 @@ class PdfIngesterWorker:
                 chunks = executor.submit(
                     split_into_chunks, full_text, self.max_chars
                 ).result()
+        except BrokenProcessPool:
+            raise
         except Exception as e:
             self._quarantine(rel_path, sha, domain, page_count, f"split_error: {e}")
             return

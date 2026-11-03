@@ -168,7 +168,7 @@ def main():
             "[%s] Pages: %d | Chars: %d | Cyrillic ratio: %.1f%% | Chunks: %d",
             pdf_name,
             res.page_count,
-            len(norm_text),
+            len(res.text),
             stage1_extraction[pdf_name]["cyrillic_ratio"] * 100,
             len(chunks),
         )

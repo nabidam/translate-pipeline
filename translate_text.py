@@ -7,6 +7,7 @@ import pysbd
 # so re-joined chunks stay faithful to the source text.
 _segmenter = pysbd.Segmenter(language="en", clean=False)
 _SEGMENTERS = {"en": _segmenter}
+_SPAN_SEGMENTERS = {}
 
 
 def _get_segmenter_for(text):
@@ -15,6 +16,17 @@ def _get_segmenter_for(text):
     seg = _SEGMENTERS.get(lang)
     if seg is None:
         seg = _SEGMENTERS[lang] = pysbd.Segmenter(language=lang, clean=False)
+    return seg
+
+
+def _get_span_segmenter_for(text):
+    cyr = sum(1 for c in (text or "")[:2000] if "\u0400" <= c <= "\u04FF")
+    lang = "ru" if cyr > 20 else "en"
+    seg = _SPAN_SEGMENTERS.get(lang)
+    if seg is None:
+        seg = _SPAN_SEGMENTERS[lang] = pysbd.Segmenter(
+            language=lang, clean=False, char_span=True
+        )
     return seg
 
 
@@ -192,10 +204,18 @@ def _split_paragraph(paragraph, max_chars):
     except Exception:
         # pysbd crashes when C0 control characters precede digits (e.g. '\x1d78')
         # because its numbered list replacer attempts int(token).
-        # Sanitize C0 control characters and re-segment.
+        # Sanitize C0 control characters in a same-length shadow string,
+        # but slice from the original paragraph to preserve corruption evidence
+        # for downstream quality gates.
         sanitized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", paragraph)
+        span_seg = _get_span_segmenter_for(paragraph)
         try:
-            sentences = [s.strip() for s in seg.segment(sanitized) if s.strip()]
+            spans = span_seg.segment(sanitized)
+            sentences = [
+                paragraph[span.start:span.end].strip()
+                for span in spans
+                if paragraph[span.start:span.end].strip()
+            ]
         except Exception:
             sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", paragraph) if s.strip()] or [paragraph]
 
