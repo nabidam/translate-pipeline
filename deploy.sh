@@ -55,12 +55,14 @@ for f in ${PROTECTED_FILES}; do
   REMOTE_CMD+="fi; "
 done
 REMOTE_CMD+="mkdir -p '${DEPLOY_DIR}'; "
+REMOTE_CMD+="( flock -w 60 200; "
 REMOTE_CMD+="tar_rc=0; "
 REMOTE_CMD+="tar -xzf '${REMOTE_DIR}/${ARCHIVE}' -C '${DEPLOY_DIR}' --strip-components=1 \"\${excludes[@]}\" || tar_rc=\$?; "
 for f in ${PROTECTED_FILES}; do
   REMOTE_CMD+="if [ -f '${DEPLOY_DIR}/.${f}.${DEPLOY_ID}.prod-backup' ]; then mv -f '${DEPLOY_DIR}/.${f}.${DEPLOY_ID}.prod-backup' '${DEPLOY_DIR}/${f}'; fi; "
 done
 REMOTE_CMD+="if [ \$tar_rc -ne 0 ]; then exit \$tar_rc; fi; "
+REMOTE_CMD+=") 200>'${REMOTE_DIR}/.deploy.lock'; "
 [[ "${CLEAN_REMOTE}" == 1 ]] && REMOTE_CMD+="rm -f '${REMOTE_DIR}/${ARCHIVE}'; "
 ssh -p "${SSH_PORT}" "${SSH_USER}@${SSH_HOST}" "${REMOTE_CMD}"
 echo "3/4 deployed ${COMMIT} -> ${SSH_USER}@${SSH_HOST}:${DEPLOY_DIR}"

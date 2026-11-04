@@ -34,7 +34,7 @@ from pathlib import Path
 import platform
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -43,7 +43,6 @@ if str(PROJECT_ROOT) not in sys.path:
 from dotenv import load_dotenv
 import psutil
 from rich.console import Console, Group
-from rich.layout import Layout
 from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
@@ -76,10 +75,15 @@ def resolve_db_url(cli_url: Optional[str] = None) -> str:
     return "postgresql://pguser:pgpassword@localhost:5432/ru_papers_db"
 
 
+try:
+    from scripts.check_ingestion_health import is_pipeline_entrypoint
+except ImportError:
+    from check_ingestion_health import is_pipeline_entrypoint  # type: ignore[no-redef]
+
+
 def get_pipeline_processes() -> List[Dict[str, Any]]:
     """Find running pipeline processes (main.py, approver, etc.)."""
     procs = []
-    root_str = str(PROJECT_ROOT).rstrip("/")
     current_pid = os.getpid()
 
     for p in psutil.process_iter(["pid", "cmdline", "create_time", "cpu_percent", "memory_info", "cwd"]):
@@ -87,23 +91,20 @@ def get_pipeline_processes() -> List[Dict[str, Any]]:
             if p.info["pid"] == current_pid:
                 continue
             cmdline = p.info.get("cmdline") or []
-            cmd_str = " ".join(cmdline)
             cwd = p.info.get("cwd") or ""
-            # Restrict matches to this project repository
-            is_our_repo = (cwd == root_str or root_str in cmd_str)
-            if not is_our_repo:
+            if not is_pipeline_entrypoint(cmdline, cwd, PROJECT_ROOT):
                 continue
-            if any(target in cmd_str for target in ("main.py", "drain_approver.py", "reapprove_rejected_chunks.py")):
-                mem_mb = (p.info["memory_info"].rss / (1024 * 1024)) if p.info.get("memory_info") else 0.0
-                create_dt = datetime.fromtimestamp(p.info["create_time"], tz=timezone.utc)
-                uptime = datetime.now(timezone.utc) - create_dt
-                procs.append({
-                    "pid": p.info["pid"],
-                    "cmd": " ".join(cmdline[:4]),
-                    "cpu": p.info.get("cpu_percent") or 0.0,
-                    "mem_mb": mem_mb,
-                    "uptime": str(timedelta(seconds=int(uptime.total_seconds()))),
-                })
+
+            mem_mb = (p.info["memory_info"].rss / (1024 * 1024)) if p.info.get("memory_info") else 0.0
+            create_dt = datetime.fromtimestamp(p.info["create_time"], tz=timezone.utc)
+            uptime = datetime.now(timezone.utc) - create_dt
+            procs.append({
+                "pid": p.info["pid"],
+                "cmd": " ".join(cmdline[:4]),
+                "cpu": p.info.get("cpu_percent") or 0.0,
+                "mem_mb": mem_mb,
+                "uptime": str(timedelta(seconds=int(uptime.total_seconds()))),
+            })
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     return procs
@@ -116,6 +117,15 @@ def inspect_csv_file(path: Path) -> Dict[str, Any]:
     try:
         size_bytes = path.stat().st_size
         size_mb = size_bytes / (1024 * 1024)
+    except Exception:
+        return {"exists": False, "size_mb": 0.0, "lines": 0}
+
+    prev_limit = csv.field_size_limit()
+    try:
+        try:
+            csv.field_size_limit(50 * 1024 * 1024)
+        except (OverflowError, ValueError):
+            pass
         lines = 0
         with open(path, "r", encoding="utf-8", errors="replace", newline="") as f:
             reader = csv.reader(f)
@@ -128,7 +138,9 @@ def inspect_csv_file(path: Path) -> Dict[str, Any]:
                 lines += 1
         return {"exists": True, "size_mb": size_mb, "lines": lines}
     except Exception:
-        return {"exists": True, "size_mb": 0.0, "lines": 0}
+        return {"exists": True, "size_mb": size_mb, "lines": 0}
+    finally:
+        csv.field_size_limit(prev_limit)
 
 
 class PipelineMetricsCollector:
@@ -387,7 +399,7 @@ def make_dashboard(data: Dict[str, Any]) -> Group:
     t_bot.add_row(p_docs, p_vel)
 
     return Group(
-        Panel(header_text, style="white on navy_blue" if not data.get("no_color") else None),
+        Panel(header_text, style="white on navy_blue" if not data.get("no_color") else "none"),
         cards_table,
         p_domains,
         t_bot,

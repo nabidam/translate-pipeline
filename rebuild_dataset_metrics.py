@@ -2,9 +2,19 @@
 
 The translation database is authoritative for translations, while
 ``dataset_metrics`` is an operational aggregate of the raw and cleaned CSV
-artifacts.  This command repairs stale aggregates after a postprocess failure.
-It is dry-run by default and replaces (rather than increments) both datasets
-only when ``--apply`` is supplied.
+artifacts.  This command repairs stale aggregates after a postprocess failure
+or domain relabeling migration.  It is dry-run by default and replaces (rather
+than increments) both datasets only when ``--apply`` is supplied.
+
+Safe Migration / Rebuild / Resume Sequence:
+1. Stop running pipeline daemons (main.py, watch_pipeline.py).
+2. Execute domain migration with scripts/fix_domain_case.py (first --dry-run, then apply).
+   This updates the database and reconciles export CSV artifacts.
+3. Rebuild metrics from the reconciled CSV artifacts:
+     python rebuild_dataset_metrics.py --apply
+4. Verify canonical caps:
+     python -c "from db_manager import DBManager; from domain_limits import DomainLimitPolicy; print(DomainLimitPolicy(DBManager()).statuses())"
+5. Resume daemons.
 """
 
 from __future__ import annotations

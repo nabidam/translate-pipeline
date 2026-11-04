@@ -1199,4 +1199,4 @@ To prevent third-party parser crashes while preserving exact source text:
 
 ### 20.4 Infrastructure vs document fault isolation
 
-Infrastructure failures (such as `BrokenProcessPool` or `ProcessPoolShutdown` from the process pool executor) must never quarantine innocent documents. Infrastructure exceptions are propagated to abort and restart the execution pool cleanly, isolating true document data corruptions from worker system faults.
+Infrastructure failures (such as `BrokenProcessPool` or `RuntimeError: cannot schedule new futures after shutdown` from the process pool executor) must never quarantine innocent documents. Infrastructure exceptions are propagated to abort and restart the execution pool cleanly, isolating true document data corruptions from worker system faults.

@@ -7,7 +7,7 @@ import pysbd
 # so re-joined chunks stay faithful to the source text.
 _segmenter = pysbd.Segmenter(language="en", clean=False)
 _SEGMENTERS = {"en": _segmenter}
-_SPAN_SEGMENTERS = {}
+_SPAN_SEGMENTERS: dict[str, pysbd.Segmenter] = {}
 
 
 def _get_segmenter_for(text):
@@ -200,24 +200,28 @@ def _split_paragraph(paragraph, max_chars):
     longer than ``max_chars`` is hard-sliced as a last resort."""
     seg = _get_segmenter_for(paragraph)
     try:
-        sentences = [s.strip() for s in seg.segment(paragraph) if s.strip()]
+        sentences = [s.strip(" \t\r\n") for s in seg.segment(paragraph) if s.strip(" \t\r\n")]
     except Exception:
         # pysbd crashes when C0 control characters precede digits (e.g. '\x1d78')
         # because its numbered list replacer attempts int(token).
-        # Sanitize C0 control characters in a same-length shadow string,
-        # but slice from the original paragraph to preserve corruption evidence
-        # for downstream quality gates.
+        # Sanitize C0 control characters in a same-length shadow string.
+        # Slices must be contiguous across prefixes, inter-span gaps, and tails
+        # so no corruption evidence (C0 bytes, soft hyphens) is stripped before gates.
         sanitized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", paragraph)
         span_seg = _get_span_segmenter_for(paragraph)
         try:
             spans = span_seg.segment(sanitized)
-            sentences = [
-                paragraph[span.start:span.end].strip()
-                for span in spans
-                if paragraph[span.start:span.end].strip()
-            ]
+            if spans:
+                cuts = [0] + [s.end for s in spans[:-1]] + [len(paragraph)]
+                sentences = [
+                    paragraph[cuts[i]:cuts[i + 1]].strip(" \t\r\n")
+                    for i in range(len(cuts) - 1)
+                    if paragraph[cuts[i]:cuts[i + 1]].strip(" \t\r\n")
+                ]
+            else:
+                sentences = [paragraph.strip(" \t\r\n")]
         except Exception:
-            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", paragraph) if s.strip()] or [paragraph]
+            sentences = [s.strip(" \t\r\n") for s in re.split(r"(?<=[.!?])\s+", paragraph) if s.strip(" \t\r\n")] or [paragraph]
 
     chunks = []
     current = ""

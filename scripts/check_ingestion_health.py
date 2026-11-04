@@ -33,11 +33,83 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from dotenv import load_dotenv
 import psutil
-from sqlalchemy import func, text
+from sqlalchemy import func
 import yaml
 
 from db_manager import DBManager
 from models import APIBatch, Chunk, ChunkStatus, Document, DocumentStatus, TranslationRequest
+
+
+LAUNCHER_NAMES = {"bash", "sh", "zsh", "dash", "uv"}
+ALLOWED_ENTRYPOINT_SCRIPTS = {
+    Path("main.py"),
+    Path("scripts/drain_approver.py"),
+    Path("drain_approver.py"),
+    Path("scripts/reapprove_rejected_chunks.py"),
+    Path("reapprove_rejected_chunks.py"),
+}
+
+
+def is_pipeline_entrypoint(
+    cmdline: List[str],
+    cwd: Optional[str] = None,
+    project_root: Path = PROJECT_ROOT,
+) -> bool:
+    """Check if command line executes a designated pipeline entrypoint of this repository."""
+    if not cmdline:
+        return False
+    exe = Path(cmdline[0]).name.lower()
+    if not (exe.startswith("python") or exe == "pypy" or exe.startswith("pypy3")):
+        return False
+
+    allowed_abs_paths = {(project_root / p).resolve() for p in ALLOWED_ENTRYPOINT_SCRIPTS}
+
+    idx = 1
+    target_path = None
+    while idx < len(cmdline):
+        arg = cmdline[idx]
+        if arg == "-m" and idx + 1 < len(cmdline):
+            mod = cmdline[idx + 1]
+            mod_path = Path(*mod.split(".")).with_suffix(".py")
+            proc_cwd = Path(cwd).resolve() if cwd else project_root.resolve()
+            target_path = (proc_cwd / mod_path).resolve()
+            break
+        elif arg == "-c":
+            return False
+        elif arg.startswith("-"):
+            idx += 1
+            continue
+        else:
+            p = Path(arg)
+            if not p.is_absolute():
+                proc_cwd = Path(cwd).resolve() if cwd else project_root.resolve()
+                target_path = (proc_cwd / p).resolve()
+            else:
+                target_path = p.resolve()
+            break
+
+    if target_path is None:
+        return False
+    return target_path in allowed_abs_paths
+
+
+def is_launcher_wrapper(
+    cmdline: List[str],
+    cwd: Optional[str] = None,
+    project_root: Path = PROJECT_ROOT,
+) -> bool:
+    """Check if command line is a shell launcher wrapping a pipeline entrypoint."""
+    if not cmdline:
+        return False
+    first_token = Path(cmdline[0]).name.lower()
+    if first_token not in LAUNCHER_NAMES:
+        return False
+    cmd_str = " ".join(cmdline)
+    root_str = str(project_root.resolve()).rstrip("/")
+    proc_cwd = str(Path(cwd).resolve()) if cwd else root_str
+    if proc_cwd != root_str and root_str not in cmd_str:
+        return False
+    return any(target in cmd_str for target in ("main.py", "drain_approver.py", "reapprove_rejected_chunks.py"))
 
 
 def check_running_processes() -> Tuple[List[dict], List[dict]]:
@@ -48,7 +120,6 @@ def check_running_processes() -> Tuple[List[dict], List[dict]]:
     """
     all_procs = []
     current_pid = os.getpid()
-    root_str = str(PROJECT_ROOT).rstrip("/")
 
     for proc in psutil.process_iter(["pid", "ppid", "name", "cmdline", "create_time", "cpu_percent", "memory_info", "cwd"]):
         try:
@@ -57,55 +128,50 @@ def check_running_processes() -> Tuple[List[dict], List[dict]]:
                 continue
 
             cmdline = proc.info.get("cmdline") or []
-            cmd_str = " ".join(cmdline)
             cwd = proc.info.get("cwd") or ""
 
-            # Check if this process belongs to this project repository
-            is_our_repo = (cwd == root_str or root_str in cmd_str)
-            if not is_our_repo:
+            is_entry = is_pipeline_entrypoint(cmdline, cwd)
+            is_launcher = is_launcher_wrapper(cmdline, cwd)
+            if not is_entry and not is_launcher:
                 continue
 
-            # Check for relevant pipeline entry points
-            if any(s in cmd_str for s in ("main.py", "reapprove_rejected_chunks.py", "drain_approver.py")):
-                create_dt = datetime.fromtimestamp(proc.info["create_time"], tz=timezone.utc)
-                uptime = datetime.now(timezone.utc) - create_dt
-                uptime_str = str(uptime).split(".")[0]
-                mem_mb = (proc.info["memory_info"].rss / (1024 * 1024)) if proc.info["memory_info"] else 0
+            create_dt = datetime.fromtimestamp(proc.info["create_time"], tz=timezone.utc)
+            uptime = datetime.now(timezone.utc) - create_dt
+            uptime_str = str(uptime).split(".")[0]
+            mem_mb = (proc.info["memory_info"].rss / (1024 * 1024)) if proc.info["memory_info"] else 0
 
-                all_procs.append({
-                    "pid": pid,
-                    "ppid": proc.info["ppid"],
-                    "name": proc.info["name"],
-                    "cmd": cmd_str,
-                    "started_at": create_dt.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                    "uptime": uptime_str,
-                    "cpu_pct": proc.info["cpu_percent"],
-                    "mem_mb": round(mem_mb, 1),
-                })
+            all_procs.append({
+                "pid": pid,
+                "ppid": proc.info["ppid"],
+                "name": proc.info["name"],
+                "cmd": " ".join(cmdline),
+                "cmdline": cmdline,
+                "cwd": cwd,
+                "is_entrypoint": is_entry,
+                "is_launcher": is_launcher,
+                "started_at": create_dt.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "uptime": uptime_str,
+                "cpu_pct": proc.info["cpu_percent"],
+                "mem_mb": round(mem_mb, 1),
+            })
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 
-    # Identify root execution instances:
-    # A launcher wrapper (bash, sh, zsh, dash, uv) is not the actual Python entrypoint.
-    # Collapse launcher wrappers only when they have child pipeline processes, and do not
-    # collapse distinct Python processes running under a launcher.
-    LAUNCHER_NAMES = {"bash", "sh", "zsh", "dash", "uv"}
-    proc_by_pid = {p["pid"]: p for p in all_procs}
     children_pids = {p["ppid"] for p in all_procs}
-
-    def _is_launcher(p):
-        name = (p.get("name") or "").lower()
-        first_token = p.get("cmd", "").split()[0].lower() if p.get("cmd") else ""
-        return name in LAUNCHER_NAMES or Path(first_token).name in LAUNCHER_NAMES
+    proc_by_pid = {p["pid"]: p for p in all_procs}
 
     root_instances = []
     for p in all_procs:
         ppid = p["ppid"]
         # If this process is a launcher that spawned child pipeline processes, omit the wrapper
-        if _is_launcher(p) and p["pid"] in children_pids:
+        if p.get("is_launcher") and p["pid"] in children_pids:
+            continue
+        # If this process is an actual entrypoint, it is always a root daemon instance
+        if p.get("is_entrypoint"):
+            root_instances.append(p)
             continue
         # If parent is an actual entrypoint (not a launcher), this process is a child worker
-        if ppid in proc_by_pid and not _is_launcher(proc_by_pid[ppid]):
+        if ppid in proc_by_pid and not proc_by_pid[ppid].get("is_launcher"):
             continue
         root_instances.append(p)
 
@@ -305,7 +371,7 @@ def render_report(root_instances: list[dict], all_procs: list[dict], disk_counts
             print(f"    - Root PID {p['pid']} | CPU: {p['cpu_pct']}% | MEM: {p['mem_mb']} MB | Up: {p['uptime']} | Cmd: {p['cmd'][:75]}")
     elif len(main_instances) == 1:
         p = main_instances[0]
-        print(f"  \033[92m[OK] Exactly 1 active daemon instance running:\033[0m")
+        print("  \033[92m[OK] Exactly 1 active daemon instance running:\033[0m")
         print(f"    - Root PID {p['pid']} | CPU: {p['cpu_pct']}% | MEM: {p['mem_mb']} MB | Up: {p['uptime']}")
         print(f"      Command: {p['cmd']}")
         child_pids = [cp['pid'] for cp in all_procs if cp['ppid'] == p['pid']]

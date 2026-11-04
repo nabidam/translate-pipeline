@@ -21,6 +21,7 @@ import logging
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
+from typing import Any
 
 import pymupdf
 
@@ -48,6 +49,19 @@ def sha256_file(path: str, bufsize: int = 1 << 20) -> str:
         while block := f.read(bufsize):
             h.update(block)
     return h.hexdigest()
+
+
+def _is_executor_lifecycle_error(executor: Any, exc: BaseException) -> bool:
+    """Return True if exc is an infrastructure lifecycle failure of executor."""
+    if isinstance(exc, BrokenProcessPool):
+        return True
+    if isinstance(exc, RuntimeError):
+        msg = str(exc).lower()
+        if "cannot schedule new futures after shutdown" in msg or "executor is shut down" in msg:
+            return True
+        if getattr(executor, "_shutdown", False) or getattr(executor, "_broken", False):
+            return True
+    return False
 
 
 class PdfIngesterWorker:
@@ -149,8 +163,8 @@ class PdfIngesterWorker:
             while not stop_event.is_set():
                 try:
                     n = self.ingest_new_pdfs(executor=executor)
-                except BrokenProcessPool as e:
-                    logger.error(f"Process pool broken ({e}); recreating pool")
+                except (BrokenProcessPool, RuntimeError) as e:
+                    logger.error(f"Process pool broken or unusable ({e}); recreating pool")
                     try:
                         executor.shutdown(wait=False)
                     except Exception:
@@ -217,9 +231,9 @@ class PdfIngesterWorker:
                 try:
                     self._ingest_one(rel_path, abs_path, domain, ex)
                     ingested += 1
-                except BrokenProcessPool:
-                    raise
                 except Exception as e:
+                    if _is_executor_lifecycle_error(ex, e):
+                        raise
                     logger.error(f"Failed to ingest {rel_path}: {e}")
                     try:
                         self._quarantine(
@@ -362,9 +376,9 @@ class PdfIngesterWorker:
                 chunks = executor.submit(
                     split_into_chunks, full_text, self.max_chars
                 ).result()
-        except BrokenProcessPool:
-            raise
         except Exception as e:
+            if _is_executor_lifecycle_error(executor, e):
+                raise
             self._quarantine(rel_path, sha, domain, page_count, f"split_error: {e}")
             return
         if not chunks:

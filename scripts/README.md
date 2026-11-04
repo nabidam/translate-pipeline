@@ -132,4 +132,3 @@ uv run python scripts/check_ingestion_health.py
 # Continuous live monitoring:
 uv run python scripts/check_ingestion_health.py --watch
 ```
-

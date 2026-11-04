@@ -1,7 +1,7 @@
 # Runbook: Ingestion Robustness, C0 Control SBD Resiliency, and Pipeline Monitoring
 
-Document status: **OPERATIONAL RUNBOOK & POST-MORTEM**  
-Applies to: `quick_pipeline` daemon, `hrms-wsl` production host, local development  
+Document status: **OPERATIONAL RUNBOOK & POST-MORTEM**<br/>
+Applies to: `quick_pipeline` daemon, `hrms-wsl` production host, local development<br/>
 Reference commits: `7087f76`, `38a6386`, `0f8a071`
 
 ---
