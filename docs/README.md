@@ -1,0 +1,54 @@
+# Documentation index
+
+Start with the root [README](../README.md) for setup, configuration, and the
+end-to-end pipeline overview. The documents below cover focused design and
+operations topics.
+
+## Operations
+
+- [OpenAI Codex CLI translation option](CODEX_TRANSLATION_OPTION.md):
+  per-chunk translation using Codex CLI, GPT-6 Luna, effort levels, proxy routing,
+  and canary runs.
+- [Ingestion and monitoring runbook](RUNBOOK_INGESTION_AND_MONITORING.md):
+  ingestion failure handling, monitoring commands, and the C0 control-character
+  incident.
+- [Production approval investigation runbook](PROD_APPROVAL_INVESTIGATION_RUNBOOK.md):
+  read-only investigation of approval rates and rejected chunks.
+- [Billing limit handling](BILLING_LIMIT_HANDLING.md): handling provider billing
+  limits and account availability.
+- [Source gate and preprocessing configuration](SOURCE_GATE_AND_PREPROCESS_CONFIG.md):
+  source-gate behavior and shared filter configuration.
+
+## Data and ingestion investigations
+
+- [Dataset catalog](DATASET_CATALOG.md): catalog structure and dataset metadata.
+- [Russian ingestion investigation](RUSSIAN_INGESTION_INVESTIGATION.md): findings
+  from Russian-language PDF ingestion.
+- [Russian E2E canary evaluation](RUSSIAN_E2E_CANARY_EVALUATION.md): results and
+  interpretation of the Russian end-to-end canary.
+
+## Design records
+
+- [Architecture](../ARCHITECTURE.md): system boundaries and technical contracts.
+- [Design](../DESIGN.md), [UX](../UX.md), and [Conventions](../CONVENTIONS.md):
+  project-level product and implementation guidance.
+- [Superpowers reference](superpowers/reference/README.md): design and plan
+  records for the catalog work.
+
+## Reviews
+
+Code review and readiness reports are historical snapshots. Their findings may
+have been addressed by later changes; check the current source and git history
+before treating a finding as still applicable.
+
+- [Recent changes review (Nov 2, 2026)](CODE_REVIEW_RECENT_CHANGES_2026-11-02.md)
+- [Recent changes review, round 2 (Nov 3, 2026)](CODE_REVIEW_RECENT_CHANGES_2026-11-03_ROUND_2.md)
+- [Russian multi-language review](CODE_REVIEW_RU_MULTI_LANGUAGE.md)
+- [Russian multi-language review, round 2](CODE_REVIEW_RU_MULTI_LANGUAGE_R2.md)
+- [Russian readiness review (Oct 24, 2026)](CODE_REVIEW_RU_READINESS_2026-10-24.md)
+
+## Specs and plans
+
+The [Superpowers specs](superpowers/specs/) and [plans](superpowers/plans/)
+contain dated design records. Use them as historical context; the current code
+and configuration define runtime behavior.

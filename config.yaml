@@ -55,6 +55,18 @@ source:
     interdisciplinary: "Interdisciplinary Domains"
 
 translate:
+  # Translation execution backend: 'batch' (default OpenAI Batch API) or 'codex' (per-chunk via OpenAI Codex CLI)
+  backend: batch # 'batch' | 'codex'
+  # Codex CLI configuration (used when backend is 'codex'):
+  codex:
+    model: gpt-6-luna
+    reasoning_effort: low # 'off' / 'none' (disabled) or 'low'
+    proxy: "http://127.0.0.1:10808" # HTTP/HTTPS proxy for Codex requests
+    bin_path: codex # CLI executable
+    timeout: 120
+    max_retries: 3
+    workers: 2 # concurrent chunk translation workers
+    batch_size: 50 # chunks locked per extraction cycle
   # LLM prompt configuration: parameterizes system prompts for the translation worker
   # (translate_batch.py / main.py) and pre-translation LLM approver (worker_approver.py).
   # Note: text-level ingestion gating and post-translation filtering thresholds

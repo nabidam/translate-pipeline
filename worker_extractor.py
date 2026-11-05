@@ -78,9 +78,24 @@ class ExtractorWorker:
         self.domain_limits = DomainLimitPolicy(db, cfg)
         self.postprocessor = TranslationPostprocessor(cfg, db)
         self.lock = threading.Lock()
+        self.backend = (cfg.get("backend") or cfg.get("method") or "batch").lower().strip()
+        self.codex_config = None
+        self.codex_translator = None
+        if self.backend == "codex":
+            from codex_translator import CodexConfig, CodexTranslator
+            self.codex_config = CodexConfig.from_dict(cfg.get("codex") or {})
+            self.codex_translator = CodexTranslator(
+                config=self.codex_config,
+                system_prompt=self.system_prompt,
+                math_protection=self.math_protection["enabled"],
+                contract_version=self.math_protection["contract_version"],
+                fail_key=self.cfg.get("fail_key", "__TRANSLATION_FAILED__"),
+            )
 
     def run_submission_cycle(self, today):
-        """Pulls pending chunks, extracts English text, builds a batch, and submits it."""
+        """Pulls pending chunks, extracts English text, builds a batch (or translates via Codex), and submits it."""
+        if self.backend == "codex":
+            return self._run_codex_cycle(today)
         logger.debug(f"Starting submission cycle for {today}")
 
         # Check active batches limit before doing anything else.
@@ -607,6 +622,260 @@ class ExtractorWorker:
                 os.remove(batch_path)
                 logger.debug(f"Cleaned up batch file: {batch_path}")
             return 0
+
+    def _run_codex_cycle(self, today):
+        """Pulls pending chunks, translates each chunk via OpenAI Codex CLI, and commits results."""
+        logger.debug(f"Starting Codex translation cycle for {today}")
+
+        blocked_domains = self.domain_limits.blocked_domains()
+        if blocked_domains:
+            logger.info(
+                "Codex translation skipping capped domains: %s", sorted(blocked_domains)
+            )
+
+        limit = self.codex_config.batch_size
+        reused_count = self._apply_completed_reuses(
+            limit=limit,
+            excluded_domains=blocked_domains,
+        )
+
+        chunks_dir = self.cfg.get("chunks_dir", "translate_chunks")
+        chunks = []
+        text_cache = {}
+        source_by_chunk_id = {}
+        completed_by_hash = {}
+        cached_records = []
+        cached_ids = []
+        waiting_chunks = []
+        missing_text_chunks = []
+        canonical_hashes = set()
+        locked_ids = set()
+
+        while len(chunks) < limit:
+            round_chunks = [
+                chunk
+                for chunk in self.db.lock_pending_chunks(
+                    limit=limit - len(chunks),
+                    excluded_domains=blocked_domains,
+                )
+                if chunk.id not in locked_ids
+            ]
+            if not round_chunks:
+                break
+            locked_ids.update(chunk.id for chunk in round_chunks)
+            logger.info(f"Locked {len(round_chunks)} chunks for Codex translation.")
+
+            for doc_id in {c.document_id for c in round_chunks}:
+                if doc_id not in text_cache:
+                    text_cache[doc_id] = load_chunk_texts(
+                        cache_path(chunks_dir, doc_id)
+                    )
+
+            for chunk in round_chunks:
+                chunk_list = text_cache.get(chunk.document_id, {}).get(
+                    chunk.corpus_id
+                )
+                if chunk_list and 0 <= chunk.chunk_idx < len(chunk_list):
+                    source_by_chunk_id[chunk.id] = chunk_list[chunk.chunk_idx]
+
+            round_hashes = {
+                en_dedup_hash(source_by_chunk_id[chunk.id])
+                for chunk in round_chunks
+                if source_by_chunk_id.get(chunk.id)
+            } - set(completed_by_hash)
+            if round_hashes:
+                with self.db.get_session() as session:
+                    for source_hash, fa_text in session.query(
+                        Chunk.source_hash, Chunk.fa_text
+                    ).filter(
+                        Chunk.status == ChunkStatus.DONE,
+                        Chunk.source_hash.in_(round_hashes),
+                        Chunk.fa_text.is_not(None),
+                        Chunk.fa_text != self.cfg.get("fail_key", "__TRANSLATION_FAILED__"),
+                    ):
+                        completed_by_hash.setdefault(source_hash, fa_text)
+
+            for chunk in round_chunks:
+                en_text = source_by_chunk_id.get(chunk.id)
+                if not en_text:
+                    logger.warning(
+                        f"Missing text for {chunk.corpus_id}:{chunk.chunk_idx}. Marking failed."
+                    )
+                    missing_text_chunks.append(chunk)
+                    continue
+                source_hash = en_dedup_hash(en_text)
+                cached_translation = completed_by_hash.get(source_hash)
+                if cached_translation:
+                    validation = validate_restored_candidate(
+                        en_text, cached_translation
+                    )
+                    if validation.accepted:
+                        cached_ids.append(chunk.id)
+                        cached_records.append(
+                            {
+                                "id": f"{chunk.document_id}:{chunk.chunk_idx}",
+                                "en": en_text,
+                                "fa": cached_translation,
+                                "domain": chunk.domain,
+                            }
+                        )
+                        logger.info(
+                            "%s",
+                            format_record(
+                                EventKey.TRANSLATION_REUSE_ACCEPTED,
+                                OutcomeLabel.ACCEPTED,
+                                chunk_id=chunk.id,
+                            ),
+                        )
+                        continue
+                    logger.warning(
+                        "%s",
+                        format_record(
+                            EventKey.TRANSLATION_REUSE_REJECTED,
+                            OutcomeLabel.REJECTED,
+                            chunk_id=chunk.id,
+                            reason="reuse_raw_math_mismatch",
+                        ),
+                    )
+                if source_hash in canonical_hashes:
+                    waiting_chunks.append(chunk)
+                else:
+                    canonical_hashes.add(source_hash)
+                    chunks.append(chunk)
+
+        if cached_ids:
+            with self.db.get_session() as session:
+                for chunk in session.query(Chunk).filter(Chunk.id.in_(cached_ids)):
+                    chunk.status = ChunkStatus.DONE
+                    chunk.fa_text = completed_by_hash[en_dedup_hash(source_by_chunk_id[chunk.id])]
+                    chunk.source_hash = en_dedup_hash(source_by_chunk_id[chunk.id])
+                session.commit()
+            self.postprocessor.process(cached_records)
+
+        if not chunks:
+            self._release_deferred_chunks(waiting_chunks, missing_text_chunks)
+            return reused_count + len(cached_records)
+
+        items_to_translate = [(c.id, source_by_chunk_id[c.id]) for c in chunks]
+        logger.info(
+            f"Translating {len(items_to_translate)} chunk(s) via Codex CLI "
+            f"(model={self.codex_config.model}, effort={self.codex_config.reasoning_effort}, "
+            f"workers={self.codex_config.workers})..."
+        )
+
+        results = self.codex_translator.translate_many(items_to_translate)
+        results_by_id = {r.chunk_id: r for r in results}
+
+        export_records = []
+        max_retries = self.cfg.get("max_chunk_retries", 3)
+        fail_key = self.cfg.get("fail_key", "__TRANSLATION_FAILED__")
+
+        waiting_by_hash = {}
+        for w in waiting_chunks:
+            h = en_dedup_hash(source_by_chunk_id[w.id])
+            waiting_by_hash.setdefault(h, []).append(w)
+
+        with self.db.get_session() as session:
+            all_target_ids = [c.id for c in chunks] + [w.id for w in waiting_chunks]
+            db_chunks = {
+                c.id: c
+                for c in session.query(Chunk).filter(Chunk.id.in_(all_target_ids)).all()
+            }
+
+            for chunk in chunks:
+                db_chunk = db_chunks.get(chunk.id)
+                if not db_chunk:
+                    continue
+                en_text = source_by_chunk_id[chunk.id]
+                source_hash = en_dedup_hash(en_text)
+                res = results_by_id.get(chunk.id)
+
+                if res and res.success and res.fa_text:
+                    db_chunk.status = ChunkStatus.DONE
+                    db_chunk.fa_text = res.fa_text
+                    db_chunk.source_hash = source_hash
+                    export_records.append({
+                        "id": f"{chunk.document_id}:{chunk.chunk_idx}",
+                        "en": en_text,
+                        "fa": res.fa_text,
+                        "domain": chunk.domain,
+                    })
+
+                    # Satisfy waiting duplicates in the same cycle
+                    for wait_chunk in waiting_by_hash.get(source_hash, []):
+                        db_wait = db_chunks.get(wait_chunk.id)
+                        if not db_wait:
+                            continue
+                        wait_en = source_by_chunk_id.get(wait_chunk.id)
+                        wait_val = (
+                            validate_restored_candidate(wait_en, res.fa_text)
+                            if wait_en
+                            else None
+                        )
+                        if wait_val and wait_val.accepted:
+                            db_wait.status = ChunkStatus.DONE
+                            db_wait.fa_text = res.fa_text
+                            db_wait.source_hash = source_hash
+                            export_records.append({
+                                "id": f"{wait_chunk.document_id}:{wait_chunk.chunk_idx}",
+                                "en": wait_en,
+                                "fa": res.fa_text,
+                                "domain": wait_chunk.domain,
+                            })
+                            logger.info(
+                                "%s",
+                                format_record(
+                                    EventKey.TRANSLATION_REUSE_ACCEPTED,
+                                    OutcomeLabel.ACCEPTED,
+                                    chunk_id=wait_chunk.id,
+                                ),
+                            )
+                        else:
+                            db_wait.status = ChunkStatus.PENDING
+                            logger.warning(
+                                "%s",
+                                format_record(
+                                    EventKey.TRANSLATION_REUSE_REJECTED,
+                                    OutcomeLabel.REJECTED,
+                                    chunk_id=wait_chunk.id,
+                                    reason="reuse_raw_math_mismatch",
+                                ),
+                            )
+                else:
+                    db_chunk.attempts += 1
+                    err_reason = res.error_reason if res else "translation_missing"
+                    if db_chunk.attempts > max_retries:
+                        db_chunk.status = ChunkStatus.FAILED
+                        db_chunk.fa_text = fail_key
+                        disposition = "terminal_failed"
+                    else:
+                        db_chunk.status = ChunkStatus.PENDING
+                        disposition = "retry_pending"
+
+                    logger.warning(
+                        "Codex translation rejected/failed for chunk %s (attempt=%d, reason=%s, disposition=%s)",
+                        chunk.id,
+                        db_chunk.attempts,
+                        err_reason,
+                        disposition,
+                    )
+                    for wait_chunk in waiting_by_hash.get(source_hash, []):
+                        db_wait = db_chunks.get(wait_chunk.id)
+                        if db_wait:
+                            db_wait.status = ChunkStatus.PENDING
+
+            session.commit()
+
+        if export_records:
+            try:
+                self.postprocessor.process(export_records)
+            except Exception:
+                logger.exception("Postprocess failed after saving Codex translations; translations remain in DB")
+
+        self._release_deferred_chunks([], missing_text_chunks)
+        completed_count = len(export_records) + len(cached_records) + reused_count
+        logger.info(f"Codex translation cycle finished: {completed_count} chunks completed/reused.")
+        return completed_count
 
     def _apply_completed_reuses(self, *, limit, excluded_domains):
         """Complete approved cache hits before reserving API request slots."""

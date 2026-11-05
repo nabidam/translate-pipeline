@@ -127,9 +127,15 @@ def main():
             f"abandoned {abandoned} orphaned PREPARED request(s)"
         )
 
-    logger.info("Building LLM accounts from config")
-    accounts = build_accounts(cfg["llm"])
-    logger.info(f"Built {len(accounts.clients)} LLM account(s)")
+    backend = (cfg.get("backend") or cfg.get("method") or "batch").lower().strip()
+    if backend == "codex":
+        from translate_accounts import Accounts, AccountPool
+        accounts = Accounts({}, AccountPool([]))
+        logger.info("Using OpenAI Codex CLI translation backend (per-chunk translation)")
+    else:
+        logger.info("Building LLM accounts from config")
+        accounts = build_accounts(cfg["llm"])
+        logger.info(f"Built {len(accounts.clients)} LLM account(s)")
 
     logger.info("Building system prompt")
     system_prompt = build_system_prompt(
@@ -252,7 +258,7 @@ def main():
             )
 
         # 4. Rate-limit rotation check
-        if accounts.pool.all_exhausted(today):
+        if backend != "codex" and accounts.pool.all_exhausted(today):
             if active_batches > 0:
                 logger.info(
                     f"Accounts exhausted but {active_batches} batches in flight, polling to drain."
