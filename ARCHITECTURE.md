@@ -17,8 +17,8 @@ This is an in-place extension. It keeps the flat Python repository, worker lifec
 | Persistence | PostgreSQL 16 through SQLAlchemy 2.x and psycopg 3 |
 | Durable manifest encoding | Canonical UTF-8 JSON stored as PostgreSQL `TEXT`; manifest fields are not queried independently |
 | TeX recognition | Existing `pylatexenc==2.10` behavior plus the project’s conservative delimiter scanner |
-| Provider | Existing OpenAI Batch API targeting `/v1/chat/completions` |
-| Provider client | Existing OpenAI Python SDK resolved by `uv.lock` |
+| Provider | Existing OpenAI Batch API targeting `/v1/chat/completions` (`backend: batch`) or OpenAI Codex CLI with GPT-6 Luna (`backend: codex`) |
+| Provider client | Existing OpenAI Python SDK (`batch`) and `codex exec` non-interactive CLI adapter (`codex`) |
 | Configuration | Existing YAML configuration plus environment-held secrets |
 | Operator output | Existing Python logging for S1; deterministic line-oriented stdout reports for S2/S3 |
 | Domain unit harness | `pytest>=8` plus Hypothesis state/property generation |
@@ -174,7 +174,19 @@ Own:
 
 It imports only the pure protection core, argument parsing, JSON reading, hashing, and report formatting. It does not import database managers, worker modules, dotenv, OpenAI, HTTP clients, or writable artifact helpers. It opens cache files read-only and never opens its own report file.
 
-### 4.8 Existing modules unchanged in responsibility
+### 4.8 `codex_translator.py` — per-chunk Codex execution adapter
+
+Own:
+
+- synchronous per-chunk non-batch translation execution via `codex exec`;
+- OpenAI model targeting (`gpt-6-luna`) and reasoning effort normalization (`off`/`none` -> `none`, `low` -> `low`);
+- outbound proxy configuration via process environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`);
+- read-only sandbox enforcement (`-s read-only --skip-git-repo-check --ephemeral`);
+- strict JSON schema enforcement via `--output-schema` and direct file extraction via `-o`;
+- math protection placeholder masking and byte-for-byte span restoration before committing;
+- bounded retries on transient errors and thread pool execution (`translate_many`).
+
+### 4.9 Existing modules unchanged in responsibility
 
 - `db_manager.py`: row locking and sessions.
 - `chunk_cache.py`: read existing raw chunk text.

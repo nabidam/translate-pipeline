@@ -104,9 +104,15 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `extraction_fallback.backend_options` | Options passed to that backend. |
 | | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — no OCR exists to recover it. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
-| `translate` | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
+| `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API) or `codex` (per-chunk via OpenAI Codex CLI). |
+| | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
 | | `target_language` | Target language code/name (`fa`, default `fa`). |
-| `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings. |
+| `translate.codex` | `model` | OpenAI model for Codex CLI (default `gpt-6-luna`). |
+| | `reasoning_effort` | Reasoning effort: `off`/`none` (disabled) or `low` (light reasoning). |
+| | `proxy` | HTTP/HTTPS proxy URL for Codex requests (default `http://127.0.0.1:10808`). |
+| | `bin_path` | Codex CLI executable path or name (default `codex`). |
+| | `workers`, `batch_size` | Concurrency and locked chunk batch size for the extraction cycle. |
+| `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings (used when `backend: batch`). |
 | | `api_key_envs` | Ordered env-var names; each is one account in the rotation pool. |
 | | `disabled_keys` | Keys blocked from **new** submissions (still poll their in-flight batches). |
 | | `proxy` / `proxy_env` | Optional outbound proxy for all accounts. |
@@ -182,6 +188,39 @@ raw spans or the durable manifest. With protection disabled, the established
 Only recognized literal TeX is protected. Compiled-PDF rendered equations that
 are not present as literal TeX cannot be reconstructed or guaranteed by this
 feature.
+
+### Per-Chunk Translation with OpenAI Codex CLI (`codex`)
+
+As an alternative to the asynchronous OpenAI Batch API (`backend: batch`), `quick_pipeline` can translate texts synchronously on a per-chunk basis using OpenAI's **Codex CLI** (`backend: codex`).
+
+Key capabilities:
+- **Model**: Uses OpenAI's `gpt-6-luna` (or other configured models).
+- **Reasoning Effort Control**: Supports `off`/`none` (disables reasoning tokens, `reasoning_output_tokens: 0`) and `low` (light reasoning).
+- **Outbound Proxy Routing**: Routes requests through the configured proxy (default: `http://127.0.0.1:10808`) via standard proxy environment variables.
+- **Account Auth**: Inherits active login credentials directly from `~/.codex/auth.json` on the host, without requiring standalone `OPENAI_API_KEY_*` environment secrets.
+- **Math Protection Compatibility**: Fully preserves literal TeX and mathematical formulas by masking spans (`__QP_MATH_*__`), verifying candidate output against the durable manifest, and byte-for-byte restoring equations into formal Persian.
+- **In-Flight Canonical Deduplication**: Chunks sharing identical source text within an extraction cycle only query Codex once, immediately fanning out the restored result to waiting duplicate chunks.
+
+To activate, set `translate.backend: codex` in `config.yaml`:
+
+```yaml
+translate:
+  backend: codex
+  codex:
+    model: gpt-6-luna
+    reasoning_effort: low  # 'off' / 'none' or 'low'
+    proxy: "http://127.0.0.1:10808"
+    workers: 2
+    batch_size: 50
+```
+
+To run the live canary evaluation:
+
+```bash
+uv run python scripts/codex_translation_canary.py --model gpt-6-luna --effort low --workers 2
+```
+
+See [OpenAI Codex CLI Translation Option](docs/CODEX_TRANSLATION_OPTION.md) for complete details.
 
 ### Reapproving chunks rejected by an older gate
 
