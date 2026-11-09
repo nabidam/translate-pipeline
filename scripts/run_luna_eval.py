@@ -136,15 +136,16 @@ def get_openai_client(
         proxy_override
         or llm_cfg.get("proxy")
         or (os.environ.get(llm_cfg["proxy_env"]) if llm_cfg.get("proxy_env") else None)
-        or cfg.get("codex", {}).get("proxy")
         or os.environ.get("HTTPS_PROXY")
         or os.environ.get("HTTP_PROXY")
-        or "http://127.0.0.1:10808"
+        or None
     )
 
     llm_copy = dict(llm_cfg)
     if proxy:
         llm_copy["proxy"] = proxy
+    elif "proxy" in llm_copy:
+        del llm_copy["proxy"]
 
     logger.info(
         f"Initializing OpenAI client using key '{selected_env}', base_url='{llm_copy.get('base_url', 'https://api.openai.com/v1')}', proxy='{proxy}'"
