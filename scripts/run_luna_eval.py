@@ -1,26 +1,37 @@
 #!/usr/bin/env python3
-"""Run translation evaluation on verified chunks using GPT-6 Luna (effort=off).
+"""Run translation evaluation on verified chunks using OpenAI Batch API with GPT-6 Luna (effort=off).
 
-Reads the verified candidate chunks from CSV (produced by select_eval_samples.py),
-translates them using OpenAI's model "gpt-6-luna" with reasoning effort disabled (effort=off),
-preserves mathematical notation via math protection, and outputs:
-  1. A results CSV: scripts/out/eval_results_gpt4o_vs_gpt6_luna.csv
-  2. A beautiful side-by-side manual evaluation HTML report:
-     scripts/out/eval_report_gpt4o_vs_gpt6_luna.html
-
-Supported Backends:
-  - 'codex' (default): Executes via OpenAI Codex CLI (`codex exec -m gpt-6-luna -c 'model_reasoning_effort="none"'`)
-  - 'direct_api': Executes via OpenAI Python SDK (`client.chat.completions.create` or `responses`)
+Mimics the pipeline's actual Batch API workflow:
+  1. Reads verified candidate chunks from scripts/out/eval_samples_candidate.csv.
+  2. Applies math protection masking (mp.mask) and constructs a 10-request JSONL batch file.
+  3. Uploads the batch file to OpenAI (/v1/files) and submits the batch job (/v1/batches)
+     using model "gpt-6-luna" and reasoning effort "none" (effort=off).
+  4. Saves durable batch state (batch_id, input_file_id, status, items, manifests)
+     to scripts/out/.luna_batch_state.json for crash resilience.
+  5. Polls OpenAI Batch API until completion with progress reporting and backoff.
+     - CRASH RECOVERY: If killed, interrupted, or restarted, the script detects the
+       in-flight batch state and automatically resumes polling/downloading without
+       re-submitting a duplicate batch.
+  6. Upon completion, downloads the output file, restores math protection tokens byte-for-byte,
+     saves the translations to scripts/out/eval_results_gpt4o_vs_gpt6_luna.csv,
+     and generates an interactive side-by-side comparison HTML report:
+     scripts/out/eval_report_gpt4o_vs_gpt6_luna.html.
 
 Usage:
-    # Run evaluation with default Codex CLI backend (effort=off):
+    # Default: Submits 10-request batch or resumes an existing in-flight batch:
     uv run python scripts/run_luna_eval.py
 
-    # Specify custom proxy, workers, or timeout:
-    uv run python scripts/run_luna_eval.py --workers 2 --timeout 150 --proxy http://127.0.0.1:10808
+    # Check status of in-flight batch without blocking:
+    uv run python scripts/run_luna_eval.py --status-only
 
-    # Use direct OpenAI API client (requires OPENAI_API_KEY):
-    uv run python scripts/run_luna_eval.py --backend direct_api
+    # Force creating and submitting a brand new batch (ignores prior state):
+    uv run python scripts/run_luna_eval.py --force-new
+
+    # Recover/wait for an explicit batch ID:
+    uv run python scripts/run_luna_eval.py --batch-id batch_abc123
+
+    # Adjust polling interval (in seconds):
+    uv run python scripts/run_luna_eval.py --poll-interval 20
 """
 
 from __future__ import annotations
@@ -41,11 +52,16 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
 from dotenv import load_dotenv
+import httpx
+import openai
+from openai import OpenAI
 import yaml
 
-from codex_translator import CodexConfig, CodexTranslator, map_reasoning_effort
+from codex_translator import map_reasoning_effort
 import math_protection as mp
-from translate_batch import build_system_prompt
+from translate_accounts import _make_client_for_env, resolve_key_envs
+from translate_batch import RESPONSE_FORMAT, build_system_prompt, with_api_retry
+from worker_syncer import _load_manifest_v1
 
 logging.basicConfig(
     level=logging.INFO,
@@ -54,8 +70,12 @@ logging.basicConfig(
 logger = logging.getLogger("run_luna_eval")
 
 DEFAULT_MODEL = "gpt-6-luna"
-DEFAULT_EFFORT = "off"  # mapped to 'none' in API
-DEFAULT_PROXY = "http://127.0.0.1:10808"
+DEFAULT_EFFORT = "off"  # maps to 'none' in API
+DEFAULT_STATE_FILE = os.path.join(REPO_ROOT, "scripts", "out", ".luna_batch_state.json")
+DEFAULT_BATCH_FILE = os.path.join(REPO_ROOT, "scripts", "out", "eval_batch_luna_10.jsonl")
+DEFAULT_CANDIDATE_CSV = os.path.join(REPO_ROOT, "scripts", "out", "eval_samples_candidate.csv")
+DEFAULT_RESULTS_CSV = os.path.join(REPO_ROOT, "scripts", "out", "eval_results_gpt4o_vs_gpt6_luna.csv")
+DEFAULT_REPORT_HTML = os.path.join(REPO_ROOT, "scripts", "out", "eval_report_gpt4o_vs_gpt6_luna.html")
 
 
 def _load_config(config_path: str) -> dict:
@@ -71,128 +91,346 @@ def _word_count(text: str) -> int:
     return len(re.findall(r"\w+", text))
 
 
-def run_translation_direct_api(
-    items: list[tuple[str, str]],
-    model: str,
-    system_prompt: str,
-    proxy: str | None,
-    api_key: str | None,
-    base_url: str | None,
-    timeout: float,
-    math_protection: bool = True,
-) -> list[dict]:
-    """Fallback translator using direct OpenAI Python SDK."""
-    import openai
-    import httpx
+def _save_state(state_path: str, data: dict) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(state_path)), exist_ok=True)
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
 
-    http_client = httpx.Client(proxy=proxy) if proxy else None
-    client = openai.OpenAI(
-        api_key=api_key or os.environ.get("OPENAI_API_KEY"),
-        base_url=base_url or "https://api.openai.com/v1",
-        http_client=http_client,
-        timeout=timeout,
+
+def _load_state(state_path: str) -> dict | None:
+    if os.path.exists(state_path):
+        try:
+            with open(state_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as exc:
+            logger.warning(f"Could not read state file {state_path}: {exc}")
+    return None
+
+
+def get_openai_client(
+    cfg: dict,
+    env_override: str | None = None,
+    proxy_override: str | None = None,
+) -> tuple[OpenAI, str]:
+    """Resolve an OpenAI client matching pipeline configuration and account rotation."""
+    llm_cfg = cfg.get("llm", {})
+    envs = resolve_key_envs(llm_cfg)
+    disabled = set(llm_cfg.get("disabled_keys", []))
+
+    if env_override:
+        selected_env = env_override
+    else:
+        active_envs = [e for e in envs if e not in disabled and os.environ.get(e)]
+        if not active_envs:
+            if os.environ.get("OPENAI_API_KEY"):
+                active_envs = ["OPENAI_API_KEY"]
+            elif any(os.environ.get(e) for e in envs):
+                active_envs = [e for e in envs if os.environ.get(e)]
+            else:
+                raise RuntimeError(
+                    f"No OpenAI API key found in environment! Checked: {envs} and OPENAI_API_KEY"
+                )
+        selected_env = active_envs[0]
+
+    proxy = (
+        proxy_override
+        or llm_cfg.get("proxy")
+        or (os.environ.get(llm_cfg["proxy_env"]) if llm_cfg.get("proxy_env") else None)
+        or cfg.get("codex", {}).get("proxy")
+        or os.environ.get("HTTPS_PROXY")
+        or os.environ.get("HTTP_PROXY")
+        or "http://127.0.0.1:10808"
     )
 
-    results = []
-    response_schema = {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "translation",
-            "strict": True,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "fa": {"type": "string"},
-                },
-                "required": ["fa"],
-                "additionalProperties": False,
-            },
-        },
-    }
+    llm_copy = dict(llm_cfg)
+    if proxy:
+        llm_copy["proxy"] = proxy
 
-    for chunk_id, source_text in items:
-        t0 = time.time()
-        manifest = None
-        masked_text = source_text
+    logger.info(
+        f"Initializing OpenAI client using key '{selected_env}', base_url='{llm_copy.get('base_url', 'https://api.openai.com/v1')}', proxy='{proxy}'"
+    )
+    client = _make_client_for_env(llm_copy, selected_env)
+    return client, selected_env
+
+
+def build_luna_batch_lines(
+    records: list[dict],
+    model: str,
+    effort: str,
+    system_prompt: str,
+    math_protection: bool = True,
+) -> tuple[list[dict], dict[str, str]]:
+    """Build Batch API request lines mimicking the pipeline's exact JSON contract."""
+    batch_lines = []
+    manifests: dict[str, str] = {}
+    reasoning_param = map_reasoning_effort(effort)
+
+    for r in records:
+        custom_id = str(r["id"])
+        source_text = r["source_text"]
+
         if math_protection:
             mask_res = mp.mask(source_text)
-            manifest = mask_res.manifest
             masked_text = mask_res.masked_text
+            manifest = mask_res.manifest
+            if manifest is not None:
+                manifests[custom_id] = manifest.to_json()
+        else:
+            masked_text = source_text
 
-        payload = {"target": masked_text}
-        if manifest:
+        payload: dict[str, Any] = {"target": masked_text}
+        if math_protection and custom_id in manifests:
             payload["math_contract_version"] = 1
 
+        body: dict[str, Any] = {
+            "model": model,
+            "temperature": 0,
+            "response_format": RESPONSE_FORMAT,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        payload,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                },
+            ],
+        }
+
+        # Reasoning effort: "none" for effort=off
+        if reasoning_param:
+            body["reasoning_effort"] = reasoning_param
+
+        batch_lines.append({
+            "custom_id": custom_id,
+            "method": "POST",
+            "url": "/v1/chat/completions",
+            "body": body,
+        })
+
+    return batch_lines, manifests
+
+
+def submit_batch_job(
+    client: OpenAI,
+    batch_lines: list[dict],
+    batch_file_path: str,
+) -> tuple[Any, Any]:
+    """Write lines to JSONL, upload to /v1/files, and create batch job via /v1/batches."""
+    os.makedirs(os.path.dirname(os.path.abspath(batch_file_path)), exist_ok=True)
+    with open(batch_file_path, "w", encoding="utf-8") as f:
+        for line in batch_lines:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+    logger.info(f"Uploading batch file ({len(batch_lines)} requests) to OpenAI...")
+    with open(batch_file_path, "rb") as fh:
+        input_file = with_api_retry(
+            lambda: client.files.create(file=fh, purpose="batch"),
+            "files.create payload upload",
+        )
+    logger.info(f"Uploaded batch file successfully: input_file_id={input_file.id}")
+
+    logger.info("Submitting batch job to OpenAI Batch API (/v1/chat/completions, 24h window)...")
+    batch_job = with_api_retry(
+        lambda: client.batches.create(
+            input_file_id=input_file.id,
+            endpoint="/v1/chat/completions",
+            completion_window="24h",
+        ),
+        "batches.create submission",
+    )
+    logger.info(f"Batch job created: id={batch_job.id}, status={batch_job.status}")
+    return input_file, batch_job
+
+
+def poll_batch_completion(
+    client: OpenAI,
+    batch_id: str,
+    state_file: str,
+    poll_interval: int = 15,
+) -> Any:
+    """Poll batch status until terminal state, updating state file on each cycle."""
+    logger.info(f"Beginning poll loop for batch {batch_id} (interval: {poll_interval}s)...")
+    t0 = time.time()
+
+    while True:
+        job = with_api_retry(
+            lambda: client.batches.retrieve(batch_id),
+            f"retrieve batch {batch_id}",
+        )
+        elapsed = round(time.time() - t0, 1)
+
+        counts = job.request_counts
+        total = counts.total if counts else 0
+        completed = counts.completed if counts else 0
+        failed = counts.failed if counts else 0
+
+        logger.info(
+            f"[{datetime.datetime.now().strftime('%H:%M:%S')}] Batch {batch_id} status: {job.status} "
+            f"(progress: {completed}/{total} completed, {failed} failed) | Elapsed: {elapsed}s"
+        )
+
+        # Update persistent state
+        state = _load_state(state_file) or {}
+        state["status"] = job.status
+        state["output_file_id"] = getattr(job, "output_file_id", None)
+        state["error_file_id"] = getattr(job, "error_file_id", None)
+        state["last_polled_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        state["completed_count"] = completed
+        state["failed_count"] = failed
+        _save_state(state_file, state)
+
+        if job.status == "completed":
+            logger.info(f"Batch {batch_id} COMPLETED successfully on OpenAI!")
+            return job
+        elif job.status in ("failed", "expired", "cancelled"):
+            logger.error(f"Batch {batch_id} terminated with status: {job.status}")
+            if getattr(job, "error_file_id", None):
+                try:
+                    err_text = client.files.content(job.error_file_id).text
+                    logger.error(f"Batch error details:\n{err_text}")
+                except Exception:
+                    pass
+            raise RuntimeError(f"Batch job failed on OpenAI with status: '{job.status}'")
+
+        time.sleep(poll_interval)
+
+
+def process_batch_results(
+    client: OpenAI,
+    job: Any,
+    records: list[dict],
+    manifests: dict[str, str],
+    fail_key: str = "__TRANSLATION_FAILED__",
+) -> list[dict]:
+    """Download output file, unmask math tokens byte-for-byte, and build evaluation records."""
+    if not job.output_file_id:
+        raise RuntimeError(f"Batch {job.id} has no output_file_id!")
+
+    logger.info(f"Downloading results file: {job.output_file_id}...")
+    output_content = with_api_retry(
+        lambda: client.files.content(job.output_file_id).text,
+        f"download output {job.output_file_id}",
+    )
+
+    outputs_by_custom_id: dict[str, dict] = {}
+    for line in output_content.splitlines():
+        line = line.strip()
+        if not line:
+            continue
         try:
-            # When reasoning effort is off/none, we pass reasoning_effort="none"
-            kwargs: dict[str, Any] = {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                ],
-                "response_format": response_schema,
-                "temperature": 0,
-            }
-            # Attempt to set reasoning_effort if supported by the endpoint
-            try:
-                resp = client.chat.completions.create(**kwargs, reasoning_effort="none")
-            except Exception:
-                resp = client.chat.completions.create(**kwargs)
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        cid = obj.get("custom_id")
+        if cid:
+            outputs_by_custom_id[cid] = obj
 
-            raw_fa = None
-            choice_content = resp.choices[0].message.content or ""
-            try:
-                raw_fa = json.loads(choice_content).get("fa", "")
-            except Exception:
-                raw_fa = choice_content
-
-            fa_text = raw_fa
-            if manifest and raw_fa:
-                fa_text = mp.restore(raw_fa, manifest)
-
-            usage = resp.usage
-            tokens = {
-                "prompt": usage.prompt_tokens if usage else 0,
-                "completion": usage.completion_tokens if usage else 0,
-                "reasoning": getattr(usage, "completion_tokens_details", {}).get("reasoning_tokens", 0) if usage else 0,
-            }
-
-            results.append({
-                "chunk_id": chunk_id,
-                "source_text": source_text,
-                "fa_text": fa_text,
-                "success": bool(fa_text),
-                "error_reason": None if fa_text else "empty_fa",
-                "tokens": tokens,
-                "duration_sec": round(time.time() - t0, 3),
-            })
+    # Also check error file if present
+    errors_by_custom_id: dict[str, str] = {}
+    if getattr(job, "error_file_id", None):
+        try:
+            err_content = client.files.content(job.error_file_id).text
+            for line in err_content.splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    err_obj = json.loads(line)
+                    cid = err_obj.get("custom_id")
+                    if cid:
+                        errors_by_custom_id[cid] = str(err_obj.get("error", "batch_item_error"))
+                except Exception:
+                    pass
         except Exception as exc:
-            results.append({
-                "chunk_id": chunk_id,
-                "source_text": source_text,
-                "fa_text": None,
-                "success": False,
-                "error_reason": str(exc),
-                "tokens": {"prompt": 0, "completion": 0, "reasoning": 0},
-                "duration_sec": round(time.time() - t0, 3),
-            })
+            logger.warning(f"Failed to read error file: {exc}")
 
-    return results
+    eval_records = []
+    for r in records:
+        cid = str(r["id"])
+        out_obj = outputs_by_custom_id.get(cid)
+        err_msg = errors_by_custom_id.get(cid)
+
+        fa_text: str | None = None
+        raw_fa: str | None = None
+        success = False
+        tokens = {"prompt": 0, "completion": 0, "reasoning": 0}
+
+        if out_obj and not err_msg:
+            resp = out_obj.get("response")
+            if resp and resp.get("status_code") == 200:
+                body = resp.get("body", {})
+                choices = body.get("choices", [])
+                if choices:
+                    content_str = choices[0].get("message", {}).get("content", "")
+                    try:
+                        parsed = json.loads(content_str)
+                        raw_fa = parsed.get("fa", "")
+                    except Exception:
+                        raw_fa = content_str
+
+                    if raw_fa:
+                        raw_fa = raw_fa.replace("\x00", "")
+                        # Restore math if protected manifest exists
+                        if cid in manifests:
+                            try:
+                                manifest_obj = _load_manifest_v1(manifests[cid])
+                                fa_text = mp.restore(raw_fa, manifest_obj)
+                            except Exception as exc:
+                                logger.warning(f"Math restoration failed for {cid}: {exc}")
+                                fa_text = raw_fa
+                        else:
+                            fa_text = raw_fa
+
+                        success = bool(fa_text and fa_text != fail_key)
+
+                usage = body.get("usage", {})
+                tokens = {
+                    "prompt": usage.get("prompt_tokens", 0),
+                    "completion": usage.get("completion_tokens", 0),
+                    "reasoning": usage.get("completion_tokens_details", {}).get("reasoning_tokens", 0),
+                }
+            else:
+                err_msg = f"HTTP {resp.get('status_code') if resp else 'NoResponse'}"
+
+        source_words = _word_count(r["source_text"])
+        gpt4o_chars = len(r.get("gpt4o_mini_translation") or "")
+        luna_chars = len(fa_text or "")
+
+        eval_records.append({
+            "id": cid,
+            "chunk_id": r.get("chunk_id", ""),
+            "document_id": r.get("document_id", ""),
+            "chunk_idx": r.get("chunk_idx", ""),
+            "domain": r.get("domain", "General"),
+            "source_text": r["source_text"],
+            "gpt4o_mini_translation": r.get("gpt4o_mini_translation", ""),
+            "gpt6_luna_translation": fa_text or "",
+            "luna_success": success,
+            "luna_error": err_msg or ("empty_translation" if not success else ""),
+            "luna_duration_sec": 0.0,
+            "luna_prompt_tokens": tokens["prompt"],
+            "luna_completion_tokens": tokens["completion"],
+            "luna_reasoning_tokens": tokens["reasoning"],
+            "source_words": source_words,
+            "gpt4o_chars": gpt4o_chars,
+            "luna_chars": luna_chars,
+            "char_diff": luna_chars - gpt4o_chars,
+        })
+
+    return eval_records
 
 
 def generate_comparison_html(
     eval_records: list[dict],
     out_html: str,
-    csv_path: str,
     meta: dict[str, Any],
 ) -> None:
     """Generate a side-by-side human evaluation HTML dashboard."""
     os.makedirs(os.path.dirname(os.path.abspath(out_html)), exist_ok=True)
 
     items_html = []
-    total_luna_duration = sum(r.get("luna_duration_sec", 0.0) for r in eval_records)
-    avg_luna_duration = total_luna_duration / len(eval_records) if eval_records else 0.0
     total_prompt_tok = sum(r.get("luna_prompt_tokens", 0) for r in eval_records)
     total_completion_tok = sum(r.get("luna_completion_tokens", 0) for r in eval_records)
     total_reasoning_tok = sum(r.get("luna_reasoning_tokens", 0) for r in eval_records)
@@ -213,14 +451,12 @@ def generate_comparison_html(
         diff_badge = f"+{char_diff}" if char_diff > 0 else f"{char_diff}"
         diff_class = "diff-pos" if char_diff > 0 else ("diff-neg" if char_diff < 0 else "diff-zero")
 
-        luna_duration = r.get("luna_duration_sec", 0.0)
         p_tok = r.get("luna_prompt_tokens", 0)
         c_tok = r.get("luna_completion_tokens", 0)
         r_tok = r.get("luna_reasoning_tokens", 0)
         luna_success = r.get("luna_success", False)
         luna_error = html.escape(str(r.get("luna_error") or ""))
 
-        # Highlight math tokens
         def _hl_math(raw: str) -> str:
             escaped = html.escape(raw)
             return re.sub(
@@ -231,7 +467,7 @@ def generate_comparison_html(
 
         src_hl = _hl_math(src_text)
         gpt4o_hl = _hl_math(gpt4o_text)
-        luna_hl = _hl_math(luna_text) if luna_success else f'<span class="error-msg">Translation Error: {luna_error}</span>'
+        luna_hl = _hl_math(luna_text) if luna_success else f'<span class="error-msg">Batch Error: {luna_error}</span>'
 
         status_badge = (
             '<span class="badge badge-success">Luna OK</span>'
@@ -250,7 +486,6 @@ def generate_comparison_html(
                 </div>
                 <div class="header-telemetry">
                     <span>Source: <strong>{src_words}</strong> words</span>
-                    <span>Luna Time: <strong>{luna_duration:.2f}s</strong></span>
                     <span>Luna Tokens: <code>in={p_tok}</code> <code>out={c_tok}</code> <code>reason={r_tok}</code></span>
                     <span>Length Delta: <span class="delta-badge {diff_class}">{diff_badge} chars</span></span>
                 </div>
@@ -278,7 +513,7 @@ def generate_comparison_html(
                 <!-- Column 3: GPT-6 Luna -->
                 <div class="grid-col col-evaluated">
                     <div class="col-header">
-                        <div class="col-title"><span class="icon">🟣</span> gpt-6-luna (effort=off)</div>
+                        <div class="col-title"><span class="icon">🟣</span> gpt-6-luna (effort=off, Batch API)</div>
                         <div class="col-meta">{luna_chars} chars</div>
                     </div>
                     <div class="col-content rtl-text">{luna_hl}</div>
@@ -304,7 +539,7 @@ def generate_comparison_html(
 
                 <div class="toolbar-notes">
                     <input type="text" class="notes-input" id="notes-{idx}"
-                           placeholder="Reviewer notes (e.g. terminology fluency, formula preservation, missed words...)"
+                           placeholder="Reviewer notes (e.g. terminology fluency, formula preservation, omissions...)"
                            onchange="saveNote({idx})">
                 </div>
             </div>
@@ -313,13 +548,14 @@ def generate_comparison_html(
         items_html.append(card)
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    batch_id_str = html.escape(str(meta.get("batch_id", "N/A")))
 
     html_page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Model Evaluation: gpt-4o-mini vs gpt-6-luna (effort=off)</title>
+    <title>Model Evaluation: gpt-4o-mini vs gpt-6-luna (effort=off, Batch API)</title>
     <style>
         :root {{
             --bg-page: #f1f5f9;
@@ -359,7 +595,6 @@ def generate_comparison_html(
             margin: 0 auto;
         }}
 
-        /* Header & Dashboard */
         header.dashboard-header {{
             background: var(--surface);
             border: 1px solid var(--border);
@@ -422,7 +657,6 @@ def generate_comparison_html(
             margin-top: 4px;
         }}
 
-        /* Live Scoreboard Bar */
         .scoreboard-panel {{
             background: #fdfdfd;
             border: 2px dashed #cbd5e1;
@@ -501,7 +735,6 @@ def generate_comparison_html(
             background: #1d4ed8;
         }}
 
-        /* Evaluation Cards */
         .eval-card {{
             background: var(--surface);
             border: 1px solid var(--border);
@@ -618,7 +851,6 @@ def generate_comparison_html(
             color: #475569;
         }}
 
-        /* 3-Column Grid */
         .comparison-grid {{
             display: grid;
             grid-template-columns: 1fr 1fr 1fr;
@@ -723,7 +955,6 @@ def generate_comparison_html(
             font-style: italic;
         }}
 
-        /* Evaluation Toolbar */
         .eval-toolbar {{
             background: #f8fafc;
             padding: 14px 24px;
@@ -833,7 +1064,7 @@ def generate_comparison_html(
                 <div class="kpi-card">
                     <div class="kpi-label">Evaluated Model</div>
                     <div class="kpi-value" style="color: var(--luna-color); font-size: 1.25rem;">gpt-6-luna</div>
-                    <div class="kpi-subtext">Reasoning Effort: <strong>off (none)</strong></div>
+                    <div class="kpi-subtext">Batch API | Reasoning: <strong>off (none)</strong></div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-label">Baseline Model</div>
@@ -841,9 +1072,9 @@ def generate_comparison_html(
                     <div class="kpi-subtext">Production Accepted Translations</div>
                 </div>
                 <div class="kpi-card">
-                    <div class="kpi-label">Luna Avg Latency</div>
-                    <div class="kpi-value">{avg_luna_duration:.2f}s</div>
-                    <div class="kpi-subtext">Total time: {total_luna_duration:.1f}s</div>
+                    <div class="kpi-label">OpenAI Batch ID</div>
+                    <div class="kpi-value" style="font-size: 1.05rem; word-break: break-all;"><code>{batch_id_str}</code></div>
+                    <div class="kpi-subtext">Status: COMPLETED</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-label">Luna Tokens</div>
@@ -872,7 +1103,7 @@ def generate_comparison_html(
         </main>
 
         <footer class="report-footer">
-            Translations evaluated by <code>scripts/run_luna_eval.py</code> | quick_pipeline / ru_papers_pipeline
+            Translations evaluated via OpenAI Batch API (<code>scripts/run_luna_eval.py</code>) | quick_pipeline / ru_papers_pipeline
         </footer>
     </div>
 
@@ -906,7 +1137,6 @@ def generate_comparison_html(
                 else if (v === 'gpt6_luna') countLuna++;
                 if (v) evaluated++;
 
-                // Update card styles
                 const card = document.getElementById("card-" + i);
                 if (card) {{
                     card.classList.remove("voted-gpt4o", "voted-tie", "voted-luna");
@@ -937,7 +1167,7 @@ def generate_comparison_html(
         function setVerdict(itemIdx, verdict) {{
             const state = loadSavedState();
             if (state.verdicts[itemIdx] === verdict) {{
-                delete state.verdicts[itemIdx]; // toggle off
+                delete state.verdicts[itemIdx];
             }} else {{
                 state.verdicts[itemIdx] = verdict;
             }}
@@ -990,8 +1220,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--input-csv",
-        default=os.path.join(REPO_ROOT, "scripts", "out", "eval_samples_candidate.csv"),
-        help="Input CSV containing verified chunks (from select_eval_samples.py)",
+        default=DEFAULT_CANDIDATE_CSV,
+        help=f"Input CSV containing verified chunks (default: {DEFAULT_CANDIDATE_CSV})",
     )
     parser.add_argument(
         "--config",
@@ -999,25 +1229,29 @@ def main():
         help="Path to pipeline config.yaml (default: config.yaml)",
     )
     parser.add_argument(
+        "--batch-file",
+        default=DEFAULT_BATCH_FILE,
+        help=f"JSONL batch file path (default: {DEFAULT_BATCH_FILE})",
+    )
+    parser.add_argument(
+        "--state-file",
+        default=DEFAULT_STATE_FILE,
+        help=f"Persistent state file for crash recovery (default: {DEFAULT_STATE_FILE})",
+    )
+    parser.add_argument(
         "--out-csv",
-        default=os.path.join(REPO_ROOT, "scripts", "out", "eval_results_gpt4o_vs_gpt6_luna.csv"),
-        help="Output CSV path for comparison results",
+        default=DEFAULT_RESULTS_CSV,
+        help=f"Output CSV path for comparison results (default: {DEFAULT_RESULTS_CSV})",
     )
     parser.add_argument(
         "--out-html",
-        default=os.path.join(REPO_ROOT, "scripts", "out", "eval_report_gpt4o_vs_gpt6_luna.html"),
-        help="Output HTML path for manual evaluation report",
-    )
-    parser.add_argument(
-        "--backend",
-        choices=["codex", "direct_api"],
-        default="codex",
-        help="Backend translator: 'codex' (via OpenAI Codex CLI) or 'direct_api' (via OpenAI API SDK)",
+        default=DEFAULT_REPORT_HTML,
+        help=f"Output HTML path for manual evaluation report (default: {DEFAULT_REPORT_HTML})",
     )
     parser.add_argument(
         "--model",
         default=DEFAULT_MODEL,
-        help=f"Model name for evaluation (default: {DEFAULT_MODEL})",
+        help=f"OpenAI model for evaluation (default: {DEFAULT_MODEL})",
     )
     parser.add_argument(
         "--effort",
@@ -1027,19 +1261,13 @@ def main():
     parser.add_argument(
         "--proxy",
         default=None,
-        help="HTTP/HTTPS proxy URL (defaults to config or http://127.0.0.1:10808)",
+        help="HTTP/HTTPS proxy URL override",
     )
     parser.add_argument(
-        "--workers",
+        "--poll-interval",
         type=int,
-        default=2,
-        help="Concurrent workers for chunk translation (default: 2)",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=120.0,
-        help="Per-chunk timeout in seconds (default: 120.0)",
+        default=15,
+        help="Seconds between batch status polling checks (default: 15)",
     )
     parser.add_argument(
         "--source-lang",
@@ -1051,147 +1279,142 @@ def main():
         action="store_true",
         help="Disable formula masking/protection",
     )
+    parser.add_argument(
+        "--force-new",
+        action="store_true",
+        help="Ignore any existing batch recovery state and create a new batch",
+    )
+    parser.add_argument(
+        "--batch-id",
+        default=None,
+        help="Explicit OpenAI batch ID to recover and poll",
+    )
+    parser.add_argument(
+        "--status-only",
+        action="store_true",
+        help="Check current status of the active batch and exit immediately",
+    )
     args = parser.parse_args()
 
     load_dotenv()
     cfg = _load_config(args.config).get("translate", {})
-    codex_cfg_raw = cfg.get("codex", {})
-
-    proxy = (
-        args.proxy
-        or codex_cfg_raw.get("proxy")
-        or cfg.get("llm", {}).get("proxy")
-        or os.environ.get("HTTPS_PROXY")
-        or os.environ.get("HTTP_PROXY")
-        or DEFAULT_PROXY
-    )
     source_lang = args.source_lang or cfg.get("source_language", "ru")
     fail_key = cfg.get("fail_key", "__TRANSLATION_FAILED__")
 
-    if not os.path.exists(args.input_csv):
-        print(f"[error] Verified candidate CSV not found: {args.input_csv}", file=sys.stderr)
-        print("Please run scripts/select_eval_samples.py first to choose chunks.", file=sys.stderr)
-        return 1
+    # 1. Check for Crash Recovery State
+    saved_state = _load_state(args.state_file)
+    active_batch_id = args.batch_id or (saved_state.get("batch_id") if (saved_state and not args.force_new) else None)
+    is_resuming = bool(active_batch_id and not args.force_new)
 
-    # Load verified candidate chunks
-    records = []
-    with open(args.input_csv, "r", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            records.append(row)
+    if is_resuming:
+        logger.info("=" * 75)
+        logger.info(f"CRASH RECOVERY: Found active batch state for id='{active_batch_id}'")
+        logger.info(f"Status from state: {saved_state.get('status', 'unknown')}")
+        logger.info(f"Submitted at: {saved_state.get('created_at', 'unknown')}")
+        logger.info("Resuming batch monitoring without re-submitting duplicate requests.")
+        logger.info("=" * 75)
 
-    if not records:
-        print(f"[error] No rows found in {args.input_csv}", file=sys.stderr)
-        return 1
+        saved_env = saved_state.get("env_key")
+        client, selected_env = get_openai_client(cfg, env_override=saved_env, proxy_override=args.proxy)
+        records = saved_state.get("records") or []
+        manifests = saved_state.get("manifests") or {}
 
-    print("=" * 75)
-    print("Run Model Evaluation: gpt-4o-mini vs gpt-6-luna (effort=off)")
-    print(f"Candidate Count : {len(records)} chunks")
-    print(f"Backend         : {args.backend}")
-    print(f"Model           : {args.model}")
-    print(f"Reasoning Effort: {args.effort} (mapped to '{map_reasoning_effort(args.effort)}')")
-    print(f"Proxy           : {proxy}")
-    print(f"Math Protection : {not args.no_math_protection}")
-    print(f"Source Language : {source_lang}")
-    print("=" * 75)
+        if not records and os.path.exists(args.input_csv):
+            with open(args.input_csv, "r", encoding="utf-8") as f:
+                records = list(csv.DictReader(f))
 
-    system_prompt = build_system_prompt(
-        fail_key=fail_key,
-        math_contract_version=1 if not args.no_math_protection else None,
-        source_language=source_lang,
+        batch_id = active_batch_id
+
+    else:
+        # Load verified candidate chunks from CSV
+        if not os.path.exists(args.input_csv):
+            print(f"[error] Verified candidate CSV not found: {args.input_csv}", file=sys.stderr)
+            print("Please run scripts/select_eval_samples.py first to choose chunks.", file=sys.stderr)
+            return 1
+
+        records = []
+        with open(args.input_csv, "r", encoding="utf-8") as f:
+            records = list(csv.DictReader(f))
+
+        if not records:
+            print(f"[error] No rows found in {args.input_csv}", file=sys.stderr)
+            return 1
+
+        client, selected_env = get_openai_client(cfg, proxy_override=args.proxy)
+
+        print("=" * 75)
+        print("Submit OpenAI Batch API Translation Evaluation")
+        print(f"Chunks Count    : {len(records)} chunks")
+        print(f"Model           : {args.model}")
+        print(f"Reasoning Effort: {args.effort} (mapped to '{map_reasoning_effort(args.effort)}')")
+        print(f"Account Env     : {selected_env}")
+        print(f"Math Protection : {not args.no_math_protection}")
+        print(f"Source Language : {source_lang}")
+        print("=" * 75)
+
+        system_prompt = build_system_prompt(
+            fail_key=fail_key,
+            math_contract_version=1 if not args.no_math_protection else None,
+            source_language=source_lang,
+        )
+
+        batch_lines, manifests = build_luna_batch_lines(
+            records=records,
+            model=args.model,
+            effort=args.effort,
+            system_prompt=system_prompt,
+            math_protection=not args.no_math_protection,
+        )
+
+        input_file, batch_job = submit_batch_job(
+            client=client,
+            batch_lines=batch_lines,
+            batch_file_path=args.batch_file,
+        )
+
+        batch_id = batch_job.id
+
+        # Save durable recovery state immediately
+        initial_state = {
+            "batch_id": batch_id,
+            "input_file_id": input_file.id,
+            "output_file_id": None,
+            "error_file_id": None,
+            "status": batch_job.status,
+            "env_key": selected_env,
+            "model": args.model,
+            "effort": args.effort,
+            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "batch_file": args.batch_file,
+            "records": records,
+            "manifests": manifests,
+        }
+        _save_state(args.state_file, initial_state)
+        logger.info(f"Durable batch state saved to: {args.state_file}")
+
+    if args.status_only:
+        job = client.batches.retrieve(batch_id)
+        print(f"Batch {batch_id} status: {job.status}")
+        return 0
+
+    # 2. Wait / Poll for Completion
+    completed_job = poll_batch_completion(
+        client=client,
+        batch_id=batch_id,
+        state_file=args.state_file,
+        poll_interval=args.poll_interval,
     )
 
-    items_to_translate = [(r["id"], r["source_text"]) for r in records]
+    # 3. Process Output Results
+    eval_records = process_batch_results(
+        client=client,
+        job=completed_job,
+        records=records,
+        manifests=manifests,
+        fail_key=fail_key,
+    )
 
-    t_start = time.time()
-    if args.backend == "codex":
-        codex_config = CodexConfig(
-            model=args.model,
-            reasoning_effort=args.effort,
-            proxy=proxy,
-            timeout=args.timeout,
-            workers=args.workers,
-            max_retries=2,
-        )
-        translator = CodexTranslator(
-            config=codex_config,
-            system_prompt=system_prompt,
-            math_protection=not args.no_math_protection,
-            contract_version=1,
-            fail_key=fail_key,
-        )
-        luna_results = translator.translate_many(items_to_translate)
-        results_by_id = {str(r.chunk_id): r for r in luna_results}
-    else:
-        direct_results = run_translation_direct_api(
-            items=items_to_translate,
-            model=args.model,
-            system_prompt=system_prompt,
-            proxy=proxy,
-            api_key=os.environ.get("OPENAI_API_KEY"),
-            base_url=cfg.get("llm", {}).get("base_url"),
-            timeout=args.timeout,
-            math_protection=not args.no_math_protection,
-        )
-        results_by_id = {str(r["chunk_id"]): r for r in direct_results}
-
-    total_wall_sec = time.time() - t_start
-
-    # Merge results
-    eval_records = []
-    for r in records:
-        cid = str(r["id"])
-        res = results_by_id.get(cid)
-
-        if hasattr(res, "success"):  # CodexTranslationResult
-            success = res.success
-            fa_luna = res.fa_text or ""
-            error_reason = res.error_reason or ""
-            duration_sec = res.duration_sec
-            tokens = res.tokens
-        elif isinstance(res, dict):  # dict from run_translation_direct_api
-            success = res.get("success", False)
-            fa_luna = res.get("fa_text") or ""
-            error_reason = res.get("error_reason") or ""
-            duration_sec = res.get("duration_sec", 0.0)
-            tokens = res.get("tokens", {})
-        else:
-            success = False
-            fa_luna = ""
-            error_reason = "missing_result"
-            duration_sec = 0.0
-            tokens = {}
-
-        p_tok = tokens.get("prompt", 0)
-        c_tok = tokens.get("completion", 0)
-        r_tok = tokens.get("reasoning", 0)
-
-        source_words = _word_count(r["source_text"])
-        gpt4o_chars = len(r.get("gpt4o_mini_translation") or "")
-        luna_chars = len(fa_luna)
-
-        eval_records.append({
-            "id": cid,
-            "chunk_id": r.get("chunk_id", ""),
-            "document_id": r.get("document_id", ""),
-            "chunk_idx": r.get("chunk_idx", ""),
-            "domain": r.get("domain", "General"),
-            "source_text": r["source_text"],
-            "gpt4o_mini_translation": r.get("gpt4o_mini_translation", ""),
-            "gpt6_luna_translation": fa_luna,
-            "luna_success": success,
-            "luna_error": error_reason,
-            "luna_duration_sec": duration_sec,
-            "luna_prompt_tokens": p_tok,
-            "luna_completion_tokens": c_tok,
-            "luna_reasoning_tokens": r_tok,
-            "source_words": source_words,
-            "gpt4o_chars": gpt4o_chars,
-            "luna_chars": luna_chars,
-            "char_diff": luna_chars - gpt4o_chars,
-        })
-
-    # Save to CSV
+    # 4. Save Results to CSV
     os.makedirs(os.path.dirname(os.path.abspath(args.out_csv)), exist_ok=True)
     fieldnames = [
         "id",
@@ -1218,32 +1441,38 @@ def main():
         writer.writeheader()
         for rec in eval_records:
             writer.writerow(rec)
-    print(f"[output] Evaluation results CSV written to: {args.out_csv}")
+    logger.info(f"Evaluation results CSV written to: {args.out_csv}")
 
-    # Generate HTML Comparison Report
+    # 5. Generate Side-by-Side Comparison HTML Report
     meta = {
+        "batch_id": batch_id,
         "model": args.model,
         "effort": args.effort,
-        "backend": args.backend,
-        "wall_time": total_wall_sec,
+        "account_env": selected_env,
     }
     generate_comparison_html(
         eval_records=eval_records,
         out_html=args.out_html,
-        csv_path=args.out_csv,
         meta=meta,
     )
-    print(f"[output] Comparison HTML report written to: {args.out_html}")
+    logger.info(f"Comparison HTML report written to: {args.out_html}")
+
+    # 6. Mark State as Done
+    final_state = _load_state(args.state_file) or {}
+    final_state["status"] = "completed"
+    final_state["completed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    _save_state(args.state_file, final_state)
 
     success_count = sum(1 for r in eval_records if r["luna_success"])
     print("\n" + "=" * 75)
-    print("EVALUATION RUN COMPLETE")
+    print("BATCH EVALUATION COMPLETE")
+    print(f"Batch ID         : {batch_id}")
     print(f"Chunks Processed : {len(eval_records)}")
     print(f"Luna Success     : {success_count}/{len(eval_records)} ({success_count / len(eval_records) * 100:.1f}%)")
-    print(f"Total Wall Clock : {total_wall_sec:.2f}s")
+    print(f"CSV Output       : {args.out_csv}")
+    print(f"HTML Report      : {args.out_html}")
     print("=" * 75)
-    print("\nNext Action:")
-    print(f"  Open the HTML comparison report in your browser to evaluate translations manually:")
+    print("\nOpen the HTML report in your browser to evaluate translations manually:")
     print(f"  file://{os.path.abspath(args.out_html)}\n")
 
     return 0
