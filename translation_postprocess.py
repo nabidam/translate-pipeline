@@ -24,6 +24,7 @@ class TranslationPostprocessor:
     """
 
     def __init__(self, translate_cfg, db=None):
+        self.translate_cfg = translate_cfg
         cfg = translate_cfg.get("postprocess", {})
         self.enabled = cfg.get("enabled", True)
         self.export_path = cfg.get("export_path", "final_translations.csv")
@@ -57,6 +58,9 @@ class TranslationPostprocessor:
                 preprocess_cfg = copy.deepcopy(
                     preprocess_module.load_config(self.preprocess_config)
                 )
+                src_lang = self.translate_cfg.get("source_language", "")
+                if src_lang:
+                    preprocess_cfg["source_language"] = src_lang
                 preprocess_cfg.setdefault("output", {})
                 preprocess_cfg["output"].update(
                     {

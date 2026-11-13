@@ -424,8 +424,14 @@ def reject_references(row, cfg):
 
 
 def source_script_ok(text, cfg, *, short=None):
-    """True when the source text carries a usable dominant script (Latin, or
-    Cyrillic when a Cyrillic threshold is configured)."""
+    """True when the source text carries a usable dominant script for the configured source language.
+
+    - For Russian sources (source_language='ru' or when allowed contains Russian without English):
+      requires Cyrillic content (char_ratio(CYRILLIC_RE) >= min_cyr). Pure Latin/English text is rejected.
+    - For English sources (source_language='en'):
+      requires Latin content (char_ratio(LATIN_RE) >= min_en).
+    - If unspecified, falls back to checking configured thresholds.
+    """
     if short is None:
         short = word_count(text) <= int(cfg_get(cfg, "filters.short_text_policy.max_en_words", 3))
     min_en = float(
@@ -446,9 +452,96 @@ def source_script_ok(text, cfg, *, short=None):
             0.0,
         )
     )
+    src_lang = str(
+        cfg_get(cfg, "filters.language_validation.source_language", "")
+        or cfg_get(cfg, "source_language", "")
+        or cfg_get(cfg, "translate.source_language", "")
+    ).strip().lower()
+
+    if not src_lang:
+        allowed = [
+            str(x).strip().lower()
+            for x in cfg_get(cfg, "filters.foreign_language_filter.allowed", [])
+        ]
+        if "russian" in allowed and "english" not in allowed:
+            src_lang = "ru"
+        elif "english" in allowed and "russian" not in allowed:
+            src_lang = "en"
+
+    if src_lang in ("ru", "russian"):
+        effective_min_cyr = min_cyr if min_cyr > 0 else (0.20 if short else 0.30)
+        return char_ratio(CYRILLIC_RE, text) >= effective_min_cyr
+
+    if src_lang in ("en", "english"):
+        return char_ratio(LATIN_RE, text) >= min_en
+
     if min_cyr <= 0:
         return char_ratio(LATIN_RE, text) >= min_en
     return char_ratio(LATIN_RE, text) >= min_en or char_ratio(CYRILLIC_RE, text) >= min_cyr
+
+
+def reject_foreign_language(row, cfg):
+    """Rejects chunks whose dominant source language is confidently not in the allowed list."""
+    if not is_enabled(cfg, "filters.foreign_language_filter"):
+        return None
+    min_words = int(cfg_get(cfg, "filters.foreign_language_filter.min_words", 5))
+    src_text = row.get("en", "")
+    if word_count(src_text) < min_words:
+        return None
+
+    try:
+        from source_gate import _get_detector, Language
+    except ImportError:
+        return None
+
+    if Language is None:
+        return None
+
+    languages = cfg_get(
+        cfg,
+        "filters.foreign_language_filter.languages",
+        ["English", "Russian", "French", "German", "Spanish", "Italian"],
+    )
+    detector = _get_detector(languages)
+    if detector is None:
+        return None
+
+    min_conf = float(
+        cfg_get(cfg, "filters.foreign_language_filter.min_confidence", 0.65)
+    )
+    allowed_names = [
+        str(name).strip().upper()
+        for name in cfg_get(
+            cfg, "filters.foreign_language_filter.allowed", ["English"]
+        )
+    ]
+    allowed_langs = {
+        getattr(Language, name)
+        for name in allowed_names
+        if hasattr(Language, name)
+    }
+    src_lang = str(
+        cfg_get(cfg, "source_language", "")
+        or cfg_get(cfg, "filters.language_validation.source_language", "")
+        or cfg_get(cfg, "translate.source_language", "")
+    ).strip().lower()
+
+    if src_lang in ("ru", "russian"):
+        allowed_langs = {Language.RUSSIAN}
+    elif src_lang in ("en", "english"):
+        allowed_langs = {Language.ENGLISH}
+    elif not allowed_langs:
+        allowed_langs = {Language.ENGLISH}
+
+    ranked = detector.compute_language_confidence_values(src_text)
+    if (
+        ranked
+        and ranked[0].language not in allowed_langs
+        and ranked[0].value >= min_conf
+    ):
+        return "non_english_language"
+
+    return None
 
 
 def reject_language(row, cfg):
@@ -675,6 +768,7 @@ FILTERS = (
     reject_artifacts,
     reject_references,
     reject_language,
+    reject_foreign_language,
     reject_length,
     reject_short_text,
     reject_repetition,
@@ -1080,9 +1174,16 @@ def main():
         default="preprocess_translations.yaml",
         help="Preprocessing YAML config path",
     )
+    parser.add_argument(
+        "--source-language",
+        default=None,
+        help="Source language override ('en' or 'ru')",
+    )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    if args.source_language:
+        cfg["source_language"] = args.source_language
     csv_path, report_path, report = preprocess(args.input_path, cfg)
     print_report(csv_path, report_path, report)
 

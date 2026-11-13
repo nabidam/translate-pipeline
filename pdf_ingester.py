@@ -110,6 +110,14 @@ class PdfIngesterWorker:
         self.domain_dirs = dict(source_cfg.get("domain_dirs", {}))
         if not self.domain_dirs:
             raise ValueError("source.domain_dirs must map directory names to domains")
+        self.source_language = str(
+            cfg.get("source_language", "")
+            or (cfg.get("translate", {}) or {}).get("source_language", "")
+            or "en"
+        ).strip().lower()
+        self.min_doc_cyrillic_ratio = float(
+            source_cfg.get("min_doc_cyrillic_ratio", 0.15)
+        )
         self.chunks_dir = cfg.get("chunks_dir", "translate_chunks")
         self.max_chars = cfg["max_chars"]
         self.split_workers = max(1, int(cfg.get("split_workers", os.cpu_count() or 4)))
@@ -361,6 +369,18 @@ class PdfIngesterWorker:
                 f"no_text_layer ({text_len} chars over {page_count} pages)",
             )
             return
+
+        if self.source_language in ("ru", "russian") and text_len >= 100:
+            cyr_ratio = pp.char_ratio(pp.CYRILLIC_RE, full_text)
+            if cyr_ratio < self.min_doc_cyrillic_ratio:
+                self._quarantine(
+                    rel_path,
+                    sha,
+                    domain,
+                    page_count,
+                    f"foreign_language_document (cyrillic_ratio={cyr_ratio:.3f} < {self.min_doc_cyrillic_ratio:.2f})",
+                )
+                return
 
         try:
             if result.is_markdown:

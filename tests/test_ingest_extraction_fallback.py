@@ -58,9 +58,11 @@ def clean_text(word_count=400):
     return "\n\n".join([PROSE_PAGE] * 12)
 
 
-def make_worker(tmp_path, source_over=None):
+def make_worker(tmp_path, source_over=None, cfg_over=None):
     db = FakeDB()
     cfg = {"chunks_dir": str(tmp_path / "chunks"), "max_chars": 4000, "split_workers": 1}
+    if cfg_over:
+        cfg.update(cfg_over)
     source_cfg = {
         "input_root": str(tmp_path / "pdfs"),
         "min_chars_per_page": 10,
@@ -284,3 +286,48 @@ def test_quarantined_duplicate_does_not_shadow_a_later_distinct_file(
     assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
     with db.get_session() as s:
         assert s.query(Document).filter_by(status=DocumentStatus.ACTIVE).count() == 2
+
+
+def test_english_pdf_quarantined_when_source_language_is_russian(tmp_path, monkeypatch):
+    """When source_language is Russian, an English PDF is quarantined at ingestion."""
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        source_over={"min_doc_cyrillic_ratio": 0.15},
+        cfg_over={"source_language": "ru"},
+    )
+    english_body = (
+        "Comparative study of thin film coatings deposited on steel substrate. "
+        "The impedance spectroscopy results show that corrosion protection is enhanced."
+    )
+    write_pdf(source_cfg, "english_paper.pdf", body=english_body)
+    stub_extract(monkeypatch, {"plain": (english_body, False)})
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        quarantined = s.query(Document).filter_by(status=DocumentStatus.QUARANTINED).all()
+        assert len(quarantined) == 1
+        assert "foreign_language_document" in quarantined[0].quarantine_reason
+        assert s.query(Chunk).filter_by(document_id=quarantined[0].id).count() == 0
+        assert s.query(Document).filter_by(status=DocumentStatus.ACTIVE).count() == 0
+
+
+def test_russian_pdf_accepted_when_source_language_is_russian(tmp_path, monkeypatch):
+    """When source_language is Russian, a Cyrillic-bearing PDF is ingested as ACTIVE."""
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        source_over={"min_doc_cyrillic_ratio": 0.15},
+        cfg_over={"source_language": "ru"},
+    )
+    russian_body = (
+        "Настоящая работа посвящена исследованию влияния величины дозы предварительного облучения "
+        "на спектрально-кинетические параметры уранового зеленого свечения в кристаллах LiF."
+    )
+    write_pdf(source_cfg, "russian_paper.pdf", body=russian_body)
+    stub_extract(monkeypatch, {"plain": (russian_body, False)})
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        active = s.query(Document).filter_by(status=DocumentStatus.ACTIVE).all()
+        assert len(active) == 1
+        assert s.query(Chunk).filter_by(document_id=active[0].id).count() > 0
+        assert s.query(Document).filter_by(status=DocumentStatus.QUARANTINED).count() == 0

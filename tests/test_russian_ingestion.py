@@ -60,7 +60,9 @@ CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 
 
 def _gate_cfg():
-    return pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    cfg = pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    cfg["source_language"] = "ru"
+    return cfg
 
 
 def _fake_fa(en, math_enabled=True):
@@ -71,6 +73,7 @@ def _fake_fa(en, math_enabled=True):
 
 def _en_only_cfg():
     cfg = copy.deepcopy(_gate_cfg())
+    cfg["source_language"] = "en"
     cfg.setdefault("filters", {}).setdefault("language_validation", {})["min_source_cyrillic_ratio"] = 0.0
     cfg.setdefault("filters", {}).setdefault("language_validation", {})["short_text_min_source_cyrillic_ratio"] = 0.0
     return cfg
@@ -142,8 +145,23 @@ def test_russian_gate_passes_russian_prose():
     assert source_gate_reason(RUSSIAN_WITH_MATH, _gate_cfg(), math_protection_enabled=True) is None
 
 
-def test_current_gate_still_passes_english_prose():
-    assert source_gate_reason(ENGLISH_PROSE, _gate_cfg(), math_protection_enabled=True) is None
+def test_russian_gate_rejects_english_prose():
+    assert source_gate_reason(ENGLISH_PROSE, _gate_cfg(), math_protection_enabled=True) in (
+        "low_english_latin_signal",
+        "non_english_language",
+    )
+
+
+def test_russian_gate_rejects_doc_20993_chunk_6():
+    chunk_text = (
+        "37\nOn the other hand, the surface of Steel-Nickel coating made by sputtering is shown in figure 1,a. "
+        "A more regular texture in almost all specimens made by this technique was obtained. "
+        "The morphology of the coating shows that nickel has grown in the same way as the steel substrate without any pores or pollution."
+    )
+    assert source_gate_reason(chunk_text, _gate_cfg(), math_protection_enabled=True) in (
+        "low_english_latin_signal",
+        "non_english_language",
+    )
 
 
 # ------------------------------------------- postprocess behavior
@@ -179,8 +197,11 @@ def test_current_postprocess_catches_echo_translation():
 def test_script_aware_gate_passes_russian_rejects_english_unchanged():
     assert probe.script_aware_gate_reason(RUSSIAN_PROSE, _gate_cfg(), math_protection_enabled=True) is None
     assert probe.script_aware_gate_reason(RUSSIAN_WITH_MATH, _gate_cfg(), math_protection_enabled=True) is None
-    # English behavior is untouched by the fix.
-    assert probe.script_aware_gate_reason(ENGLISH_PROSE, _gate_cfg(), math_protection_enabled=True) is None
+    # English is rejected under the Russian gate.
+    assert probe.script_aware_gate_reason(ENGLISH_PROSE, _gate_cfg(), math_protection_enabled=True) in (
+        "low_english_latin_signal",
+        "non_english_language",
+    )
     # A low-signal equation/numeric chunk is still rejected pre-translation.
     digit_junk = "\n".join(f"{i:04d} {i * 3}" for i in range(60))
     assert probe.script_aware_gate_reason(digit_junk, _gate_cfg(), math_protection_enabled=True) == "digit_dominated"
@@ -274,8 +295,8 @@ def test_reject_language_short_text_pair_aware():
     """Verify that reject_language respects is_short_pair (relaxed 0.20 threshold
     when either the EN source <= 3 words OR the Persian target <= 5 words)."""
     cfg = _gate_cfg()
-    # 4 words in EN (> 3 max_en_words), Latin ratio = 4/16 = 0.25 (between 0.20 and 0.30)
-    en_text = "term 1234 5678 9012"
+    # 4 words in source (> 3 max_en_words), Cyrillic ratio = 4/16 = 0.25 (between 0.20 and 0.30)
+    en_text = "терм 1234 5678 9012"
     # 3 words in FA (<= 5 max_fa_words), so is_short_pair is True
     fa_text = "اصطلاح ۱۲۳۴ ۵۶۷۸"
 
@@ -283,15 +304,35 @@ def test_reject_language_short_text_pair_aware():
     assert pp.source_script_ok(en_text, cfg, short=True) is True
     assert pp.source_script_ok(en_text, cfg, short=False) is False
 
-    # Under reject_language, short_pair=True relaxes Latin ratio to 0.20 -> row accepted
+    # Under reject_language, short_pair=True relaxes Cyrillic ratio to 0.20 -> row accepted
     row = {"id": "1:0", "en": en_text, "fa": fa_text, "domain": "Physics"}
     assert pp.reject_language(row, cfg) is None
 
 
-def test_source_gate_empty_allowed_list_fallback():
-    """When foreign_language_filter.allowed is empty or misconfigured, the gate
+def test_russian_postprocess_rejects_english_pair():
+    row = {"id": "1:0", "en": ENGLISH_PROSE, "fa": _fake_fa(ENGLISH_PROSE), "domain": "Physics"}
+    accepted, reasons = _run_pp([row])
+    assert accepted == 0
+    assert set(reasons) & {"low_english_latin_signal", "non_english_language"}
+
+
+def test_russian_postprocess_rejects_doc_20993_chunk_6():
+    chunk_text = (
+        "37\nOn the other hand, the surface of Steel-Nickel coating made by sputtering is shown in figure 1,a. "
+        "A more regular texture in almost all specimens made by this technique was obtained."
+    )
+    fa_text = "از سوی دیگر، سطح پوشش فولاد-نیکل که با روش اسپاترینگ ساخته شده است..."
+    row = {"id": "20993:6", "en": chunk_text, "fa": fa_text, "domain": "Physics"}
+    accepted, reasons = _run_pp([row])
+    assert accepted == 0
+    assert set(reasons) & {"low_english_latin_signal", "non_english_language"}
+
+
+def test_source_gate_empty_allowed_list_fallback_en():
+    """When foreign_language_filter.allowed is empty under English config, the gate
     falls back to English rather than failing closed on all valid English chunks."""
-    cfg = copy.deepcopy(_gate_cfg())
+    cfg = _en_only_cfg()
+    cfg["filters"]["language_validation"]["source_language"] = "en"
     cfg["filters"]["foreign_language_filter"]["allowed"] = []
 
     english_chunk = (
@@ -301,3 +342,11 @@ def test_source_gate_empty_allowed_list_fallback():
     # The chunk must not be rejected with 'non_english_language'
     reason = source_gate_reason(english_chunk, cfg)
     assert reason is None
+
+
+def test_source_gate_empty_allowed_list_fallback_ru():
+    """When foreign_language_filter.allowed is empty under Russian config, the gate
+    falls back to Russian rather than failing closed on valid Russian chunks."""
+    cfg = copy.deepcopy(_gate_cfg())
+    cfg["filters"]["foreign_language_filter"]["allowed"] = []
+    assert source_gate_reason(RUSSIAN_PROSE, cfg, math_protection_enabled=True) is None

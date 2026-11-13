@@ -52,7 +52,7 @@ def build_system_prompt(fail_key, *, math_contract_version=None, source_language
     )
     src_lang = str(source_language or "English").strip()
     if src_lang.lower() in ("ru", "russian"):
-        lang_desc = "academic and scientific text (Russian or English)"
+        lang_desc = "Russian academic and scientific text"
     elif src_lang.lower() in ("en", "english"):
         lang_desc = "English academic and scientific text"
     else:

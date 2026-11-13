@@ -3,6 +3,9 @@ source:
   # A PDF whose average extracted characters per page falls below this is
   # quarantined as scanned/no-text-layer (no OCR in this pipeline).
   min_chars_per_page: 100
+  # Minimum Cyrillic character ratio required for Russian-source pipelines (source_language: ru).
+  # PDFs whose full extracted text falls below this are quarantined as foreign-language documents.
+  min_doc_cyrillic_ratio: 0.15
   # Text-extraction backend (see extractors.py):
   #   plain        PyMuPDF get_text("text"). Default, zero extra deps.
   #   pymupdf4llm  layout/table-aware Markdown, light & offline (no OCR).

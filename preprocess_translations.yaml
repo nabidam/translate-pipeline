@@ -96,7 +96,7 @@ filters:
     short_text_min_source_cyrillic_ratio: 0.20
     short_text_min_fa_arabic_ratio: 0.20
 
-  # lingua-based non-English detection. The Latin-alphabet ratio in
+  # lingua-based foreign-language detection. The Latin-alphabet ratio in
   # language_validation cannot tell English from French/German, so bilingual
   # standards (ISO/IEC en-fr, en-de) pass it. This rule classifies the actual
   # language and rejects chunks whose dominant language is confidently not in
@@ -113,7 +113,7 @@ filters:
       - German
       - Spanish
       - Italian
-    allowed:              # accepted source languages
+    allowed:              # accepted source languages (parameterized by pipeline source_language)
       - English
       - Russian
 

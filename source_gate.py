@@ -369,11 +369,19 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
                     for name in allowed_names
                     if hasattr(Language, name)
                 }
-                if not allowed_langs:
-                    _warn_once(
-                        "foreign_language_filter: allowed list resolved to empty; falling back to English"
-                    )
+                src_lang = str(
+                    pp.cfg_get(cfg, "source_language", "")
+                    or pp.cfg_get(cfg, "filters.language_validation.source_language", "")
+                    or pp.cfg_get(cfg, "translate.source_language", "")
+                ).strip().lower()
+
+                if src_lang in ("ru", "russian"):
+                    allowed_langs = {Language.RUSSIAN}
+                elif src_lang in ("en", "english"):
                     allowed_langs = {Language.ENGLISH}
+                elif not allowed_langs:
+                    allowed_langs = {Language.ENGLISH}
+
                 ranked = detector.compute_language_confidence_values(en)
                 if (
                     ranked

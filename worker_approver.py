@@ -31,7 +31,7 @@ APPROVAL_RESPONSE_FORMAT = {
 }
 
 def build_approval_prompt(source_language="English", target_language="Persian"):
-    src = "Russian or English" if str(source_language).lower() in ("ru", "russian") else str(source_language)
+    src = "Russian" if str(source_language).lower() in ("ru", "russian") else str(source_language)
     return (
         f"You are a quality filter for academic text chunks that will be translated "
         f"from {src} to {target_language}. Evaluate the given text chunk and determine if it "
@@ -74,8 +74,9 @@ class ApproverWorker:
             else False
         )
 
+        self.source_language = cfg.get("source_language", "English")
         self.approval_system_prompt = build_approval_prompt(
-            cfg.get("source_language", "English"),
+            self.source_language,
             cfg.get("target_language", "Persian"),
         )
         # Deterministic source gate. Runs before the approval LLM call:
@@ -91,6 +92,8 @@ class ApproverWorker:
             gate_config_path = gate_cfg.get("config", "preprocess_translations.yaml")
             try:
                 self.gate_config = pp.load_config(gate_config_path)
+                if self.source_language:
+                    self.gate_config["source_language"] = self.source_language
             except FileNotFoundError:
                 logger.warning(
                     f"Source-gate config '{gate_config_path}' not found; "

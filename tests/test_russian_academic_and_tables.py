@@ -33,11 +33,14 @@ pytest.importorskip("pymupdf")
 
 
 def _gate_cfg():
-    return pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    cfg = pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    cfg["source_language"] = "ru"
+    return cfg
 
 
 def _en_only_cfg():
     cfg = copy.deepcopy(_gate_cfg())
+    cfg["source_language"] = "en"
     cfg.setdefault("filters", {}).setdefault("language_validation", {})[
         "min_source_cyrillic_ratio"
     ] = 0.0
