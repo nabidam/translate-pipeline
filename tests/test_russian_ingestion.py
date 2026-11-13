@@ -350,3 +350,129 @@ def test_source_gate_empty_allowed_list_fallback_ru():
     cfg = copy.deepcopy(_gate_cfg())
     cfg["filters"]["foreign_language_filter"]["allowed"] = []
     assert source_gate_reason(RUSSIAN_PROSE, cfg, math_protection_enabled=True) is None
+
+
+def test_remediate_english_documents_and_chunks(tmp_path):
+    """Verify scripts/remediate_english_russian_pipeline.py flags English docs
+    for quarantine and marks pending English chunks as approved = False."""
+    import json
+    from scripts.remediate_english_russian_pipeline import scan_and_remediate
+    from db_manager import DBManager
+    from models import Base, Chunk, ChunkStatus, Document, DocumentStatus
+    from chunk_cache import cache_path
+
+    db_path = tmp_path / "test.db"
+    db = DBManager(f"sqlite:///{db_path}")
+    db.init_db()
+
+    chunks_dir = tmp_path / "translate_chunks"
+    chunks_dir.mkdir()
+
+    with db.get_session() as session:
+        # Doc 1: English PDF (e.g. doc 20993)
+        doc1 = Document(
+            id=20993,
+            rel_path="physics/022369.pdf",
+            sha256="hash1",
+            domain="Physics",
+            status=DocumentStatus.ACTIVE,
+        )
+        # Doc 2: Russian PDF
+        doc2 = Document(
+            id=30001,
+            rel_path="physics/russian.pdf",
+            sha256="hash2",
+            domain="Physics",
+            status=DocumentStatus.ACTIVE,
+        )
+        session.add_all([doc1, doc2])
+        session.commit()
+
+        # Doc 1 chunk (English) - approved=True, PENDING
+        chunk1 = Chunk(
+            id=101,
+            document_id=20993,
+            chunk_idx=0,
+            domain="Physics",
+            status=ChunkStatus.PENDING,
+            approved=True,
+            attempts=0,
+        )
+        # Doc 2 chunk 0 (Russian) - approved=True, PENDING
+        chunk2 = Chunk(
+            id=102,
+            document_id=30001,
+            chunk_idx=0,
+            domain="Physics",
+            status=ChunkStatus.PENDING,
+            approved=True,
+            attempts=0,
+        )
+        # Doc 2 chunk 1 (English abstract in Russian doc) - approved=True, PENDING
+        chunk3 = Chunk(
+            id=103,
+            document_id=30001,
+            chunk_idx=1,
+            domain="Physics",
+            status=ChunkStatus.PENDING,
+            approved=True,
+            attempts=0,
+        )
+        session.add_all([chunk1, chunk2, chunk3])
+        session.commit()
+
+    # Write chunk texts to cache
+    with open(cache_path(str(chunks_dir), 20993), "w", encoding="utf-8") as f:
+        f.write(json.dumps({"corpus_id": "20993", "chunks": [ENGLISH_PROSE]}) + "\n")
+    with open(cache_path(str(chunks_dir), 30001), "w", encoding="utf-8") as f:
+        f.write(json.dumps({"corpus_id": "30001", "chunks": [RUSSIAN_PROSE, ENGLISH_PROSE]}) + "\n")
+
+    gate_cfg = copy.deepcopy(_gate_cfg())
+
+    # Dry-run first
+    q_docs, u_chunks = scan_and_remediate(
+        db,
+        chunks_dir=str(chunks_dir),
+        gate_cfg=gate_cfg,
+        min_doc_cyr=0.15,
+        apply=False,
+    )
+    assert q_docs == 1  # doc 20993
+    assert u_chunks == 2  # chunk1 (via doc quarantine) + chunk3 (via gate check)
+
+    # Verify no DB changes during dry run
+    with db.get_session() as session:
+        d1 = session.query(Document).filter(Document.id == 20993).first()
+        assert d1.status == DocumentStatus.ACTIVE
+        c1 = session.query(Chunk).filter(Chunk.id == 101).first()
+        assert c1.approved is True
+
+    # Apply updates
+    q_docs, u_chunks = scan_and_remediate(
+        db,
+        chunks_dir=str(chunks_dir),
+        gate_cfg=gate_cfg,
+        min_doc_cyr=0.15,
+        apply=True,
+    )
+    assert q_docs == 1
+    assert u_chunks == 2
+
+    # Verify updates in DB
+    with db.get_session() as session:
+        d1 = session.query(Document).filter(Document.id == 20993).first()
+        assert d1.status == DocumentStatus.QUARANTINED
+        assert "foreign_language_document" in d1.quarantine_reason
+
+        d2 = session.query(Document).filter(Document.id == 30001).first()
+        assert d2.status == DocumentStatus.ACTIVE
+
+        c1 = session.query(Chunk).filter(Chunk.id == 101).first()
+        assert c1.approved is False
+
+        c2 = session.query(Chunk).filter(Chunk.id == 102).first()
+        assert c2.approved is True
+
+        c3 = session.query(Chunk).filter(Chunk.id == 103).first()
+        assert c3.approved is False
+
