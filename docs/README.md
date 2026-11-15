@@ -6,6 +6,9 @@ operations topics.
 
 ## Operations
 
+- [Production instances: hrms-wsl](PROD_INSTANCES.md): the two prod
+  instances (`ru_papers_pipeline`, `ru_books_pipeline`) — paths, databases,
+  running code revisions, config highlights, and state snapshots.
 - [OpenAI Codex CLI translation option](CODEX_TRANSLATION_OPTION.md):
   per-chunk translation using Codex CLI, GPT-6 Luna, effort levels, proxy routing,
   and canary runs.
