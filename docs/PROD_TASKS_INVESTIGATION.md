@@ -112,7 +112,10 @@ listed; 8 previously-empty orphan rows annotated: `0021_Lectures-on-
 Mathematical-Logic...` = RU-MATH-006 part 2 (moves with the book, subfield
 Logic and Foundations); 7 standalone books without an Excel row, each with
 an operator-assigned discipline (`NO_MATCH <Discipline>`; `Biochemistry-
-Laboratory-Manual` also carries subfield Biochemistry). Final machine-
+Laboratory-Manual` also carries subfield Biochemistry). The
+`NO_MATCH Chemistry Biochemistry` → domain `Chemical Sciences` + subfield
+`Biochemistry` interpretation was explicitly confirmed by the operator
+2026-11-15 (shipped as-is in the window). Final machine-
 readable mapping: `book_domain_mapping_final.json` — 122 moves (114 book
 matches + part 2 + 7 standalone), 27 PDFs staying in `general/` (no
 operator decision; candidate hints kept in the JSON). `book_catalog.json`
