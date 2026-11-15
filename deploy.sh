@@ -4,13 +4,19 @@
 #
 #   1. git archive -> quick_pipeline-<commit>.tar.gz  (committed tree only)
 #   2. scp         -> hrms@hrms-wsl:/mnt/g/Translator/projects/abaspour_test/
-#   3. tar -xzf    -> remote .../abaspour_test/ru_papers_pipeline/ (--strip-components=1)
+#   3. tar -xzf    -> remote DEPLOY_DIR (--strip-components=1)
 #                     PROTECTED_FILES already on the remote are backed up first
 #                     and restored after, so local prod edits survive deploys
 #   4. verify      -> md5 of VERIFY_FILES on remote must match committed blobs
 #
-# Usage: ./deploy.sh            keep remote archive after deploy
-#        ./deploy.sh --clean    delete remote archive after deploy
+# Usage: ./deploy.sh                keep remote archive; papers target (default)
+#        ./deploy.sh --clean        delete remote archive after deploy
+#        ./deploy.sh --dir DIR      deploy to DIR instead of the papers instance
+#
+# Both prod instances live on the same host and share no code:
+#   papers: /mnt/g/Translator/projects/abaspour_test/ru_papers_pipeline (default)
+#   books:  /mnt/g/Translator/projects/abaspour_test/ru_books_pipeline
+# Example: ./deploy.sh --clean --dir /mnt/g/Translator/projects/abaspour_test/ru_books_pipeline
 
 set -euo pipefail
 
@@ -19,13 +25,21 @@ SSH_USER="hrms"
 SSH_HOST="hrms-wsl"
 SSH_PORT=2256
 REMOTE_DIR="/mnt/g/Translator/projects/abaspour_test"                # scp drop dir
-DEPLOY_DIR="/mnt/g/Translator/projects/abaspour_test/ru_papers_pipeline"  # extract target
+DEPLOY_DIR="/mnt/g/Translator/projects/abaspour_test/ru_papers_pipeline"  # extract target (papers)
 PROTECTED_FILES="config.yaml"                                     # never clobbered by deploys
 VERIFY_FILES="main.py"                                               # step 4 checks these
 # --- config end -----------------------------------------------------------------
 
 CLEAN_REMOTE=0
-[[ "${1:-}" == "--clean" ]] && CLEAN_REMOTE=1
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --clean) CLEAN_REMOTE=1; shift ;;
+    --dir)
+      [[ $# -ge 2 ]] || { echo "ERROR: --dir needs a path" >&2; exit 2; }
+      DEPLOY_DIR="$2"; shift 2 ;;
+    *) echo "ERROR: unknown argument: $1 (see header)" >&2; exit 2 ;;
+  esac
+done
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$REPO_DIR"
