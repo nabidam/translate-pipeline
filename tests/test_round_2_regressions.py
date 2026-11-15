@@ -267,8 +267,10 @@ def write_exports(tmp_path):
     raw = tmp_path / "raw.csv"
     clean = tmp_path / "clean.csv"
     rows = [("1:0", "physics"), ("1:1", "physics"), ("2:0", "Physics")]
-    for path, header in ((raw, ["id", "en", "fa", "domain"]),
-                         (clean, list(pp.OUTPUT_COLUMNS))):
+    for path, header in (
+        (raw, ["id", "en", "fa", "domain", "source_sha256"]),
+        (clean, list(pp.OUTPUT_COLUMNS)),
+    ):
         with path.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=header)
             writer.writeheader()

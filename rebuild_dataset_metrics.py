@@ -34,7 +34,10 @@ from models import DatasetMetric
 from preprocess_translations import OUTPUT_COLUMNS
 
 
-RAW_COLUMNS = ("id", "en", "fa", "domain")
+# Must match export_translations.py's header exactly (source_sha256 added in
+# 283cffa); the metrics pass only reads the domain column but validates the
+# full schema so a stale/mis-shaped export is caught loudly.
+RAW_COLUMNS = ("id", "en", "fa", "domain", "source_sha256")
 METRIC_DATASETS = ("exported", "clean")
 
 
