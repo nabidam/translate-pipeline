@@ -56,6 +56,13 @@ source:
     aerospace_engineering: "Aerospace Engineering"
     energy_engineering: "Energy Engineering"
     interdisciplinary: "Interdisciplinary Domains"
+  # Optional per-document subfield catalog: path to a JSON object mapping
+  # rel_path (e.g. "physics/0018_X.pdf") to a subfield string (e.g.
+  # "Quantum mechanics"). Listed documents carry the subfield on their
+  # documents/chunks rows and, when translate.include_domain_context is on,
+  # in every translation request. A configured path that is missing or
+  # invalid fails startup (loud, not silent). Omit for no catalog.
+  # book_catalog: book_catalog.json
 
 translate:
   # Translation execution backend: 'batch' (default OpenAI Batch API) or 'codex' (per-chunk via OpenAI Codex CLI)
@@ -77,6 +84,14 @@ translate:
   # separately by preprocess_translations.yaml.
   source_language: ru # 'en' | 'ru' (default: 'en')
   target_language: fa # 'fa' (default: 'fa')
+  # When true, each translation request carries a "context" field naming the
+  # source document's taxonomy domain and, when known, its subfield (see
+  # source.book_catalog), so the model can choose fitting scientific
+  # terminology. The field is per-request data, never an instruction (the
+  # system prompt says so explicitly) and is never included in the output.
+  # Off by default: in-flight batch files are unaffected either way, because
+  # the field is added per request line at build time.
+  include_domain_context: false
   llm:
     base_url: "https://api.openai.com/v1"
     model: gpt-4o-mini

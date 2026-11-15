@@ -15,7 +15,7 @@ from models import (
     TranslationProtectionMode,
 )
 from domain_limits import DomainLimitPolicy
-from translate_batch import build_batch_line, prepare_protected_batch_line
+from translate_batch import build_batch_line, build_domain_context, prepare_protected_batch_line
 from translate_accounts import Accounts
 from translate_batch import with_api_retry, is_daily_limit_error
 from chunk_cache import load_chunk_texts, cache_path
@@ -79,6 +79,11 @@ class ExtractorWorker:
         self.postprocessor = TranslationPostprocessor(cfg, db)
         self.lock = threading.Lock()
         self.backend = (cfg.get("backend") or cfg.get("method") or "batch").lower().strip()
+        # Optional per-request "context" field naming the document's domain
+        # and subfield so the model can choose fitting terminology (see
+        # build_domain_context). Off by default; in-flight batch files are
+        # never affected because the field is added per request line.
+        self.include_domain_context = bool(cfg.get("include_domain_context", False))
         self.codex_config = None
         self.codex_translator = None
         if self.backend == "codex":
@@ -290,6 +295,11 @@ class ExtractorWorker:
             with open(batch_path, "w", encoding="utf-8") as f:
                 for chunk in chunks:
                     en_text = source_by_chunk_id[chunk.id]
+                    domain_context = (
+                        build_domain_context(chunk.domain, chunk.subfield)
+                        if self.include_domain_context
+                        else None
+                    )
 
                     # One unpreparable row must not cost the other 4,999 their
                     # cycle: a per-chunk failure here (stale request envelope, a
@@ -307,6 +317,7 @@ class ExtractorWorker:
                                 contract_version=self.math_protection[
                                     "contract_version"
                                 ],
+                                domain_context=domain_context,
                             )
                             request_id = self.db.prepare_translation_request(
                                 chunk_id=chunk.id,
@@ -329,6 +340,7 @@ class ExtractorWorker:
                                 en_text,
                                 self.cfg["llm"]["model"],
                                 self.system_prompt,
+                                domain_context=domain_context,
                             )
                     except Exception as prepare_error:
                         logger.error(
@@ -756,7 +768,16 @@ class ExtractorWorker:
             self._release_deferred_chunks(waiting_chunks, missing_text_chunks)
             return reused_count + len(cached_records)
 
-        items_to_translate = [(c.id, source_by_chunk_id[c.id]) for c in chunks]
+        items_to_translate = [
+            (
+                c.id,
+                source_by_chunk_id[c.id],
+                build_domain_context(c.domain, c.subfield)
+                if self.include_domain_context
+                else None,
+            )
+            for c in chunks
+        ]
         logger.info(
             f"Translating {len(items_to_translate)} chunk(s) via Codex CLI "
             f"(model={self.codex_config.model}, effort={self.codex_config.reasoning_effort}, "

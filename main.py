@@ -146,6 +146,7 @@ def main():
             else None
         ),
         source_language=cfg.get("source_language", "English"),
+        include_domain_context=bool(cfg.get("include_domain_context", False)),
     )
 
     logger.info("Initializing workers...")

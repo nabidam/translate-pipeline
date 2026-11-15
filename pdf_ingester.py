@@ -102,6 +102,18 @@ class PdfIngesterWorker:
         # identical text under conflicting domain labels.
         dup_cfg = dict(source_cfg.get("duplicate_detection", {}) or {})
         self.duplicate_detection = bool(dup_cfg.get("enabled", True))
+        # Optional per-document subfield catalog (rel_path -> subfield string),
+        # e.g. a provider book list. Listed documents carry the subfield on
+        # their documents/chunks rows and, when
+        # translate.include_domain_context is on, in every translation request.
+        catalog_path = source_cfg.get("book_catalog")
+        self.book_catalog = {}
+        if catalog_path:
+            self.book_catalog = self._load_book_catalog(str(catalog_path))
+            logger.info(
+                f"Book catalog loaded: {len(self.book_catalog)} subfield "
+                f"entr(y/ies) from {catalog_path}"
+            )
         self._block_gate = None
         # The gate is needed whenever a markdown result is possible: either the
         # configured backend emits markdown, or the fallback may produce one.
@@ -250,6 +262,7 @@ class PdfIngesterWorker:
                             domain,
                             None,
                             f"unexpected_ingest_error: {e}",
+                            subfield=self.book_catalog.get(rel_path),
                         )
                     except Exception as q_err:
                         logger.error(f"Failed to quarantine {rel_path}: {q_err}")
@@ -321,6 +334,7 @@ class PdfIngesterWorker:
     def _ingest_one(self, rel_path, abs_path, domain, executor):
         logger.info(f"Ingesting PDF: {rel_path} (domain={domain})")
         sha = sha256_file(abs_path)
+        subfield = self.book_catalog.get(rel_path)
 
         if self.duplicate_detection:
             existing = self._active_duplicate(sha)
@@ -332,13 +346,17 @@ class PdfIngesterWorker:
                     None,
                     f"duplicate_sha256: already ingested as document "
                     f"{existing.id} ({existing.rel_path})",
+                    subfield=subfield,
                 )
                 return
 
         try:
             result, explosion, fallback_ran = self._extract_with_fallback(abs_path)
         except Exception as e:
-            self._quarantine(rel_path, sha, domain, None, f"extraction_error: {e}")
+            self._quarantine(
+                rel_path, sha, domain, None, f"extraction_error: {e}",
+                subfield=subfield,
+            )
             return
 
         if (
@@ -355,6 +373,7 @@ class PdfIngesterWorker:
                 domain,
                 result.page_count,
                 f"extraction_exploded (ratio={explosion:.3f})",
+                subfield=subfield,
             )
             return
 
@@ -367,6 +386,7 @@ class PdfIngesterWorker:
                 domain,
                 page_count,
                 f"no_text_layer ({text_len} chars over {page_count} pages)",
+                subfield=subfield,
             )
             return
 
@@ -379,6 +399,7 @@ class PdfIngesterWorker:
                     domain,
                     page_count,
                     f"foreign_language_document (cyrillic_ratio={cyr_ratio:.3f} < {self.min_doc_cyrillic_ratio:.2f})",
+                    subfield=subfield,
                 )
                 return
 
@@ -399,10 +420,16 @@ class PdfIngesterWorker:
         except Exception as e:
             if _is_executor_lifecycle_error(executor, e):
                 raise
-            self._quarantine(rel_path, sha, domain, page_count, f"split_error: {e}")
+            self._quarantine(
+                rel_path, sha, domain, page_count, f"split_error: {e}",
+                subfield=subfield,
+            )
             return
         if not chunks:
-            self._quarantine(rel_path, sha, domain, page_count, "no_chunks_after_split")
+            self._quarantine(
+                rel_path, sha, domain, page_count, "no_chunks_after_split",
+                subfield=subfield,
+            )
             return
 
         with self.db.get_session() as session:
@@ -410,6 +437,7 @@ class PdfIngesterWorker:
                 rel_path=rel_path,
                 sha256=sha,
                 domain=domain,
+                subfield=subfield,
                 status=DocumentStatus.ACTIVE,
                 page_count=page_count,
             )
@@ -439,6 +467,7 @@ class PdfIngesterWorker:
                         document_id=doc.id,
                         chunk_idx=idx,
                         domain=domain,
+                        subfield=subfield,
                         status=ChunkStatus.PENDING,
                         attempts=0,
                         source_hash=en_dedup_hash(chunks[idx]),
@@ -452,7 +481,39 @@ class PdfIngesterWorker:
             f"Ingested {rel_path}: {page_count} pages -> {len(chunks)} chunk(s)"
         )
 
-    def _quarantine(self, rel_path, sha, domain, page_count, reason):
+    @staticmethod
+    def _load_book_catalog(path):
+        """Load the rel_path -> subfield catalog JSON (source.book_catalog).
+
+        A configured path must exist and parse; a typo should fail loudly
+        rather than silently drop every subfield. Values must be non-empty
+        strings (null/empty entries mean "no subfield" and are skipped).
+        """
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            raise ValueError(f"source.book_catalog file not found: {path}")
+        except json.JSONDecodeError as e:
+            raise ValueError(f"source.book_catalog is not valid JSON ({path}): {e}")
+        if not isinstance(data, dict):
+            raise ValueError(
+                "source.book_catalog must be a JSON object mapping rel_path "
+                "to subfield"
+            )
+        catalog = {}
+        for rel, sub in data.items():
+            if sub is None:
+                continue
+            if not isinstance(sub, str) or not sub.strip():
+                raise ValueError(
+                    f"source.book_catalog: subfield for {rel!r} must be a "
+                    "non-empty string"
+                )
+            catalog[str(rel)] = sub.strip()
+        return catalog
+
+    def _quarantine(self, rel_path, sha, domain, page_count, reason, subfield=None):
         logger.warning(f"Quarantining {rel_path}: {reason}")
         with self.db.get_session() as session:
             session.add(
@@ -460,6 +521,7 @@ class PdfIngesterWorker:
                     rel_path=rel_path,
                     sha256=sha,
                     domain=domain,
+                    subfield=subfield,
                     status=DocumentStatus.QUARANTINED,
                     quarantine_reason=reason[:500],
                     page_count=page_count,

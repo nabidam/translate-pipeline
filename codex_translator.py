@@ -231,6 +231,7 @@ def translate_chunk_with_codex(
     math_protection: bool = True,
     contract_version: int = 1,
     fail_key: str = "__TRANSLATION_FAILED__",
+    domain_context: str | None = None,
 ) -> CodexTranslationResult:
     """Translate one text chunk using OpenAI Codex CLI.
 
@@ -263,6 +264,10 @@ def translate_chunk_with_codex(
     else:
         target_payload = {"target": source}
         protection_mode = "plain"
+    if domain_context:
+        # Per-document data (domain / subfield) for terminology guidance;
+        # the system prompt marks it as non-instructional source data.
+        target_payload["context"] = domain_context
 
     user_json = json.dumps(target_payload, ensure_ascii=False, separators=(",", ":"))
     full_prompt = f"{system_prompt}\n\nTranslate the following JSON object:\n{user_json}"
@@ -456,6 +461,7 @@ class CodexTranslator:
         chunk_text: str,
         *,
         chunk_id: str | int | None = None,
+        domain_context: str | None = None,
     ) -> CodexTranslationResult:
         """Translate a single chunk."""
         return translate_chunk_with_codex(
@@ -466,24 +472,38 @@ class CodexTranslator:
             math_protection=self.math_protection,
             contract_version=self.contract_version,
             fail_key=self.fail_key,
+            domain_context=domain_context,
         )
 
     def translate_many(
         self,
-        items: list[tuple[str | int, str]],
+        items: list[tuple],
     ) -> list[CodexTranslationResult]:
-        """Translate multiple chunks concurrently up to config.workers."""
+        """Translate multiple chunks concurrently up to config.workers.
+
+        Each item is ``(chunk_id, text)`` or ``(chunk_id, text,
+        domain_context)``; the optional third element is forwarded as the
+        per-request "context" field.
+        """
         if not items:
             return []
 
+        def _split(item):
+            cid, text = item[0], item[1]
+            ctx = item[2] if len(item) > 2 else None
+            return cid, text, ctx
+
         if self.config.workers <= 1 or len(items) == 1:
-            return [self.translate(text, chunk_id=cid) for cid, text in items]
+            return [
+                self.translate(text, chunk_id=cid, domain_context=ctx)
+                for cid, text, ctx in map(_split, items)
+            ]
 
         results: dict[int, CodexTranslationResult] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.config.workers) as pool:
             futures = {
-                pool.submit(self.translate, text, chunk_id=cid): idx
-                for idx, (cid, text) in enumerate(items)
+                pool.submit(self.translate, text, chunk_id=cid, domain_context=ctx): idx
+                for idx, (cid, text, ctx) in enumerate(map(_split, items))
             }
             for fut in concurrent.futures.as_completed(futures):
                 idx = futures[fut]

@@ -82,6 +82,9 @@ class Document(Base):
     rel_path = Column(String, unique=True, nullable=False, index=True)
     sha256 = Column(String, nullable=False)
     domain = Column(String, nullable=False, index=True)
+    # Optional finer-grained subject label (e.g. a book's subfield from the
+    # provider catalog). Nullable: papers and uncataloged documents have none.
+    subfield = Column(String, nullable=True)
     status = Column(
         Enum(DocumentStatus), default=DocumentStatus.ACTIVE, nullable=False, index=True
     )
@@ -118,6 +121,8 @@ class Chunk(Base):
     chunk_idx = Column(Integer, nullable=False)
     # Main taxonomy domain copied from the source document.
     domain = Column(String, nullable=False, index=True)
+    # Subfield copied from the source document (None when unknown).
+    subfield = Column(String, nullable=True)
 
     status = Column(
         Enum(ChunkStatus), default=ChunkStatus.PENDING, nullable=False, index=True
