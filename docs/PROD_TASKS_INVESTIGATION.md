@@ -304,6 +304,7 @@ the old approvals + domain-context prompting.
 | 3 | Operator review of `BOOK_DOMAIN_MAPPING_REVIEW.csv` (8 orphan PDFs annotated: 1 tied to RU-MATH-006 part 2, 7 standalone with discipline); final mapping `book_domain_mapping_final.json` = 122 moves / 27 stay-in-general + `book_catalog.json` (116 subfields); review CSV's `quarantine_reason` column fixed (earlier off-by-one carried the domain value) | done (committed) |
 | 4 | Prod window: T1 deploy (new tip, books) + T2 steps 3–9 (schema, backup, move+migrate, re-gate approvals, config, xlsx removal, metrics rebuild). Executed 2026-11-15 14:59–15:19, see record below | done |
 | 5 | Daemon start, first-loop watch, CSV export rebuild, doc updates (PROD_INSTANCES.md state). Daemon up since 15:16, first loop clean (no re-ingestion, gate draining backlog) | done |
+| 6 | Second pass: operator confirmed all 27 top-hint candidates → 27 more moves (149/149 categorized, `general/` empty), catalog 143, fresh backups, CSVs + metrics rebuilt (0 `general` rows left). Daemon stopped per operator | done |
 
 ## Window execution record (2026-11-15, books instance)
 
@@ -360,3 +361,35 @@ Rollback (not needed — window clean): restore files to `general/` (reverse
 the 122 moves), restore `documents`/`chunks` from the `*_bak_domains_20261115`
 tables, restore `backups/20261115/config.yaml`, restore the two CSVs, stop
 the daemon. No rows or files were deleted anywhere in the window.
+
+## Second-pass record (2026-11-15, books) — 27 stay-in-general confirmed
+
+Operator confirmed the top candidate for all 27 remaining `general/` PDFs
+and stopped the daemon (~15:40, before this pass). Second controlled pass
+(15:41–15:59):
+
+1. **Mapping regenerated**: every `stay_in_general` entry became a move to
+   its top hint's domain (subfield from the provider Excel `All_Books`
+   sheet). `book_domain_mapping_final.json` is now the complete 149-move /
+   0-stay record; the incremental input actually applied was
+   `book_domain_mapping_pass2.json` (27 moves) — the migrate script
+   correctly refused the 149-row file because 122 rows were already at
+   their new state (drift guard doing its job). `book_catalog.json` grew
+   116 → 143. One tie (doc 138 `Python-and-Machine-Learning`, 0.35
+   CS-020/CS-011) resolved to CS-011 Machine Learning — as listed in the
+   review table; the raw hint string had CS-020 first.
+2. **Deployed `c493708`** (mapping + catalog), fresh backups
+   (`documents_bak_domains2_20261115` / `chunks_bak_domains2_20261115`,
+   state had changed during the first window).
+3. **Migrated 27 PDFs** into 9 dirs (Math 5, CS 4, MatSci 4, Mech 4,
+   Electrical 3, Earth 3, Aerospace 2, Energy 1, Interdisciplinary 1).
+   `books/general/` is now empty; `general: general` stays in
+   `domain_dirs` for future drops. Post-check: 0 doc/chunk domain
+   mismatches, 143 docs + all their chunks carry subfield.
+4. **CSVs + metrics rebuilt**: raw export now 4 domains (Mathematics 2,941
+   — absorbed the old 207 general rows; Aerospace 404; Electrical 350;
+   Interdisciplinary 62), clean 2,559 rows (0 id misses), metrics APPLIED.
+   No row has the `general` domain anywhere anymore.
+
+Daemon left **stopped** (operator control). Rollback for this pass: reverse
+the 27 moves, restore from the `*_bak_domains2_20261115` tables.

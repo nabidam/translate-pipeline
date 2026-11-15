@@ -5,11 +5,11 @@ production host. This is the single source of truth for *where each instance
 lives and what state it is in*; the root [README](../README.md) describes how
 the pipeline itself works.
 
-**Last verified:** 2026-11-15 ~15:20 (host local time), via read-only SSH
+**Last verified:** 2026-11-15 ~16:05 (host local time), via read-only SSH
 inspection + read-only PostgreSQL queries. State reflects the T1+T2 prod
-window executed 14:59–15:19 (see
-[PROD_TASKS_INVESTIGATION.md](PROD_TASKS_INVESTIGATION.md)); the books daemon
-has been running since 15:16, papers daemon still off.
+window (14:59–15:19) plus the second pass (15:41–15:59) documented in
+[PROD_TASKS_INVESTIGATION.md](PROD_TASKS_INVESTIGATION.md); both daemons are
+stopped (books by operator choice, papers unchanged).
 
 > [!IMPORTANT]
 > The `config.yaml` on each prod instance is a **protected file**: `deploy.sh`
@@ -125,37 +125,42 @@ Differences vs the papers instance:
   translation request — new `6186bbe` code)
 - otherwise same: ru→fa, `gpt-4o-mini`, KEY_1 disabled, source gate on, LLM approval off, math protection on
 
-### State snapshot (2026-11-15, after window + daemon start)
+### State snapshot (2026-11-15, after both windows; daemon stopped)
 
 ```
-documents : ACTIVE 76 | COMPLETED 16 | QUARANTINED 57   (total 149)
+documents : ACTIVE 75 | COMPLETED 17 | QUARANTINED 57   (total 149)
 chunks    : PENDING 542,293 | DONE 3,757               (total 546,050)
-approved  : draining — NULL was 384,845 pre-window, ~362k after 4 approver cycles
-            (5,000/cycle); old junk approvals re-gated: 5,694 un-approved,
-            1,367 PENDING + 3,757 DONE remain approved=true
-batches   : 1 COMPLETED (Nov 8), 0 in flight — extractor holding at <batch-limit approved pool
-code      : 6186bbe (deployed Nov 15 15:19; includes domain-context feature + metrics header fix)
+approved  : NULL 111,595 (backlog was 384,845 pre-window; daemon drained
+            ~273k at ~5,000/cycle before the operator stop) |
+            true 3,817 PENDING + 3,757 DONE | false 426,881 PENDING
+batches   : 1 COMPLETED (Nov 8), 0 in flight — extractor held below batch limit the whole run
+code      : c493708 (Nov 15 second-pass deploy; domain-context feature + metrics header fix)
 ```
 
-All 57 quarantined docs are `no_text_layer` (scanned books). The 16 COMPLETED
-= 4 pre-window + 12 whose last PENDING chunks were all rejected by the
-re-gate (fully terminal). Domains now per `domains.json`: Mathematics 121,440
-chunks, Physics 272,385, Computer Science 44,902, Mechanical 26,268, general
-44,089, Electrical 8,231, Earth 6,636, Chemical 6,462, Energy 6,337,
-Aerospace 6,321, Interdisciplinary 2,792, Materials 187.
+All 57 quarantined docs are `no_text_layer` (scanned books). The 17 COMPLETED
+= 4 pre-window + 13 whose last PENDING chunks were all rejected by the
+re-gate/approver (fully terminal). All 149 docs carry a `domains.json` domain
+(`general` is gone — second pass assigned all 27 former stragglers; 143 docs
++ all their chunks carry subfield). Chunks by domain: Physics 272,385 ·
+Mathematics 135,013 · Computer Science 47,273 · Mechanical 38,054 ·
+Electrical 18,082 · Earth 7,815 · Energy 7,616 · Aerospace 7,103 · Chemical
+6,462 · Materials 3,321 · Interdisciplinary 2,926.
 
-Metrics: `exported` 3,757 (Mathematics 2,734 · Aerospace 404 · Electrical 350
-· Interdisciplinary 62 · general 207) · `clean` 2,559 (Mathematics 1,934 ·
-Aerospace 372 · Electrical 244 · Interdisciplinary 9) — rebuilt from the
-re-domained CSVs during the window. Pre-window state preserved in
-`backups/20261115/` (config.yaml + both CSVs + stray check_report.xlsx) and DB
-tables `documents_bak_domains_20261115` / `chunks_bak_domains_20261115`.
+Metrics: `exported` 3,757 (Mathematics 2,941 · Aerospace 404 · Electrical 350
+· Interdisciplinary 62) · `clean` 2,559 (Mathematics 1,934 · Aerospace 372 ·
+Electrical 244 · Interdisciplinary 9) — no `general` domain rows remain.
+Pre-window state preserved in `backups/20261115/` (config.yaml + both CSVs +
+stray check_report.xlsx) and DB tables `documents_bak_domains_20261115` /
+`chunks_bak_domains_20261115`; pre-second-pass state in
+`documents_bak_domains2_20261115` / `chunks_bak_domains2_20261115`.
 
-**Daemon running** since Nov 15 15:16 (FULL MODE, `nohup .venv/bin/python
-main.py > daemon_20261115.log`). First loop clean: book catalog loaded (116),
-12 domain dirs, 0 re-ingestion, approver draining the never-evaluated backlog
-at ~5,000/cycle (overwhelmingly source-gate rejects; cycle 2 approved 19 real
-chunks), 0 errors.
+**Daemon stopped** (operator kill 2026-11-15 ~15:40, before the second
+pass). Last run 15:16–15:40: book catalog loaded (116 entries), 12 domain
+dirs, 0 re-ingestion, approver drained the never-evaluated backlog from
+384,845 to 111,595 (overwhelmingly source-gate rejects; real prose approved
+steadily), 0 errors. Restart: `nohup .venv/bin/python main.py >
+daemon_20261115.log 2>&1 &` from the instance dir (catalog now has 143
+entries; `books/general/` is empty).
 
 ---
 
