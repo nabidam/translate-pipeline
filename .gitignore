@@ -37,3 +37,6 @@ docs/CODE_REVIEW_RU_READINESS_2026-10-24.md
 .claude/
 .opencode/
 books/
+# office temp lock files
+.*~lock.*#
+

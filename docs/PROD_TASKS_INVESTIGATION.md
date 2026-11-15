@@ -107,6 +107,19 @@ Mathematical Logic (3 Excel parts vs 4 PDFs incl. `0021_`), `Control-Journal
 No-14` (article, not a book?), `Pharmaceutical-Marketing` (no Excel book),
 `Python-and-Machine-Learning` vs `Machine Learning` (CS-011).
 
+**Operator review completed 2026-11-15.** All proposed matches accepted as
+listed; 8 previously-empty orphan rows annotated: `0021_Lectures-on-
+Mathematical-Logic...` = RU-MATH-006 part 2 (moves with the book, subfield
+Logic and Foundations); 7 standalone books without an Excel row, each with
+an operator-assigned discipline (`NO_MATCH <Discipline>`; `Biochemistry-
+Laboratory-Manual` also carries subfield Biochemistry). Final machine-
+readable mapping: `book_domain_mapping_final.json` — 122 moves (114 book
+matches + part 2 + 7 standalone), 27 PDFs staying in `general/` (no
+operator decision; candidate hints kept in the JSON). `book_catalog.json`
+holds the 116 new rel_path → subfield entries for future ingests. The
+review CSV's `quarantine_reason` column was corrected in the same pass
+(the original generation had an off-by-one and carried the domain value).
+
 **Final plan (all prod writes only after sign-off, one controlled window,
 daemon stopped)**
 
@@ -285,6 +298,6 @@ the old approvals + domain-context prompting.
 |---|---|---|
 | 1 | Read-only investigation of all three tasks; samples pulled, gate replays, this doc | done (committed) |
 | 2 | Domain/subfield translation-context feature (`translate.include_domain_context`, `source.book_catalog`, `subfield` columns, `scripts/add_subfield_columns.py`, 24 tests, 466-suite green); `deploy.sh --dir`; review table `BOOK_DOMAIN_MAPPING_REVIEW.csv` | done (committed) |
-| 3 | Operator review of `BOOK_DOMAIN_MAPPING_REVIEW.csv`; final mapping JSON | **pending operator** |
+| 3 | Operator review of `BOOK_DOMAIN_MAPPING_REVIEW.csv` (8 orphan PDFs annotated: 1 tied to RU-MATH-006 part 2, 7 standalone with discipline); final mapping `book_domain_mapping_final.json` = 122 moves / 27 stay-in-general + `book_catalog.json` (116 subfields); review CSV's `quarantine_reason` column fixed (earlier off-by-one carried the domain value) | done (committed) |
 | 4 | Prod window: T1 deploy (new tip, books) + T2 steps 3–9 (schema, backup, move+migrate, re-gate approvals, config, xlsx removal, metrics rebuild) | pending phase 3 |
 | 5 | Daemon start, first-loop watch, CSV export rebuild, doc updates (PROD_INSTANCES.md state) | pending phase 4 |
