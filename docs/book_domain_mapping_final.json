@@ -1,6 +1,6 @@
 {
   "generated": "2026-11-15",
-  "source": "docs/BOOK_DOMAIN_MAPPING_REVIEW.csv (operator-reviewed)",
+  "source": "docs/BOOK_DOMAIN_MAPPING_REVIEW.csv (operator-reviewed) + second pass 2026-11-15: operator confirmed the top hint for all 27 stay-in-general PDFs",
   "doc_count": 149,
   "moves": [
     {
@@ -433,6 +433,17 @@
       "note": null
     },
     {
+      "doc_id": 40,
+      "pdf": "0018_Introduction-to-Algebraic-Topology.pdf",
+      "old_rel_path": "general/0018_Introduction-to-Algebraic-Topology.pdf",
+      "new_rel_path": "mathematics/0018_Introduction-to-Algebraic-Topology.pdf",
+      "domain": "Mathematics",
+      "subfield": "Topology",
+      "excel_id": "RU-MATH-017",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 1.00)"
+    },
+    {
       "doc_id": 41,
       "pdf": "0019_General-Course-of-Physics_Vol-2.pdf",
       "old_rel_path": "general/0019_General-Course-of-Physics_Vol-2.pdf",
@@ -730,6 +741,17 @@
       "note": null
     },
     {
+      "doc_id": 68,
+      "pdf": "0071_Ecological-Monitoring.pdf",
+      "old_rel_path": "general/0071_Ecological-Monitoring.pdf",
+      "new_rel_path": "earth_environmental/0071_Ecological-Monitoring.pdf",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Environmental Monitoring",
+      "excel_id": "EAR-009",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.50)"
+    },
+    {
       "doc_id": 69,
       "pdf": "0071_Geology-and-Mineral-Deposits.pdf",
       "old_rel_path": "general/0071_Geology-and-Mineral-Deposits.pdf",
@@ -796,6 +818,17 @@
       "note": null
     },
     {
+      "doc_id": 75,
+      "pdf": "0093_Electric-Circuit-Theory.pdf",
+      "old_rel_path": "general/0093_Electric-Circuit-Theory.pdf",
+      "new_rel_path": "electrical_engineering/0093_Electric-Circuit-Theory.pdf",
+      "domain": "Electrical and Electronic Engineering",
+      "subfield": "Circuit Theory",
+      "excel_id": "EE-001",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.45)"
+    },
+    {
       "doc_id": 76,
       "pdf": "Aircraft-Design_Fundamentals-and-Classics_2021.pdf",
       "old_rel_path": "general/Aircraft-Design_Fundamentals-and-Classics_2021.pdf",
@@ -816,6 +849,28 @@
       "excel_id": "CS-004",
       "doc_status": "QUARANTINED",
       "note": null
+    },
+    {
+      "doc_id": 78,
+      "pdf": "Automata-Theory_Kudryavtsev-Gasanov-Podkolin_2022.pdf",
+      "old_rel_path": "general/Automata-Theory_Kudryavtsev-Gasanov-Podkolin_2022.pdf",
+      "new_rel_path": "computer_science/Automata-Theory_Kudryavtsev-Gasanov-Podkolin_2022.pdf",
+      "domain": "Computer Science",
+      "subfield": "Automata Theory",
+      "excel_id": "CS-003",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.35)"
+    },
+    {
+      "doc_id": 79,
+      "pdf": "Ballistics-and-Spacecraft-Navigation_2nd-ed_2004.pdf",
+      "old_rel_path": "general/Ballistics-and-Spacecraft-Navigation_2nd-ed_2004.pdf",
+      "new_rel_path": "aerospace_engineering/Ballistics-and-Spacecraft-Navigation_2nd-ed_2004.pdf",
+      "domain": "Aerospace Engineering",
+      "subfield": "Orbital Mechanics & Navigation",
+      "excel_id": "AERO-006",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.67)"
     },
     {
       "doc_id": 80,
@@ -851,6 +906,17 @@
       "note": null
     },
     {
+      "doc_id": 83,
+      "pdf": "Ceramic-and-Composite-Materials-in-Aviation-Technology_2002.pdf",
+      "old_rel_path": "general/Ceramic-and-Composite-Materials-in-Aviation-Technology_2002.pdf",
+      "new_rel_path": "materials_science/Ceramic-and-Composite-Materials-in-Aviation-Technology_2002.pdf",
+      "domain": "Materials Science",
+      "subfield": "Composite Materials",
+      "excel_id": "MAT-003",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.36)"
+    },
+    {
       "doc_id": 84,
       "pdf": "Chemical-Technological-Processes_2021.pdf",
       "old_rel_path": "general/Chemical-Technological-Processes_2021.pdf",
@@ -860,6 +926,17 @@
       "excel_id": "RU-CHEM-009",
       "doc_status": "QUARANTINED",
       "note": null
+    },
+    {
+      "doc_id": 85,
+      "pdf": "Chemical_Sources_of_Electrical_Energy.pdf.pdf",
+      "old_rel_path": "general/Chemical_Sources_of_Electrical_Energy.pdf.pdf",
+      "new_rel_path": "energy_engineering/Chemical_Sources_of_Electrical_Energy.pdf.pdf",
+      "domain": "Energy Engineering",
+      "subfield": "Energy Storage / Electrochemical Devices",
+      "excel_id": "RU-ENE-010",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.44)"
     },
     {
       "doc_id": 86,
@@ -928,6 +1005,28 @@
       "note": null
     },
     {
+      "doc_id": 92,
+      "pdf": "Ecology_Bakatin.pdf",
+      "old_rel_path": "general/Ecology_Bakatin.pdf",
+      "new_rel_path": "earth_environmental/Ecology_Bakatin.pdf",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Ecology",
+      "excel_id": "EAR-008",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.50)"
+    },
+    {
+      "doc_id": 93,
+      "pdf": "Ecology_Yu_P_Bakatin.pdf",
+      "old_rel_path": "general/Ecology_Yu_P_Bakatin.pdf",
+      "new_rel_path": "earth_environmental/Ecology_Yu_P_Bakatin.pdf",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Ecology",
+      "excel_id": "EAR-008",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.39)"
+    },
+    {
       "doc_id": 94,
       "pdf": "Electric-and-Electronic-Apparatus.pdf",
       "old_rel_path": "general/Electric-and-Electronic-Apparatus.pdf",
@@ -948,6 +1047,17 @@
       "excel_id": "EE-012",
       "doc_status": "ACTIVE",
       "note": null
+    },
+    {
+      "doc_id": 96,
+      "pdf": "Electrical-Engineering-and-Electronics_Vol-3_2019.pdf",
+      "old_rel_path": "general/Electrical-Engineering-and-Electronics_Vol-3_2019.pdf",
+      "new_rel_path": "electrical_engineering/Electrical-Engineering-and-Electronics_Vol-3_2019.pdf",
+      "domain": "Electrical and Electronic Engineering",
+      "subfield": "Electrical & Electronic Apparatus",
+      "excel_id": "EE-014",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.46)"
     },
     {
       "doc_id": 97,
@@ -1014,6 +1124,17 @@
       "excel_id": null,
       "doc_status": "ACTIVE",
       "note": "standalone"
+    },
+    {
+      "doc_id": 103,
+      "pdf": "Fundamentals_of_Artificial_Intelligence_3rd_Edition.pdf",
+      "old_rel_path": "general/Fundamentals_of_Artificial_Intelligence_3rd_Edition.pdf",
+      "new_rel_path": "computer_science/Fundamentals_of_Artificial_Intelligence_3rd_Edition.pdf",
+      "domain": "Computer Science",
+      "subfield": "Artificial Intelligence",
+      "excel_id": "CS-010",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.46)"
     },
     {
       "doc_id": 104,
@@ -1093,6 +1214,17 @@
       "note": null
     },
     {
+      "doc_id": 111,
+      "pdf": "Hydraulics_Frenkel_1956.pdf",
+      "old_rel_path": "general/Hydraulics_Frenkel_1956.pdf",
+      "new_rel_path": "mechanical_engineering/Hydraulics_Frenkel_1956.pdf",
+      "domain": "Mechanical Engineering",
+      "subfield": "Fluid Mechanics",
+      "excel_id": "RU-MECH-005",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.50)"
+    },
+    {
       "doc_id": 112,
       "pdf": "Hydrology_2025.pdf",
       "old_rel_path": "general/Hydrology_2025.pdf",
@@ -1102,6 +1234,17 @@
       "excel_id": "EAR-005",
       "doc_status": "QUARANTINED",
       "note": null
+    },
+    {
+      "doc_id": 113,
+      "pdf": "Industry-Technology_Zhigalova_2019.pdf",
+      "old_rel_path": "general/Industry-Technology_Zhigalova_2019.pdf",
+      "new_rel_path": "materials_science/Industry-Technology_Zhigalova_2019.pdf",
+      "domain": "Materials Science",
+      "subfield": "Semiconductors and Nanomaterials",
+      "excel_id": "MAT-006",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.37)"
     },
     {
       "doc_id": 114,
@@ -1126,6 +1269,28 @@
       "note": null
     },
     {
+      "doc_id": 116,
+      "pdf": "Introduction-to-Algebra_Part-1_Kostrikin_2004.pdf",
+      "old_rel_path": "general/Introduction-to-Algebra_Part-1_Kostrikin_2004.pdf",
+      "new_rel_path": "mathematics/Introduction-to-Algebra_Part-1_Kostrikin_2004.pdf",
+      "domain": "Mathematics",
+      "subfield": "Algebra",
+      "excel_id": "RU-MATH-002",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.83)"
+    },
+    {
+      "doc_id": 117,
+      "pdf": "Introduction-to-CFD-and-Heat-Mass-Transfer_Abiev_2025.pdf",
+      "old_rel_path": "general/Introduction-to-CFD-and-Heat-Mass-Transfer_Abiev_2025.pdf",
+      "new_rel_path": "mechanical_engineering/Introduction-to-CFD-and-Heat-Mass-Transfer_Abiev_2025.pdf",
+      "domain": "Mechanical Engineering",
+      "subfield": "Computational Fluid Dynamics",
+      "excel_id": "RU-MECH-015",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.75)"
+    },
+    {
       "doc_id": 118,
       "pdf": "Introduction-to-Geoinformation-Systems-and-Remote-Sensing_2025.pdf",
       "old_rel_path": "general/Introduction-to-Geoinformation-Systems-and-Remote-Sensing_2025.pdf",
@@ -1146,6 +1311,50 @@
       "excel_id": "PHY-010",
       "doc_status": "ACTIVE",
       "note": null
+    },
+    {
+      "doc_id": 120,
+      "pdf": "Machine-Parts-Manufacturing-Technologies_Course-Work-Guidelines_2023.pdf",
+      "old_rel_path": "general/Machine-Parts-Manufacturing-Technologies_Course-Work-Guidelines_2023.pdf",
+      "new_rel_path": "mechanical_engineering/Machine-Parts-Manufacturing-Technologies_Course-Work-Guidelines_2023.pdf",
+      "domain": "Mechanical Engineering",
+      "subfield": "Manufacturing Engineering",
+      "excel_id": "RU-MECH-007",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.38)"
+    },
+    {
+      "doc_id": 121,
+      "pdf": "Materials_Science_of_Non_Food_Consumer_Goods.pdf",
+      "old_rel_path": "general/Materials_Science_of_Non_Food_Consumer_Goods.pdf",
+      "new_rel_path": "materials_science/Materials_Science_of_Non_Food_Consumer_Goods.pdf",
+      "domain": "Materials Science",
+      "subfield": "General Materials Science",
+      "excel_id": "MAT-001",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.42)"
+    },
+    {
+      "doc_id": 122,
+      "pdf": "Mathematical-Analysis_Part-1_Zorich_1996.pdf",
+      "old_rel_path": "general/Mathematical-Analysis_Part-1_Zorich_1996.pdf",
+      "new_rel_path": "mathematics/Mathematical-Analysis_Part-1_Zorich_1996.pdf",
+      "domain": "Mathematics",
+      "subfield": "Mathematical Analysis",
+      "excel_id": "RU-MATH-001",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.80)"
+    },
+    {
+      "doc_id": 123,
+      "pdf": "Mathematical-Analysis_Zorich_2019.pdf",
+      "old_rel_path": "general/Mathematical-Analysis_Zorich_2019.pdf",
+      "new_rel_path": "mathematics/Mathematical-Analysis_Zorich_2019.pdf",
+      "domain": "Mathematics",
+      "subfield": "Mathematical Analysis",
+      "excel_id": "RU-MATH-001",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.67)"
     },
     {
       "doc_id": 124,
@@ -1170,6 +1379,17 @@
       "note": null
     },
     {
+      "doc_id": 126,
+      "pdf": "Metrology-Theory-of-Measurements_Zhukov_2021.pdf",
+      "old_rel_path": "general/Metrology-Theory-of-Measurements_Zhukov_2021.pdf",
+      "new_rel_path": "mechanical_engineering/Metrology-Theory-of-Measurements_Zhukov_2021.pdf",
+      "domain": "Mechanical Engineering",
+      "subfield": "Instrumentation and Measurement",
+      "excel_id": "RU-MECH-009",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.50)"
+    },
+    {
       "doc_id": 127,
       "pdf": "Microprocessor-Systems-Digital-Devices-YuRait.pdf",
       "old_rel_path": "general/Microprocessor-Systems-Digital-Devices-YuRait.pdf",
@@ -1190,6 +1410,17 @@
       "excel_id": "EE-007",
       "doc_status": "QUARANTINED",
       "note": null
+    },
+    {
+      "doc_id": 129,
+      "pdf": "Numerical-Methods-for-Building-Structures_2020.pdf",
+      "old_rel_path": "general/Numerical-Methods-for-Building-Structures_2020.pdf",
+      "new_rel_path": "mathematics/Numerical-Methods-for-Building-Structures_2020.pdf",
+      "domain": "Mathematics",
+      "subfield": "Numerical Analysis",
+      "excel_id": "RU-MATH-018",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.41)"
     },
     {
       "doc_id": 130,
@@ -1223,6 +1454,17 @@
       "excel_id": "CS-019",
       "doc_status": "QUARANTINED",
       "note": null
+    },
+    {
+      "doc_id": 133,
+      "pdf": "Pharmaceutical-Marketing.pdf",
+      "old_rel_path": "general/Pharmaceutical-Marketing.pdf",
+      "new_rel_path": "computer_science/Pharmaceutical-Marketing.pdf",
+      "domain": "Computer Science",
+      "subfield": "Machine Learning",
+      "excel_id": "CS-011",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.38)"
     },
     {
       "doc_id": 134,
@@ -1269,6 +1511,17 @@
       "note": "standalone"
     },
     {
+      "doc_id": 138,
+      "pdf": "Python-and-Machine-Learning_3rd-ed_Raschka-Mirjalili.pdf",
+      "old_rel_path": "general/Python-and-Machine-Learning_3rd-ed_Raschka-Mirjalili.pdf",
+      "new_rel_path": "computer_science/Python-and-Machine-Learning_3rd-ed_Raschka-Mirjalili.pdf",
+      "domain": "Computer Science",
+      "subfield": "Machine Learning",
+      "excel_id": "CS-011",
+      "doc_status": "ACTIVE",
+      "note": "tied 0.35 (CS-020/CS-011); CS-011 Machine Learning confirmed 2026-11-15 as listed in the review table"
+    },
+    {
       "doc_id": 139,
       "pdf": "Radio-Engineering-Circuits-and-Signals_2.pdf",
       "old_rel_path": "general/Radio-Engineering-Circuits-and-Signals_2.pdf",
@@ -1280,6 +1533,17 @@
       "note": null
     },
     {
+      "doc_id": 140,
+      "pdf": "Radio-Engineering-Circuits-and-Signals_Nefedov-Sigov.pdf",
+      "old_rel_path": "general/Radio-Engineering-Circuits-and-Signals_Nefedov-Sigov.pdf",
+      "new_rel_path": "electrical_engineering/Radio-Engineering-Circuits-and-Signals_Nefedov-Sigov.pdf",
+      "domain": "Electrical and Electronic Engineering",
+      "subfield": "Radio Engineering & Signals",
+      "excel_id": "EE-006",
+      "doc_status": "QUARANTINED",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.57)"
+    },
+    {
       "doc_id": 141,
       "pdf": "Renewable-Energy-Sources_5th-ed_2026.pdf",
       "old_rel_path": "general/Renewable-Energy-Sources_5th-ed_2026.pdf",
@@ -1289,6 +1553,17 @@
       "excel_id": "RU-ENE-004",
       "doc_status": "ACTIVE",
       "note": null
+    },
+    {
+      "doc_id": 142,
+      "pdf": "Rocket_Space_Systems_Testing_and_Experimental_Validation.pdf",
+      "old_rel_path": "general/Rocket_Space_Systems_Testing_and_Experimental_Validation.pdf",
+      "new_rel_path": "aerospace_engineering/Rocket_Space_Systems_Testing_and_Experimental_Validation.pdf",
+      "domain": "Aerospace Engineering",
+      "subfield": "Orbital Mechanics & Navigation",
+      "excel_id": "AERO-006",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.39)"
     },
     {
       "doc_id": 143,
@@ -1311,6 +1586,17 @@
       "excel_id": null,
       "doc_status": "QUARANTINED",
       "note": "standalone"
+    },
+    {
+      "doc_id": 145,
+      "pdf": "Simulation-of-Client-Server-Systems_2025.pdf",
+      "old_rel_path": "general/Simulation-of-Client-Server-Systems_2025.pdf",
+      "new_rel_path": "interdisciplinary/Simulation-of-Client-Server-Systems_2025.pdf",
+      "domain": "Interdisciplinary Domains",
+      "subfield": "Simulation & Complex Systems",
+      "excel_id": "INT-002",
+      "doc_status": "ACTIVE",
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.38)"
     },
     {
       "doc_id": 146,
@@ -1344,172 +1630,20 @@
       "excel_id": "INT-001",
       "doc_status": "QUARANTINED",
       "note": null
-    }
-  ],
-  "stay_in_general": [
-    {
-      "doc_id": 40,
-      "pdf": "0018_Introduction-to-Algebraic-Topology.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "RU-MATH-017 Introduction to Algebraic Topology(1.00) | RU-MATH-016 Foundations of Algebraic Geometry(0.44)"
-    },
-    {
-      "doc_id": 68,
-      "pdf": "0071_Ecological-Monitoring.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "EAR-009 Environmental Monitoring(0.50)"
-    },
-    {
-      "doc_id": 75,
-      "pdf": "0093_Electric-Circuit-Theory.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "EE-001 Theory of Electrical Circuits(0.45)"
-    },
-    {
-      "doc_id": 78,
-      "pdf": "Automata-Theory_Kudryavtsev-Gasanov-Podkolin_2022.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "CS-003 Automata Theory(0.35)"
-    },
-    {
-      "doc_id": 79,
-      "pdf": "Ballistics-and-Spacecraft-Navigation_2nd-ed_2004.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "AERO-006 Spacecraft Ballistics and Navigation(0.67)"
-    },
-    {
-      "doc_id": 83,
-      "pdf": "Ceramic-and-Composite-Materials-in-Aviation-Technology_2002.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "MAT-003 Composite Materials(0.36)"
-    },
-    {
-      "doc_id": 85,
-      "pdf": "Chemical_Sources_of_Electrical_Energy.pdf.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "RU-ENE-010 Electrochemical Power Sources and Energy(0.44) | EE-001 Theory of Electrical Circuits(0.43) | INT-005 Measurement Transducers and Electrodes: (0.37) | MAT-004 Materials Science: Technical Ceramics in(0.35)"
-    },
-    {
-      "doc_id": 92,
-      "pdf": "Ecology_Bakatin.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "EAR-008 Ecology(0.50) | EAR-001 Geology(0.41) | RU-MECH-010 Theory of Vibrations(0.39)"
-    },
-    {
-      "doc_id": 93,
-      "pdf": "Ecology_Yu_P_Bakatin.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "EAR-008 Ecology(0.39)"
-    },
-    {
-      "doc_id": 96,
-      "pdf": "Electrical-Engineering-and-Electronics_Vol-3_2019.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "EE-014 Electrical and Electronic Apparatus(0.46) | EE-010 Electric Machines and Transformers(0.40) | MAT-002 Technology of Engineering Materials(0.38)"
-    },
-    {
-      "doc_id": 103,
-      "pdf": "Fundamentals_of_Artificial_Intelligence_3rd_Edition.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "CS-010 Artificial Intelligence Systems(0.46) | INT-007 Artificial Intelligence: Knowledge Engin(0.42)"
-    },
-    {
-      "doc_id": 111,
-      "pdf": "Hydraulics_Frenkel_1956.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "RU-MECH-005 Hydraulics(0.50)"
-    },
-    {
-      "doc_id": 113,
-      "pdf": "Industry-Technology_Zhigalova_2019.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "MAT-006 Semiconductors and Nanotechnologies(0.37)"
-    },
-    {
-      "doc_id": 116,
-      "pdf": "Introduction-to-Algebra_Part-1_Kostrikin_2004.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "RU-MATH-002 Introduction to Algebra, Part 1: Fundame(0.83)"
-    },
-    {
-      "doc_id": 117,
-      "pdf": "Introduction-to-CFD-and-Heat-Mass-Transfer_Abiev_2025.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "RU-MECH-015 Computational Fluid Dynamics and Heat an(0.75) | RU-ENE-001 Technical Thermodynamics and Heat Transf(0.40)"
-    },
-    {
-      "doc_id": 120,
-      "pdf": "Machine-Parts-Manufacturing-Technologies_Course-Work-Guidelines_2023.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "RU-MECH-007 Manufacturing Technology(0.38)"
-    },
-    {
-      "doc_id": 121,
-      "pdf": "Materials_Science_of_Non_Food_Consumer_Goods.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "MAT-001 Materials Science(0.42)"
-    },
-    {
-      "doc_id": 122,
-      "pdf": "Mathematical-Analysis_Part-1_Zorich_1996.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "RU-MATH-001 Mathematical Analysis, Part 1(0.80) | RU-MATH-030 Mathematical Analysis, Part II(0.61)"
-    },
-    {
-      "doc_id": 123,
-      "pdf": "Mathematical-Analysis_Zorich_2019.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "RU-MATH-001 Mathematical Analysis, Part 1(0.67) | RU-MATH-030 Mathematical Analysis, Part II(0.67) | RU-MATH-014 Mathematical Statistics(0.48) | INT-004 Biomedical Analytical Equipment(0.35)"
-    },
-    {
-      "doc_id": 126,
-      "pdf": "Metrology-Theory-of-Measurements_Zhukov_2021.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "RU-MECH-009 Metrology: Measurement Theory(0.50)"
-    },
-    {
-      "doc_id": 129,
-      "pdf": "Numerical-Methods-for-Building-Structures_2020.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "RU-MATH-018 Numerical Methods(0.41) | RU-MATH-032 Numerical Methods(0.41)"
-    },
-    {
-      "doc_id": 133,
-      "pdf": "Pharmaceutical-Marketing.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "CS-011 Machine Learning(0.38)"
-    },
-    {
-      "doc_id": 138,
-      "pdf": "Python-and-Machine-Learning_3rd-ed_Raschka-Mirjalili.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "CS-020 Organization of Human–Machine Interactio(0.35) | CS-011 Machine Learning(0.35)"
-    },
-    {
-      "doc_id": 140,
-      "pdf": "Radio-Engineering-Circuits-and-Signals_Nefedov-Sigov.pdf",
-      "doc_status": "QUARANTINED",
-      "hint": "EE-006 Radio Circuits and Signals(0.57) | RU-MECH-001 Engineering Mechanics (Statics and Dynam(0.40)"
-    },
-    {
-      "doc_id": 142,
-      "pdf": "Rocket_Space_Systems_Testing_and_Experimental_Validation.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "AERO-006 Spacecraft Ballistics and Navigation(0.39)"
-    },
-    {
-      "doc_id": 145,
-      "pdf": "Simulation-of-Client-Server-Systems_2025.pdf",
-      "doc_status": "ACTIVE",
-      "hint": "INT-002 Simulation Modeling(0.38)"
     },
     {
       "doc_id": 149,
       "pdf": "Theoretical-and-Applied-Mechanics_2022.pdf",
+      "old_rel_path": "general/Theoretical-and-Applied-Mechanics_2022.pdf",
+      "new_rel_path": "materials_science/Theoretical-and-Applied-Mechanics_2022.pdf",
+      "domain": "Materials Science",
+      "subfield": "Mechanical Behavior / Fracture",
+      "excel_id": "MAT-008",
       "doc_status": "ACTIVE",
-      "hint": "MAT-008 Physics of Strength and Fracture Mechani(0.50) | RU-MECH-001 Engineering Mechanics (Statics and Dynam(0.50) | AERO-008 Theoretical Foundations of Rocket and Sp(0.50) | RU-ENE-003 Thermomechanical and Auxiliary Equipment(0.37)"
+      "note": "top candidate confirmed by operator 2026-11-15 (score 0.50)"
     }
   ],
+  "stay_in_general": [],
   "excel_books_without_pdf": [
     "AERO-005",
     "AERO-007",
