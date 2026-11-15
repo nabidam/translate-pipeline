@@ -5,9 +5,11 @@ production host. This is the single source of truth for *where each instance
 lives and what state it is in*; the root [README](../README.md) describes how
 the pipeline itself works.
 
-**Last verified:** 2026-11-15 ~10:00 (host local time), via read-only SSH
-inspection + read-only PostgreSQL queries. Neither daemon was running at
-verification time.
+**Last verified:** 2026-11-15 ~15:20 (host local time), via read-only SSH
+inspection + read-only PostgreSQL queries. State reflects the T1+T2 prod
+window executed 14:59–15:19 (see
+[PROD_TASKS_INVESTIGATION.md](PROD_TASKS_INVESTIGATION.md)); the books daemon
+has been running since 15:16, papers daemon still off.
 
 > [!IMPORTANT]
 > The `config.yaml` on each prod instance is a **protected file**: `deploy.sh`
@@ -29,15 +31,16 @@ verification time.
 | Deploy | `./deploy.sh` from this repo: `git archive HEAD` → scp → `tar -xzf` with `--strip-components=1` into the instance dir → md5-verify `main.py`. `config.yaml` is never clobbered. |
 
 Deploy archives in the drop dir name their commit:
-`quick_pipeline-<commit>[_<ns>[_<pid>]].tar.gz`. Newest:
-`quick_pipeline-7d33769_*.tar.gz` (Nov 13 19:11 → papers instance).
+`quick_pipeline-<commit>[_<ns>[_<pid>]].tar.gz`. Archives are removed after
+each deploy (`--clean`); last deployed: `quick_pipeline-6186bbe_*` (Nov 15 →
+books instance).
 
-Code revisions were pinned by md5-comparing remote files against git blobs:
+Code revisions pinned by md5-comparing remote files against git blobs:
 
 | Instance | Running code | Verified files |
 |---|---|---|
 | ru_papers_pipeline | `7d33769` (Nov 13 2026 deploy) | `preprocess_translations.py`, `source_gate.py`, `pdf_ingester.py`, `worker_approver.py`, `translate_batch.py` all match `7d33769` |
-| ru_books_pipeline | `2aa2666` (Nov 5 2026 deploy) | same 5 files match `2aa2666` — **predates** `69370cb` (ru source-language gating) and `7d33769` (remediation script) |
+| ru_books_pipeline | `6186bbe` (Nov 15 2026 window deploy) | `main.py` md5-verified by `deploy.sh` on both window deploys (`f364cff`, `6186bbe`); now includes the domain-context feature (predates: `2aa2666` from Nov 5, which lacked `69370cb` ru source-language gating and `7d33769` remediation script) |
 
 ---
 
@@ -104,10 +107,10 @@ shutting down**. Daemon not running as of Nov 15.
 | Path | `/mnt/g/Translator/projects/abaspour_test/ru_books_pipeline` |
 | Database | `ru_books_db` |
 | Corpus | Russian books (long-form, 158–567+ pages) |
-| Input root | `./books/` — single dir `general` → domain label `"general"` (custom label, **not** a `domains.json` taxonomy key) |
+| Input root | `./books/` — 12 domain dirs after the 2026-11-15 window (11 `domains.json` taxonomy dirs + `general` for 27 uncataloged PDFs) |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
 
-### Config highlights (live `config.yaml`, edited Nov 8 14:22)
+### Config highlights (live `config.yaml`, window edit Nov 15 15:10)
 
 Differences vs the papers instance:
 
@@ -115,28 +118,44 @@ Differences vs the papers instance:
 - `domain_clean_limits: {}` — no caps
 - `poll_workers: 1`, `submit_workers: 1` (papers runs 5/5)
 - `backend: batch`; a `codex` section (gpt-6-luna, proxy `127.0.0.1:10808`) is present but unused
+- **window additions (2026-11-15)**: `source.domain_dirs` expanded from 1
+  entry to 12 (11 taxonomy dirs + `general`); `source.book_catalog:
+  docs/book_catalog.json` (116 rel_path → subfield entries);
+  `translate.include_domain_context: true` (domain/subfield injected per
+  translation request — new `6186bbe` code)
 - otherwise same: ru→fa, `gpt-4o-mini`, KEY_1 disabled, source gate on, LLM approval off, math protection on
 
-### State snapshot (2026-11-15)
+### State snapshot (2026-11-15, after window + daemon start)
 
 ```
-documents : ACTIVE 88 | COMPLETED 4 | QUARANTINED 57   (total 149)
+documents : ACTIVE 76 | COMPLETED 16 | QUARANTINED 57   (total 149)
 chunks    : PENDING 542,293 | DONE 3,757               (total 546,050)
-approved  : NULL 384,845 (70.5%) | false 150,387 | true 10,818
-batches   : 1 COMPLETED (db_batch_20261108134012.jsonl, 24 MB), 0 in flight
+approved  : draining — NULL was 384,845 pre-window, ~362k after 4 approver cycles
+            (5,000/cycle); old junk approvals re-gated: 5,694 un-approved,
+            1,367 PENDING + 3,757 DONE remain approved=true
+batches   : 1 COMPLETED (Nov 8), 0 in flight — extractor holding at <batch-limit approved pool
+code      : 6186bbe (deployed Nov 15 15:19; includes domain-context feature + metrics header fix)
 ```
 
-All 57 quarantined docs are `no_text_layer` (scanned books). All 10,818
-approved chunks are PENDING — nothing submitted after the single Nov 8 batch
-produced the 3,757 DONE rows.
+All 57 quarantined docs are `no_text_layer` (scanned books). The 16 COMPLETED
+= 4 pre-window + 12 whose last PENDING chunks were all rejected by the
+re-gate (fully terminal). Domains now per `domains.json`: Mathematics 121,440
+chunks, Physics 272,385, Computer Science 44,902, Mechanical 26,268, general
+44,089, Electrical 8,231, Earth 6,636, Chemical 6,462, Energy 6,337,
+Aerospace 6,321, Interdisciplinary 2,792, Materials 187.
 
-Metrics: `exported` 3,757 · `clean` 2,559. Outputs: `final_translations.csv`
-22 MB, `preprocessed_translations.csv` 20 MB (Nov 8). 92 chunk-cache files, 1
-batch file.
+Metrics: `exported` 3,757 (Mathematics 2,734 · Aerospace 404 · Electrical 350
+· Interdisciplinary 62 · general 207) · `clean` 2,559 (Mathematics 1,934 ·
+Aerospace 372 · Electrical 244 · Interdisciplinary 9) — rebuilt from the
+re-domained CSVs during the window. Pre-window state preserved in
+`backups/20261115/` (config.yaml + both CSVs + stray check_report.xlsx) and DB
+tables `documents_bak_domains_20261115` / `chunks_bak_domains_20261115`.
 
-Last run: **Nov 8 16:23, `--poll-only` + run-once** — processed the one
-in-flight batch, marked 4 fully-terminal documents COMPLETED, skipped
-submission, exited. Daemon not running as of Nov 15.
+**Daemon running** since Nov 15 15:16 (FULL MODE, `nohup .venv/bin/python
+main.py > daemon_20261115.log`). First loop clean: book catalog loaded (116),
+12 domain dirs, 0 re-ingestion, approver draining the never-evaluated backlog
+at ~5,000/cycle (overwhelmingly source-gate rejects; cycle 2 approved 19 real
+chunks), 0 errors.
 
 ---
 

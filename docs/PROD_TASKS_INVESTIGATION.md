@@ -299,5 +299,61 @@ the old approvals + domain-context prompting.
 | 1 | Read-only investigation of all three tasks; samples pulled, gate replays, this doc | done (committed) |
 | 2 | Domain/subfield translation-context feature (`translate.include_domain_context`, `source.book_catalog`, `subfield` columns, `scripts/add_subfield_columns.py`, 24 tests, 466-suite green); `deploy.sh --dir`; review table `BOOK_DOMAIN_MAPPING_REVIEW.csv` | done (committed) |
 | 3 | Operator review of `BOOK_DOMAIN_MAPPING_REVIEW.csv` (8 orphan PDFs annotated: 1 tied to RU-MATH-006 part 2, 7 standalone with discipline); final mapping `book_domain_mapping_final.json` = 122 moves / 27 stay-in-general + `book_catalog.json` (116 subfields); review CSV's `quarantine_reason` column fixed (earlier off-by-one carried the domain value) | done (committed) |
-| 4 | Prod window: T1 deploy (new tip, books) + T2 steps 3–9 (schema, backup, move+migrate, re-gate approvals, config, xlsx removal, metrics rebuild) | pending phase 3 |
-| 5 | Daemon start, first-loop watch, CSV export rebuild, doc updates (PROD_INSTANCES.md state) | pending phase 4 |
+| 4 | Prod window: T1 deploy (new tip, books) + T2 steps 3–9 (schema, backup, move+migrate, re-gate approvals, config, xlsx removal, metrics rebuild). Executed 2026-11-15 14:59–15:19, see record below | done |
+| 5 | Daemon start, first-loop watch, CSV export rebuild, doc updates (PROD_INSTANCES.md state). Daemon up since 15:16, first loop clean (no re-ingestion, gate draining backlog) | done |
+
+## Window execution record (2026-11-15, books instance)
+
+Pre-flight: no daemon running; 149 docs / 546,050 chunks; approved =
+7,061 PENDING + 3,757 DONE (the "10,818" in step 6 is that total); books
+input tree = `books/general/` with 149 PDFs.
+
+1. **Window tooling committed** (`f364cff`): `migrate_books_domains.py`
+   (mapping-driven, dry-run default, refuses on state drift, one DB
+   transaction) and `regate_approved_chunks.py` (mirror of
+   `reapprove_rejected_chunks.py`; worker-mirroring gate config:
+   `source_language` + `math_protection` from the translate config). Both
+   verified against sqlite fixtures (22 checks) before any prod write.
+2. **Deployed `f364cff`** via `deploy.sh --clean --dir …ru_books_pipeline`
+   (md5-verified). Schema: `add_subfield_columns.py` added
+   `documents.subfield` + `chunks.subfield` (nullable VARCHAR).
+3. **Backups**: `backups/20261115/` on box holds `config.yaml`, both CSVs,
+   the stray xlsx; DB tables `documents_bak_domains_20261115` (149) and
+   `chunks_bak_domains_20261115` (546,050) — counts verified.
+4. **Migrated**: 122 moves into 11 dirs (Mathematics 31, CS 16, Physics 15,
+   Electrical 14, Earth 12, Chemistry 10, Aerospace 6, Interdisciplinary 5,
+   Mechanical 5, Energy 4, Materials 4) + 27 stayed in `general/`. Post-check
+   (independent query): 0 doc/chunk domain mismatches, 116 docs + all their
+   chunks carry subfield, file tree counts match the mapping.
+5. **Re-gated** the 7,061 old-approved PENDING chunks (DONE rows untouched,
+   keep decision): 5,694 rejected — 5,692 `low_english_latin_signal`
+   (mojibake/Latin fragments, no Cyrillic signal) + 2 `non_english_language`;
+   1,367 genuine Russian prose stay approved. Applied in one transaction.
+6. **Config** (targeted comment-preserving edit, anchors asserted):
+   `source.domain_dirs` now 12 entries (11 taxonomy + `general`),
+   `source.book_catalog: docs/book_catalog.json`,
+   `translate.include_domain_context: true`. Stray
+   `books/general/check_report.xlsx` moved to `backups/20261115/` (moved,
+   not deleted — no-delete constraint).
+7. **CSVs + metrics**: raw `final_translations.csv` rebuilt from the DB
+   (now 5 domains; Mathematics 2,734 of 3,757), clean CSV re-domained by
+   stable-id join (2,559 rows, 0 id misses). `rebuild_dataset_metrics.py`
+   initially **failed on a real in-tree bug**: `export_translations.py`
+   emits `source_sha256` (since 283cffa) but the metrics script validated
+   the old 4-column header — so the metrics rebuild was broken on both
+   instances since that commit. Fixed (`6186bbe`, 466 green), redeployed,
+   rebuild APPLIED (exported 3,757 / clean 2,559).
+8. **Daemon started 15:16** (FULL MODE, `nohup .venv/bin/python main.py >
+   daemon_20261115.log`). First loop: book catalog loaded (116 entries),
+   12 domain dirs recognized, **0 re-ingestion** (docs still 149), approver
+   draining the 384,845 never-evaluated chunks at 5,000/cycle — mostly
+   source-gate rejects (cycle 2 approved 19 real chunks), 0 errors. Extractor
+   holding at 1,3xx approved (< batch limit) — no spend yet by design.
+   12 ACTIVE docs became COMPLETED at startup: their last PENDING chunks were
+   all rejected by the re-gate (fully terminal; syncer behavior, expected).
+   Doc statuses now 76 ACTIVE / 16 COMPLETED / 57 QUARANTINED.
+
+Rollback (not needed — window clean): restore files to `general/` (reverse
+the 122 moves), restore `documents`/`chunks` from the `*_bak_domains_20261115`
+tables, restore `backups/20261115/config.yaml`, restore the two CSVs, stop
+the daemon. No rows or files were deleted anywhere in the window.
