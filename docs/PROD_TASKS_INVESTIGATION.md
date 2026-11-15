@@ -1,8 +1,11 @@
 # Investigation & Task Plan: Books Domains (T2), Code Upgrade (T1), Gate Rejections (T3)
 
-Status: **INVESTIGATION COMPLETE — NO PROD CHANGES MADE** (all prod access was
-read-only: file reads, `md5sum`, `ps`, `SELECT`s). Awaiting operator
-confirmation on the open questions before any implementation.
+Status: **PHASES 1–2 DONE, PROD WINDOW PENDING.** Phase 1 = read-only
+investigation (no prod changes). Phase 2 = local code: domain/subfield
+translation-context feature implemented + tested, `deploy.sh` parameterized,
+T2 review table generated. Awaiting operator review of
+`BOOK_DOMAIN_MAPPING_REVIEW.csv`, then the single prod window (T1 deploy +
+T2 migration + config).
 
 Date: 2026-11-15. Instance facts: see [PROD_INSTANCES.md](PROD_INSTANCES.md).
 
@@ -31,18 +34,20 @@ Date: 2026-11-15. Instance facts: see [PROD_INSTANCES.md](PROD_INSTANCES.md).
   currently-approved books chunks will be un-approved, and the 384,845
   unevaluated chunks will mostly be rejected as math fragments.
 
-**Plan (proposed)**
+**Plan (decided 2026-11-15)**
 
-1. Parameterize `deploy.sh` (no behavior change for papers target).
-2. Deploy `7d33769` (or the agreed revision) to `ru_books_pipeline`.
-3. Verify md5 of key files against the git blob (same as deploy.sh step 4).
-4. Do **not** start the daemon until T2 reorganization is done (one stop of the
-   world beats interleaving ingest of `general/` with a moved tree).
-
-**Open question**
-
-- Target revision: `7d33769` (parity with papers) — assumed unless told
-  otherwise.
+1. `deploy.sh` now takes `--dir <instance dir>` (papers stays the default).
+   DONE in local code.
+2. Deploy the **new tip** (7d33769 + the domain-context feature commit, see
+   T2 below) to `ru_books_pipeline` — books gets the feature and papers keeps
+   the flag off (config-gated, so papers behavior is unchanged even after it
+   picks this revision up later).
+3. Verify md5 of key files against the git blob (deploy.sh step 4).
+4. Do **not** start the daemon until the T2 reorganization is done (one
+   stop-the-world window beats interleaving ingest of `general/` with a
+   moved tree).
+5. Books `.venv` needs no new dependencies (the 2aa2666→tip delta touches no
+   third-party imports; lingua remains optional).
 
 ---
 
@@ -52,74 +57,116 @@ Date: 2026-11-15. Instance facts: see [PROD_INSTANCES.md](PROD_INSTANCES.md).
 
 - Provider Excel: `Russian_Books_Master_162.xlsx` (162 books; columns ID,
   Discipline, Subfield, RU/EN titles, Authors, Year, Edition, Publisher, ISBN,
-  Language; one sheet per domain). `Discipline` values are exactly the 10
+  Language; one sheet per discipline). `Discipline` values map 1:1 to the
   taxonomy domains: Mathematics 32, Physics 16, Chemistry 10, Materials 9,
   Computer 20, Earth_Environment 16, Mechanical 15, Electrical 16, Aerospace
-  11, Energy 9, Interdisciplinary 8.
+  11, Energy 9, Interdisciplinary 8. (`Chemistry` maps to the
+  `Chemical Sciences` taxonomy domain — a key that exists in `domains.json`
+  but has no dir in the papers instance.)
 - Prod: 149 PDFs in `books/general/` (+1 stray `check_report.xlsx` that should
   not sit in the input tree), 149 DB documents in `ru_books_db`, all with
   domain `general` (88 ACTIVE / 4 COMPLETED / 57 QUARANTINED).
-- Fuzzy title match (word overlap, local, heuristic — needs human review):
-  132 plausible matches, ~17 PDFs and ~30 Excel rows unmatched/ambiguous
-  (incl. the 2 known `duplicate_sha256` quarantine docs and `Ecology` dup).
-  Raw match table: generated locally, to be packaged as a review sheet.
+- Fuzzy title match (local, heuristic — needs human review): see the review
+  table below (80 auto / 34 check / 48 book-unmatched / 35 pdf-orphan, all
+  with candidate suggestions).
 - **The trap:** document identity is `rel_path`. Moving a PDF from
   `general/x.pdf` to `physics/x.pdf` makes the ingester see a *new* document:
   re-extraction, new chunks, re-translation of the 3,757 already-paid rows —
   i.e. data duplication and wasted spend. Moving files without migrating the
   DB is exactly what must not happen.
 
-**Proposed safe design (all prod writes only after sign-off, all in one
-controlled window, daemon stopped)**
+**New feature (implemented locally, part of this task):** when
+`translate.include_domain_context: true`, every translation request carries a
+`"context"` field with the document's domain and, when known, its subfield
+(e.g. `Domain: Physics. Subfield: Quantum mechanics.`). Design:
 
-1. **Review table** (this machine): Excel ID ↔ PDF file ↔ DB doc id ↔ status
-   ↔ target domain. Operator verifies every row. Unmatched items decided
-   explicitly (skip / manual domain / ask provider).
-2. **Backup** (prod, in-DB): `CREATE TABLE documents_bak_domains_YYYYMMDD AS
-   SELECT * FROM documents;` (+ chunks if relabeling touches it — precedent:
-   the 16 `*_bak_*` tables from Nov 1).
-3. **Move files + migrate DB in one controlled step**:
-   - `mv` each PDF `books/general/<f>` → `books/<domain_dir>/<f>` (149 files).
-   - One DB transaction: `UPDATE documents SET rel_path = 'physics/0018_....pdf'
-     WHERE id = ...` for every moved file; `UPDATE documents SET domain =
-     'Physics' ...` and `UPDATE chunks SET domain = ... WHERE document_id IN
-     (...)`. Document ids stay stable → chunk cache files
-     (`doc_{id}.chunks.jsonl`, keyed by id) remain valid, no re-ingestion, no
-     re-translation, approved state preserved.
-   - Quarantined docs: moved + relabeled too (audit trail stays consistent).
-4. **Config**: extend books `config.yaml` `source.domain_dirs` from
-   `{general: general}` to the 10 taxonomy dirs (names matching papers
-   instance conventions), `domain_clean_limits` stays `{}` unless caps are
-   wanted.
-5. **Remove the stray `check_report.xlsx` from the input tree** (ingester
+- The field is **per-request payload data**, not part of the shared system
+  prompt body — so the OpenAI Batch backend (one system prompt per 5000-line
+  batch file spanning many documents) works unchanged; the Codex backend
+  receives it the same way. The system prompt gains one opt-in sentence
+  declaring the field data-not-instructions.
+- `documents.subfield` / `chunks.subfield` (nullable) are new columns;
+  `scripts/add_subfield_columns.py` adds them idempotently.
+- New PDFs get their subfield from an optional `source.book_catalog` JSON
+  file (rel_path → subfield); existing documents get theirs from the T2
+  backfill below. Missing/invalid catalog fails startup loudly.
+- Off by default in the repo config; the books prod config enables it.
+  In-flight batch files are unaffected (field added per line at build time).
+- Tests: `tests/test_domain_context.py` (24 tests); full suite 466 green.
+
+**Review table (generated, needs operator sign-off):**
+`BOOK_DOMAIN_MAPPING_REVIEW.csv` — one row per Excel book plus one row per
+orphan PDF. Columns: Excel ID, discipline, subfield, titles, authors, year,
+ISBN, target dir, matched PDF, score, DB doc id/status/quarantine,
+`top_candidates` for the unresolved rows. Current state: 80 auto-matched
+(≥0.85), 34 CHECK-MATCH (0.55–0.85), 48 books with no confident PDF (top
+candidates listed), 35 PDFs with no confident Excel book (top candidates
+listed). Known families to eyeball: Zorich Mathematical Analysis (two
+editions + one numbered copy), Bakatin Ecology (two copies), Lectures on
+Mathematical Logic (3 Excel parts vs 4 PDFs incl. `0021_`), `Control-Journal
+No-14` (article, not a book?), `Pharmaceutical-Marketing` (no Excel book),
+`Python-and-Machine-Learning` vs `Machine Learning` (CS-011).
+
+**Final plan (all prod writes only after sign-off, one controlled window,
+daemon stopped)**
+
+1. **Mapping review**: operator edits the CSV (fix CHECK-MATCH / NO-PDF /
+   orphan rows; decide each). Final mapping becomes the input JSON for the
+   migration script.
+2. **Deploy** (T1): `./deploy.sh --clean --dir
+   /mnt/g/Translator/projects/abaspour_test/ru_books_pipeline` (new tip).
+   Daemon still off.
+3. **Schema**: on the books instance run
+   `.venv/bin/python scripts/add_subfield_columns.py --dry-run` then without
+   `--dry-run` (idempotent, additive only).
+4. **Backup** (prod, in-DB): `CREATE TABLE documents_bak_domains_YYYYMMDD AS
+   SELECT * FROM documents;` + same for `chunks` (relabeling touches both —
+   precedent: the 16 `*_bak_*` tables from Nov 1).
+5. **Move files + migrate DB in one controlled step** (script-driven from the
+   verified mapping):
+   - `mv` each PDF `books/general/<f>` → `books/<domain_dir>/<f>` (149 files,
+     quarantined included — audit trail stays consistent).
+   - One DB transaction: `UPDATE documents SET rel_path=..., domain=...,
+     subfield=... WHERE id=...`; `UPDATE chunks SET domain=..., subfield=...
+     WHERE document_id IN (...)`. Document ids stay stable → chunk cache
+     files (`doc_{id}.chunks.jsonl`, keyed by id) remain valid, no
+     re-ingestion, no re-translation, approved state preserved.
+   - Unmatched/decided-skip PDFs: stay in `general/` (and `general` stays in
+     `domain_dirs`) or get a manual domain — per the review decisions.
+6. **Re-gate the 10,818 old-approved chunks** (new code, from cache texts):
+   the daemon never re-evaluates `approved=true` rows, so without this step
+   the T3-measured ~93% junk approvals would be paid for as translations and
+   only caught by postprocess. Set `approved=false` (+ reason note in log)
+   for chunks the new `source_gate` rejects. Separate transaction, after the
+   step-4 backup. Expected outcome per the 300-sample: ~280/300 un-approved.
+7. **Config** (protected file, manual edit on box): books `config.yaml` —
+   `source.domain_dirs` becomes the 11 taxonomy dirs (papers conventions +
+   `chemical_sciences: Chemical Sciences`), keep `general: general` if any
+   PDFs remain; add `source.book_catalog: book_catalog.json` (generated from
+   the same verified mapping, for future ingestions);
+   `translate.include_domain_context: true`; `domain_clean_limits` stays `{}`.
+8. **Remove the stray `check_report.xlsx` from the input tree** (ingester
    ignores non-PDFs, but it shouldn't sit in `books/`).
-6. **Rebuild `dataset_metrics`** with `rebuild_dataset_metrics.py` (domain
+9. **Rebuild `dataset_metrics`** with `rebuild_dataset_metrics.py` (domain
    labels changed) and, if desired, rebuild the two CSVs from the DB
    (`export_translations.py`) so the export carries the real domains instead
    of `general`.
-7. **Rollback**: restore PDFs to `general/`, restore DB from the backup table,
-   restore old `config.yaml` (a `.prod-backup` copy is made by deploy tooling /
-   kept manually). Everything reversible because no rows are deleted and doc
-   ids never change.
+10. **Rollback**: restore PDFs to `general/`, restore DB from the backup
+   tables, restore the old `config.yaml` (deploy tooling keeps
+   `.prod-backup` copies; keep one manually before step 7). Everything
+   reversible: no rows deleted, doc ids never change.
 
-**What happens on re-run afterwards**
+**What happens on re-run afterwards** (daemon started, first full loop)
 
-- Ingester: all 149 rel_paths already in DB → no re-ingestion. New PDFs (if
-  any of the unmatched Excel books arrive) ingest normally under their domain.
-- Approver: re-gates the 384,845 unevaluated chunks with the **new** gate
-  (T1) — expect mass rejection of math fragments (correct).
-- The 10,818 approved chunks: remain approved unless re-gated; most are junk
-  (T3). Decision needed: un-approve-and-re-gate them, or let them drain.
-
-**Open questions**
-
-- Confirm migration approach (move + DB migrate, ids stable) vs. relabel-DB-only
-  with files staying in `general/` (then `domain_dirs` cannot express 10
-  domains in one dir — not viable without code change; not recommended).
-- The 3,757 already-translated rows (2,559 clean): keep as-is (they carry
-  domain `general` in the CSVs until rebuilt) or re-filter after relabel?
-- Unmatched Excel books (~13–30 depending on review): skip for now?
-- Domain caps for books: none (current) — keep?
+- Ingester: all migrated rel_paths already in DB → no re-ingestion. New PDFs
+  ingest normally under their domain, subfield from the catalog.
+- Approver: evaluates the 384,845 never-evaluated chunks under the **new**
+  gate — expect mass rejection of math fragments (correct, see T3).
+- Extractor: the surviving approved PENDING chunks get translated **with**
+  domain context (step 6 removed the junk approvals first).
+- The 3,757 already-paid translated rows (2,559 clean): **kept, relabeled
+  only** (operator decision 2026-11-15) — no re-translation, no re-filter.
+  Their CSV domain is fixed by the step-9 rebuild.
 
 ---
 
@@ -214,13 +261,11 @@ dry-run count in a follow-up phase before deciding.
   `--poll-only` and exited before the approver drained) — the re-run after
   T1+T2 will evaluate them under the new gate.
 
-**Open questions**
-
-- Confirm focus: the "large ratio" complaint is about the papers instance
-  (83.6%) — assumed.
-- Accept the verdict as-is (document & move on), or fund the small
-  improvements (`<mark>` stripping, mojibake repair dry-run) as part of T2's
-  re-run?
+**Decision (operator, 2026-11-15): accept + document.** No gate code
+changes; the small edge cases (`<mark>` stripping, mixed-chunk gating,
+mojibake repair dry-run) are deferred. The books re-run gets the practical
+fixes for free: new gate on the never-evaluated chunks + step-6 re-gate of
+the old approvals + domain-context prompting.
 
 ---
 
@@ -233,3 +278,13 @@ dry-run count in a follow-up phase before deciding.
 - No deletion of rows/files in any of this: `documents`/`chunks` keep history,
   chunk cache and batch files are permanent; CSVs are rebuildable from the DB.
 - Commit per phase; docs committed before any prod action.
+
+## Phase log
+
+| Phase | Content | State |
+|---|---|---|
+| 1 | Read-only investigation of all three tasks; samples pulled, gate replays, this doc | done (committed) |
+| 2 | Domain/subfield translation-context feature (`translate.include_domain_context`, `source.book_catalog`, `subfield` columns, `scripts/add_subfield_columns.py`, 24 tests, 466-suite green); `deploy.sh --dir`; review table `BOOK_DOMAIN_MAPPING_REVIEW.csv` | done (committed) |
+| 3 | Operator review of `BOOK_DOMAIN_MAPPING_REVIEW.csv`; final mapping JSON | **pending operator** |
+| 4 | Prod window: T1 deploy (new tip, books) + T2 steps 3–9 (schema, backup, move+migrate, re-gate approvals, config, xlsx removal, metrics rebuild) | pending phase 3 |
+| 5 | Daemon start, first-loop watch, CSV export rebuild, doc updates (PROD_INSTANCES.md state) | pending phase 4 |

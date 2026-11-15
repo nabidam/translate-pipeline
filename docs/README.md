@@ -9,6 +9,9 @@ operations topics.
 - [Production instances: hrms-wsl](PROD_INSTANCES.md): the two prod
   instances (`ru_papers_pipeline`, `ru_books_pipeline`) — paths, databases,
   running code revisions, config highlights, and state snapshots.
+- [Prod tasks: books domains, code upgrade, gate rejections](PROD_TASKS_INVESTIGATION.md):
+  investigation + plan for the three Nov 15 tasks, with the phase log.
+  Working review artifact: [BOOK_DOMAIN_MAPPING_REVIEW.csv](BOOK_DOMAIN_MAPPING_REVIEW.csv).
 - [OpenAI Codex CLI translation option](CODEX_TRANSLATION_OPTION.md):
   per-chunk translation using Codex CLI, GPT-6 Luna, effort levels, proxy routing,
   and canary runs.
