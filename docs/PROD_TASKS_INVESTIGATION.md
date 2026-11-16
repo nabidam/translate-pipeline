@@ -439,4 +439,54 @@ numbers) — rebuild in next write window.
 3. `fails_report: translate_fails.jsonl` config key is dead — no code writes
    that file; failure reasons are in `translation_requests` (adequate).
 4. 5,000 `abandoned` requests from Nov 8 pre-date the current run; harmless
-   (those chunks were re-submitted and completed).
+   (verified: created Nov 8 09:33–09:52, no batch — orphans of the killed
+   Nov 8 run, abandoned by startup recovery).
+
+## Papers instance review (2026-11-16) — read-only
+
+Same read-only review as books, applied to `ru_papers_pipeline`
+(`/mnt/g/Translator/projects/abaspour_test/ru_papers_pipeline`, `ru_papers_db`).
+Nothing modified on the box.
+
+**Status.** Daemon stopped. No daemon log for today (no `.log` file in the
+instance dir). Forensics: operator edited `config.yaml` at 18:54:23 and
+started the daemon at 18:54:34 (all pipeline modules compiled to
+`__pycache__` 18:54:34–51). The run was brief: syncer completed 323 more
+docs (ACTIVE 42,858→42,535, COMPLETED 9,889→10,212 vs the Nov 15 snapshot),
+no approvals possible (approved NULL already 0), **no batches submitted**
+(the only residual approved pool — 597,662 chunks — is 100% Physics, which
+is cap-blocked: clean 109,889 > 100,000 cap). Stopped before ~19:20. `uv`
+touched `pyproject.toml`/`uv.lock` at 19:17. No backup of the pre-18:54
+config exists (deploy archive from Nov 13 was cleaned); caps confirmed
+unchanged (100k all 5 domains), the rest of the edit is unknown. A read-only
+`scripts/watch_pipeline.py` (books venv → books DB) runs since ~16:07
+(pid 687018) — it is purely SELECT-based, not involved in any change.
+
+**Stats.** Chunks: PENDING 4,671,357 · DONE 201,268 · FAILED 520
+(4,873,145). Approved: NULL 0 (fully evaluated) · true 799,450
+(597,662 PENDING all Physics + 201,268 DONE + 520 FAILED) · false 4,073,695.
+Docs: 42,535 ACTIVE / 10,212 COMPLETED / 13,395 QUARANTINED (66,142).
+Batches: 54 COMPLETED, last Nov 3 10:14. Requests: 475,000 `abandoned`
+(orphaned PREPARED, startup recovery across killed runs) · 4,206
+`provider_error` (`provider_output_invalid`) · 9 `rejected`
+(`placeholder_altered` 3 · `placeholder_missing` 4 · `target_tex_invented` 2).
+Code re-verified by md5: still `7d33769` (`main.py`, `worker_approver.py`
+match) — no domain-context feature, no metrics header fix.
+
+**Output.** CSVs (Nov 3, verified in sync with `dataset_metrics`): raw
+201,268 rows (Physics 150,019 · Mathematics 22,542 · Electrical 22,019 ·
+Earth 4,331 · Chemical 2,357) · clean 149,631 rows (Physics 109,889 ·
+Electrical 17,304 · Mathematics 17,012 · Earth 3,587 · Chemical 1,839).
+Quality, 400-row sample: prose chunks (source ≥ 300 chars) 0% echo / 1.0%
+low-Arabic / 0.5% Latin-heavy / 0% too-short, hand-read samples fluent;
+short-fragment rows carry most flags (UDC codes, labels, broken
+extraction — pre-Nov-13 gate vintage). 520 FAILED =
+`provider_output_invalid`, attempts exhausted, not auto-retried.
+
+**State of play.** Papers is **paused, not exhausted**: every non-Physics
+domain is fully translated; the 597,662-chunk Physics backlog sits approved
+but cap-blocked. Resuming requires an operator decision: raise/remove the
+Physics clean cap (write window), optionally after deploying `>=6186bbe`
+(latent metrics-header bug: the on-box raw CSV already has the 5-column
+header the old rebuild script rejects) and the domain-context feature.
+The 520 FAILED can be reset to PENDING in the same window.

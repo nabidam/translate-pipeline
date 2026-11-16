@@ -5,12 +5,14 @@ production host. This is the single source of truth for *where each instance
 lives and what state it is in*; the root [README](../README.md) describes how
 the pipeline itself works.
 
-**Last verified:** 2026-11-16 ~19:40 (host local time), via read-only SSH
+**Last verified:** 2026-11-16 ~19:50 (host local time), via read-only SSH
 inspection + read-only PostgreSQL queries. Books state reflects the
 T1+T2 prod window (Nov 15) plus the first full translation run
 (Nov 16 12:00–19:34), documented in
-[PROD_TASKS_INVESTIGATION.md](PROD_TASKS_INVESTIGATION.md). Both daemons are
-stopped (books by operator choice after the run, papers unchanged).
+[PROD_TASKS_INVESTIGATION.md](PROD_TASKS_INVESTIGATION.md). Papers state was
+re-verified read-only today as well. Both daemons are stopped (books by
+operator choice after the Nov 16 run; papers after a brief operator start at
+18:54 today).
 
 > [!IMPORTANT]
 > The `config.yaml` on each prod instance is a **protected file**: `deploy.sh`
@@ -68,16 +70,26 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 - `math_protection.enabled: true`
 - 54 submitted batch files, 59,295 chunk-cache files
 
-### State snapshot (2026-11-15)
+### State snapshot (2026-11-16, re-verified read-only)
 
 ```
-documents : ACTIVE 42,858 | COMPLETED 9,889 | QUARANTINED 13,395   (total 66,142)
+documents : ACTIVE 42,535 | COMPLETED 10,212 | QUARANTINED 13,395   (total 66,142)
 chunks    : PENDING 4,671,357 | DONE 201,268 | FAILED 520          (total 4,873,145)
-approved  : true 799,450 | false 4,073,695 | NULL 0                (fully evaluated)
-batches   : 54 COMPLETED, 0 in flight
+approved  : true 799,450 (597,662 PENDING — ALL Physics, cap-blocked) |
+            false 4,073,695 | NULL 0   (fully evaluated)
+batches   : 54 COMPLETED, 0 in flight (last created Nov 3 10:14)
+requests  : 475,000 abandoned (orphaned PREPARED from killed runs, startup
+            recovery) · 4,206 provider_error (provider_output_invalid) ·
+            9 rejected (placeholder_altered 3 · placeholder_missing 4 ·
+            target_tex_invented 2)
+code      : 7d33769 — re-verified today by md5 (main.py, worker_approver.py match)
 ```
 
-By domain (chunks): Physics 4,664,865 (42,858 ACTIVE docs) · Mathematics 133,562 ·
+Vs the Nov 15 snapshot: 323 docs moved ACTIVE→COMPLETED (syncer work done
+during a brief operator daemon start today at 18:54 — see below); all other
+counts identical, i.e. the DB was frozen Nov 4 → Nov 16 otherwise.
+
+By domain (chunks): Physics 4,664,865 · Mathematics 133,562 ·
 Electrical/EE 59,555 · Earth/Env 11,827 · Chemical 3,336.
 
 Quarantine reasons (total 13,395): `no_text_layer` 6,820 (scanned PDFs, no
@@ -90,14 +102,39 @@ The DB also holds 16 `documents_bak_*` / `chunks_bak_*` tables from the
 Nov 1 per-domain case unification (one pair per domain, two naming variants
 for chemical/earth/electrical) — see `prod_state.py` to list them.
 
-Metrics: `exported` 201,268 (Physics 150,019) · `clean` 149,631 (Physics 109,889).
-Physics clean count is **over its 100,000 cap** → approver logs
-`Approval skipping capped domains: ['Physics']` and stops approving/submitting
-Physics rows (matches the Nov 4 shutdown log).
+Metrics (recomputed from the CSVs, verified in sync today): `exported`
+201,268 (Physics 150,019 · Mathematics 22,542 · Electrical 22,019 · Earth
+4,331 · Chemical 2,357) · `clean` 149,631 (Physics 109,889 · Electrical
+17,304 · Mathematics 17,012 · Earth 3,587 · Chemical 1,839). Physics clean
+count is **over its 100,000 cap** → approver/extractor skip Physics; the
+entire residual work (597,662 approved PENDING chunks) is Physics and
+cap-blocked. **Note:** the raw CSV header is 5-column (`source_sha256`), so
+`rebuild_dataset_metrics.py` on this instance would fail — deploy
+`>=6186bbe` first.
 
-Outputs: `final_translations.csv` 555 MB, `preprocessed_translations.csv` 516 MB
-(last written Nov 3). Last daemon activity: **Nov 4 10:11 — interrupted,
-shutting down**. Daemon not running as of Nov 15.
+**Output quality (verified 2026-11-16, 400-row sample of the 201,268 DONE):**
+prose chunks (source ≥ 300 chars): 0% echo, 1.0% low-Arabic-script, 0.5%
+Latin-heavy, 0% too-short; hand-read samples fluent publication-quality
+Persian with math/captions preserved. Short-fragment rows (labels, UDC codes,
+formula fragments) dominate the flagged rate — much of it is broken source
+extraction (word-split PDF text) that the pre-Nov-13 gate approved; the clean
+postprocess already dropped 201,268 → 149,631 rows (25.6%). All 520 FAILED
+chunks are `provider_output_invalid` with 4 attempts exhausted; not
+auto-retried.
+
+Outputs: `final_translations.csv` (201,268 rows) ·
+`preprocessed_translations.csv` (149,631 rows), last written Nov 3.
+
+**Daemon history:** last full run Nov 3–4 (54 batches; Nov 4 10:11
+interrupted, shutting down). **Today (Nov 16):** operator edited
+`config.yaml` at 18:54:23 (caps confirmed unchanged — 100k per domain; no
+backup of the pre-edit file exists to diff the rest) and started the daemon
+at 18:54:34 (all pipeline modules compiled at 18:54:34–51); it ran briefly —
+syncer completed 323 docs, no approvals possible (NULL = 0), no batches
+submitted (Physics-only pool, cap-blocked) — and was stopped before ~19:20.
+`uv` touched `pyproject.toml`/`uv.lock` at 19:17. A read-only
+`scripts/watch_pipeline.py` dashboard (books venv, watching books DB) has
+been running since ~16:07 (pid 687018).
 
 ---
 
