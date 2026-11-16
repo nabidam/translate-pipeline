@@ -305,6 +305,7 @@ the old approvals + domain-context prompting.
 | 4 | Prod window: T1 deploy (new tip, books) + T2 steps 3–9 (schema, backup, move+migrate, re-gate approvals, config, xlsx removal, metrics rebuild). Executed 2026-11-15 14:59–15:19, see record below | done |
 | 5 | Daemon start, first-loop watch, CSV export rebuild, doc updates (PROD_INSTANCES.md state). Daemon up since 15:16, first loop clean (no re-ingestion, gate draining backlog) | done |
 | 6 | Second pass: operator confirmed all 27 top-hint candidates → 27 more moves (149/149 categorized, `general/` empty), catalog 143, fresh backups, CSVs + metrics rebuilt (0 `general` rows left). Daemon stopped per operator | done |
+| 7 | Read-only review of the first full translation run (2026-11-16, operator-run): 7 new batches all COMPLETED, backlog 100% evaluated, DONE 14,080 / FAILED 30, quality sampled, domain-context verified 9,633/9,633. Docs updated; `dataset_metrics` rebuild + 30-FAILED reset deferred to next write window | done |
 
 ## Window execution record (2026-11-15, books instance)
 
@@ -393,3 +394,49 @@ and stopped the daemon (~15:40, before this pass). Second controlled pass
 
 Daemon left **stopped** (operator control). Rollback for this pass: reverse
 the 27 moves, restore from the `*_bak_domains2_20261115` tables.
+
+## First full run review (2026-11-16, books) — read-only
+
+Operator restarted the daemon (~12:00, in a terminal — no log file was
+written for this run). It finished the approver backlog, submitted and
+completed 7 batches (12:00–19:28), rebuilt the CSVs (19:34); operator
+stopped it afterwards. Verified read-only at ~19:40:
+
+**State.** Chunks: PENDING 531,940 / DONE 14,080 / FAILED 30 (546,050
+total). `approved=NULL` is **0** — the entire backlog is evaluated.
+Approved-true: 16 PENDING residual + 14,080 DONE + 30 FAILED. Docs:
+11 ACTIVE / 81 COMPLETED / 57 QUARANTINED. Requests: 12,904 accepted ·
+1,725 `provider_error` (`provider_output_invalid`: 1,549 from the Nov 8
+batch, all recovered by retry; 176 from Nov 16, incl. the 120 attempts of
+the 30 chunks that exhausted their 4 retries) · 5,000 `abandoned` (verified:
+created Nov 8 09:33–09:52, no batch — orphaned PREPARED requests from the
+killed Nov 8 run, marked abandoned by startup recovery
+`reset_submitting_chunks`) · 4 `rejected` (`placeholder_missing`).
+
+**Output.** Batches 2–8 delivered 9,453 new DONE (2: 4,973 · 3: 4,458 ·
+4: 10 · 5: 7 · 6: 1 · 7: 3 · 8: 1 — 4–8 were retry/straggler batches) plus
+870 dedup-reuse DONE (batch_id NULL). Quality, 400-row random sample of the
+9,453: echo 1.0% · low-Arabic-script 2.8% · Latin-heavy 0.5% ·
+suspiciously short 1.0%. 12 hand-read samples: fluent publication-quality
+Persian, correct terminology, math spans / `_emphasis_` / `<mark>` markup
+preserved. **Domain context verified end-to-end**: 9,633/9,633 request
+lines in the 7 batch files carry the `context` field, e.g.
+`'Domain: Physics. Subfield: Fluid Dynamics.'` (an earlier check that
+looked for the field at the body level was a false alarm — it lives inside
+the user-message JSON).
+
+**CSVs/metrics.** `final_translations.csv` 14,080 rows (Math 4,839 · CS
+1,800 · Physics 1,695 · Energy 1,328 · Electrical 1,015 · Chemical 885 ·
+Earth 781 · Aerospace 770 · Mechanical 641 · Materials 241 · Interdisciplinary
+85) · clean 10,976 rows. `dataset_metrics` table is **stale** (Nov 15
+numbers) — rebuild in next write window.
+
+**Findings / follow-ups (none blocking):**
+1. 30 FAILED chunks (`provider_output_invalid`, attempts exhausted at 4) —
+   not auto-retried; a one-off reset to PENDING in a write window should
+   recover most (failures are math-contract validation, largely stochastic).
+2. 16 residual approved-true PENDING rows — next run submits them.
+3. `fails_report: translate_fails.jsonl` config key is dead — no code writes
+   that file; failure reasons are in `translation_requests` (adequate).
+4. 5,000 `abandoned` requests from Nov 8 pre-date the current run; harmless
+   (those chunks were re-submitted and completed).

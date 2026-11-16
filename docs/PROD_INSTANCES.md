@@ -5,11 +5,12 @@ production host. This is the single source of truth for *where each instance
 lives and what state it is in*; the root [README](../README.md) describes how
 the pipeline itself works.
 
-**Last verified:** 2026-11-15 ~16:05 (host local time), via read-only SSH
-inspection + read-only PostgreSQL queries. State reflects the T1+T2 prod
-window (14:59–15:19) plus the second pass (15:41–15:59) documented in
-[PROD_TASKS_INVESTIGATION.md](PROD_TASKS_INVESTIGATION.md); both daemons are
-stopped (books by operator choice, papers unchanged).
+**Last verified:** 2026-11-16 ~19:40 (host local time), via read-only SSH
+inspection + read-only PostgreSQL queries. Books state reflects the
+T1+T2 prod window (Nov 15) plus the first full translation run
+(Nov 16 12:00–19:34), documented in
+[PROD_TASKS_INVESTIGATION.md](PROD_TASKS_INVESTIGATION.md). Both daemons are
+stopped (books by operator choice after the run, papers unchanged).
 
 > [!IMPORTANT]
 > The `config.yaml` on each prod instance is a **protected file**: `deploy.sh`
@@ -32,15 +33,15 @@ stopped (books by operator choice, papers unchanged).
 
 Deploy archives in the drop dir name their commit:
 `quick_pipeline-<commit>[_<ns>[_<pid>]].tar.gz`. Archives are removed after
-each deploy (`--clean`); last deployed: `quick_pipeline-6186bbe_*` (Nov 15 →
-books instance).
+each deploy (`--clean`); last deployed: `quick_pipeline-c493708_*` (Nov 15
+second pass → books instance).
 
 Code revisions pinned by md5-comparing remote files against git blobs:
 
 | Instance | Running code | Verified files |
 |---|---|---|
 | ru_papers_pipeline | `7d33769` (Nov 13 2026 deploy) | `preprocess_translations.py`, `source_gate.py`, `pdf_ingester.py`, `worker_approver.py`, `translate_batch.py` all match `7d33769` |
-| ru_books_pipeline | `6186bbe` (Nov 15 2026 window deploy) | `main.py` md5-verified by `deploy.sh` on both window deploys (`f364cff`, `6186bbe`); now includes the domain-context feature (predates: `2aa2666` from Nov 5, which lacked `69370cb` ru source-language gating and `7d33769` remediation script) |
+| ru_books_pipeline | `c493708` (Nov 15 2026 second-pass deploy) | `main.py` md5-verified by `deploy.sh` on every window deploy (`f364cff`, `6186bbe`, `d9e83d3`, `c493708`); includes ru source-language gating (`69370cb`), domain-context feature, and the metrics header fix (`6186bbe`) |
 
 ---
 
@@ -107,7 +108,7 @@ shutting down**. Daemon not running as of Nov 15.
 | Path | `/mnt/g/Translator/projects/abaspour_test/ru_books_pipeline` |
 | Database | `ru_books_db` |
 | Corpus | Russian books (long-form, 158–567+ pages) |
-| Input root | `./books/` — 12 domain dirs after the 2026-11-15 window (11 `domains.json` taxonomy dirs + `general` for 27 uncataloged PDFs) |
+| Input root | `./books/` — 11 `domains.json` taxonomy dirs after the 2026-11-15 windows (second pass assigned all former `general/` stragglers; `books/general/` now empty, kept in `domain_dirs` for future drops) |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
 
 ### Config highlights (live `config.yaml`, window edit Nov 15 15:10)
@@ -120,47 +121,75 @@ Differences vs the papers instance:
 - `backend: batch`; a `codex` section (gpt-6-luna, proxy `127.0.0.1:10808`) is present but unused
 - **window additions (2026-11-15)**: `source.domain_dirs` expanded from 1
   entry to 12 (11 taxonomy dirs + `general`); `source.book_catalog:
-  docs/book_catalog.json` (116 rel_path → subfield entries);
-  `translate.include_domain_context: true` (domain/subfield injected per
-  translation request — new `6186bbe` code)
+  docs/book_catalog.json` (143 rel_path → subfield entries after the second
+  pass); `translate.include_domain_context: true` (domain/subfield injected
+  per translation request — verified end-to-end on the Nov 16 run: 9,633/9,633
+  request lines carried the `context` field)
 - otherwise same: ru→fa, `gpt-4o-mini`, KEY_1 disabled, source gate on, LLM approval off, math protection on
 
-### State snapshot (2026-11-15, after both windows; daemon stopped)
+### State snapshot (2026-11-16, after first full run; daemon stopped)
 
 ```
-documents : ACTIVE 75 | COMPLETED 17 | QUARANTINED 57   (total 149)
-chunks    : PENDING 542,293 | DONE 3,757               (total 546,050)
-approved  : NULL 111,595 (backlog was 384,845 pre-window; daemon drained
-            ~273k at ~5,000/cycle before the operator stop) |
-            true 3,817 PENDING + 3,757 DONE | false 426,881 PENDING
-batches   : 1 COMPLETED (Nov 8), 0 in flight — extractor held below batch limit the whole run
-code      : c493708 (Nov 15 second-pass deploy; domain-context feature + metrics header fix)
+documents : ACTIVE 11 | COMPLETED 81 | QUARANTINED 57   (total 149)
+chunks    : PENDING 531,940 | DONE 14,080 | FAILED 30   (total 546,050)
+approved  : NULL 0 (backlog fully evaluated — Nov 15's 111,595 finished here)
+            | true 16 PENDING (residual) + 14,080 DONE + 30 FAILED
+            | false 531,924 PENDING (source-gate/LLM rejects — terminal by design)
+batches   : 8 COMPLETED (batch 1 Nov 8; batches 2–8 Nov 16 12:00–19:28), 0 in flight
+requests  : 12,904 accepted · 1,725 provider_error (provider_output_invalid;
+            Nov 8: 1,549 all recovered by retry · Nov 16: 176, incl. the 120
+            attempts of the 30 chunks that exhausted retries) ·
+            5,000 abandoned (Nov 8 orphaned PREPARED, startup recovery) ·
+            4 rejected (placeholder_missing)
+code      : c493708 (unchanged since Nov 15 second pass)
 ```
 
-All 57 quarantined docs are `no_text_layer` (scanned books). The 17 COMPLETED
-= 4 pre-window + 13 whose last PENDING chunks were all rejected by the
-re-gate/approver (fully terminal). All 149 docs carry a `domains.json` domain
-(`general` is gone — second pass assigned all 27 former stragglers; 143 docs
-+ all their chunks carry subfield). Chunks by domain: Physics 272,385 ·
-Mathematics 135,013 · Computer Science 47,273 · Mechanical 38,054 ·
-Electrical 18,082 · Earth 7,815 · Energy 7,616 · Aerospace 7,103 · Chemical
-6,462 · Materials 3,321 · Interdisciplinary 2,926.
+Pipeline is effectively **exhausted**: every one of the 546,050 chunks has
+been evaluated, and every approvable chunk has been submitted. The 531,924
+`approved=false` PENDING rows will never be translated (that is the source
+gate working). Residual work if a next run is wanted: the 16 residual
+approved PENDING rows, and the 30 FAILED chunks (all
+`provider_output_invalid` — math-contract validation failures; not
+auto-retried, would need a one-off `status→PENDING` reset in a write window).
 
-Metrics: `exported` 3,757 (Mathematics 2,941 · Aerospace 404 · Electrical 350
-· Interdisciplinary 62) · `clean` 2,559 (Mathematics 1,934 · Aerospace 372 ·
-Electrical 244 · Interdisciplinary 9) — no `general` domain rows remain.
-Pre-window state preserved in `backups/20261115/` (config.yaml + both CSVs +
-stray check_report.xlsx) and DB tables `documents_bak_domains_20261115` /
-`chunks_bak_domains_20261115`; pre-second-pass state in
+All 57 quarantined docs are `no_text_layer` (scanned books). 81 COMPLETED
+docs (4 pre-window + 13 terminal-after-re-gate + 64 finished by this run).
+All 149 docs carry a `domains.json` domain; 143 docs + all their chunks
+carry subfield. Chunks by domain: Physics 272,385 · Mathematics 135,013 ·
+Computer Science 47,273 · Mechanical 38,054 · Electrical 18,082 · Earth 7,815
+· Energy 7,616 · Aerospace 7,103 · Chemical 6,462 · Materials 3,321 ·
+Interdisciplinary 2,926.
+
+**Translation output (Nov 16 run):** 9,453 new DONE from batches 2–8 + 870
+dedup-reuse DONE (batch_id NULL) = 10,323 new rows. DONE breakdown by batch:
+2: 4,973 · 3: 4,458 · 4: 10 · 5: 7 · 6: 1 · 7: 3 · 8: 1 (batches 4–8 were
+retry/stragglers). Quality spot-check (400-row sample of 9,453): echo
+1.0% · low-Arabic-script 2.8% · Latin-heavy 0.5% · suspiciously short 1.0%;
+12 hand-read samples were fluent publication-quality Persian with math
+spans, `_emphasis_` and `<mark>` markup preserved. Domain-context feature
+verified end-to-end (9,633/9,633 request lines carry `context`).
+
+CSVs (rebuilt by the daemon at 19:34): `final_translations.csv` 14,080 rows
+(Mathematics 4,839 · CS 1,800 · Physics 1,695 · Energy 1,328 · Electrical
+1,015 · Chemical 885 · Earth 781 · Aerospace 770 · Mechanical 641 · Materials
+241 · Interdisciplinary 85) · `preprocessed_translations.csv` 10,976 rows
+(postprocess dropped ~3,104). **`dataset_metrics` table is STALE** (still
+Nov 15's 3,757-row numbers) — `rebuild_dataset_metrics.py --apply` needed
+in the next write window. Note: `fails_report: translate_fails.jsonl` in
+`config.yaml` is a dead key — no code writes that file; failure reasons live
+in the `translation_requests` table instead.
+
+Backups: pre-window in `backups/20261115/` (config.yaml + both CSVs + stray
+check_report.xlsx) and DB tables `documents_bak_domains_20261115` /
+`chunks_bak_domains_20261115`; pre-second-pass in
 `documents_bak_domains2_20261115` / `chunks_bak_domains2_20261115`.
 
-**Daemon stopped** (operator kill 2026-11-15 ~15:40, before the second
-pass). Last run 15:16–15:40: book catalog loaded (116 entries), 12 domain
-dirs, 0 re-ingestion, approver drained the never-evaluated backlog from
-384,845 to 111,595 (overwhelmingly source-gate rejects; real prose approved
-steadily), 0 errors. Restart: `nohup .venv/bin/python main.py >
-daemon_20261115.log 2>&1 &` from the instance dir (catalog now has 143
-entries; `books/general/` is empty).
+**Daemon stopped** (operator, 2026-11-16 after the run completed). Runs:
+Nov 15 15:16–15:40 (drained 384,845 → 111,595 NULLs) and Nov 16 ~12:00–19:34
+(finished the backlog, 7 batches). The Nov 16 run has **no log file**
+(run in a terminal; `daemon_20261115.log` holds only the Nov 15 run, last
+line 15:40:30). Restart: `nohup .venv/bin/python main.py >
+daemon_<date>.log 2>&1 &` from the instance dir.
 
 ---
 
@@ -171,11 +200,12 @@ entries; `books/general/` is empty).
   `.env`, `translate_chunks/` cache, `translate_batches/`, and CSVs.
 - **One daemon per database** — enforced by convention only. Never start two
   submitters against one DB (double-submits the same chunks).
-- **Books instance runs stale code** (`2aa2666`): it lacks the ru
-  source-language gating hardening (`69370cb`) and the English-contamination
-  remediation tooling (`7d33769`). Any fix shipped to the papers instance is
-  **not** automatically present in the books instance — deploy each
-  separately.
+- **Papers instance runs older code** (`7d33769`): it predates the
+  `rebuild_dataset_metrics.py` header fix (`6186bbe`), so a metrics rebuild
+  on that instance would fail on the 5-column export header — deploy
+  `>=6186bbe` there before rebuilding metrics. Books runs `c493708` with all
+  fixes. Any fix shipped to one instance is **not** automatically present in
+  the other — deploy each separately.
 - Both instances list the same key env-var names; whether the underlying OpenAI
   accounts are the same is not recorded here (secret material, kept in `.env`
   on the box only).
