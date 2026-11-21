@@ -428,3 +428,237 @@ def test_ocr_pdf_done_count_mismatch(tmp_path):
 
     with pytest.raises(OcrError, match="done line"):
         ocr_pdf(str(path), "http://127.0.0.1:50005", transport=transport)
+
+
+# ---------------------------------------------------------------------------
+# OCR quality gate (source.ocr.quality_gate): worker-level wiring
+# ---------------------------------------------------------------------------
+
+LONG_RU_TEXT = (
+    "Настоящая работа посвящена исследованию математического моделирования "
+    "нелинейных динамических систем с распределенными параметрами во времени. "
+    "Полученные результаты имеют как теоретическое, так и практическое значение."
+)
+
+
+class FakeGate:
+    """Stand-in for OcrQualityGate recording judge calls. ``behavior`` selects
+    the verdict profile: all-clean / first-dirty / all-dirty / error."""
+
+    instances = []
+
+    def __init__(self, llm_cfg, workers=8, reject_log="ocr_gate_rejects.jsonl"):
+        self.llm_cfg = llm_cfg
+        self.workers = workers
+        self.reject_log = reject_log
+        self.model = llm_cfg.get("model", "gemma4")
+        self.judge_calls = []
+        self.behavior = "all-clean"
+        FakeGate.instances.append(self)
+
+    def judge_chunks(self, rel_path, chunks):
+        self.judge_calls.append((rel_path, len(chunks)))
+        if self.behavior == "error":
+            return None, [], "judge call failed: connection refused"
+        if self.behavior == "all-dirty":
+            rejected = [
+                {"chunk_idx": i, "text": t,
+                 "verdict": {"clean": False, "issues": ["x"], "summary": "s"}}
+                for i, t in enumerate(chunks)
+            ]
+            return [], rejected, None
+        if self.behavior == "first-dirty":
+            rejected = [
+                {"chunk_idx": 0, "text": chunks[0],
+                 "verdict": {"clean": False, "issues": ["x"], "summary": "s"}}
+            ]
+            return list(chunks[1:]), rejected, None
+        return list(chunks), [], None
+
+
+def enable_gate(monkeypatch, tmp_path, **gate_over):
+    """Build an ocr config with the quality gate on, swapping in FakeGate."""
+    gcfg = {
+        "enabled": True,
+        "config": "local_gemma",
+        "workers": 2,
+        "reject_log": str(tmp_path / "rej.jsonl"),
+    }
+    gcfg.update(gate_over)
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {
+            "base_url": "http://127.0.0.1:40002/v1",
+            "model": "gemma4",
+            "api_key_env": "K",
+        },
+    )
+    monkeypatch.setattr(pdf_ingester, "OcrQualityGate", FakeGate)
+    return ocr_cfg(quality_gate=gcfg)
+
+
+def test_quality_gate_drop_semantics(tmp_path, monkeypatch):
+    """FakeGate mirrors OcrQualityGate's contract: dirty chunks come back in
+    ``rejected`` with their original index, clean ones in order."""
+    FakeGate.instances = []
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": enable_gate(monkeypatch, tmp_path)},
+    )
+    gate = FakeGate.instances[0]
+    kept, rejected, err = gate.judge_chunks("physics/scan.pdf", ["a", "b", "c", "d"])
+    assert err is None
+    assert kept == ["a", "b", "c", "d"]
+    assert rejected == []
+    gate.behavior = "first-dirty"
+    kept, rejected, err = gate.judge_chunks("physics/scan.pdf", ["a", "b", "c", "d"])
+    assert err is None
+    assert kept == ["b", "c", "d"]
+    assert [r["chunk_idx"] for r in rejected] == [0]
+
+
+def test_quality_gate_keeps_only_clean_chunks_in_db(tmp_path, monkeypatch):
+    FakeGate.instances = []
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": enable_gate(monkeypatch, tmp_path)},
+        cfg_over={"max_chars": 200},
+    )
+    write_pdf(source_cfg, "scan.pdf")
+    stub_scan(monkeypatch)
+    stub_ocr(monkeypatch, text=LONG_RU_TEXT * 20)
+    FakeGate.instances[0].behavior = "first-dirty"
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    pre_gate_chunks = FakeGate.instances[0].judge_calls[0][1]
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.ACTIVE
+        chunks = s.query(Chunk).filter_by(document_id=doc.id).count()
+        assert chunks == pre_gate_chunks - 1
+
+
+def test_quality_gate_all_rejected_quarantines(tmp_path, monkeypatch):
+    FakeGate.instances = []
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": enable_gate(monkeypatch, tmp_path)},
+    )
+    write_pdf(source_cfg, "scan.pdf")
+    stub_scan(monkeypatch)
+    stub_ocr(monkeypatch, text=RU_OCR_TEXT)
+    FakeGate.instances[0].behavior = "all-dirty"
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.QUARANTINED
+        assert doc.quarantine_reason == "ocr_quality_gate_rejected_all"
+        assert s.query(Chunk).count() == 0
+
+
+def test_quality_gate_unavailable_quarantines(tmp_path, monkeypatch):
+    FakeGate.instances = []
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": enable_gate(monkeypatch, tmp_path)},
+    )
+    write_pdf(source_cfg, "scan.pdf")
+    stub_scan(monkeypatch)
+    stub_ocr(monkeypatch, text=RU_OCR_TEXT)
+    FakeGate.instances[0].behavior = "error"
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.QUARANTINED
+        assert doc.quarantine_reason.startswith("ocr_quality_gate_unavailable")
+        assert "connection refused" in doc.quarantine_reason
+        assert s.query(Chunk).count() == 0
+
+
+def test_quality_gate_min_clean_ratio_quarantines(tmp_path, monkeypatch):
+    FakeGate.instances = []
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": enable_gate(monkeypatch, tmp_path, min_clean_ratio=0.99)},
+        cfg_over={"max_chars": 200},
+    )
+    write_pdf(source_cfg, "scan.pdf")
+    stub_scan(monkeypatch)
+    stub_ocr(monkeypatch, text=LONG_RU_TEXT * 20)
+    FakeGate.instances[0].behavior = "first-dirty"
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.QUARANTINED
+        assert "ocr_quality_gate (clean ratio" in doc.quarantine_reason
+
+
+def test_quality_gate_requires_ocr_enabled(tmp_path, monkeypatch):
+    gcfg = {"enabled": True, "config": "local_gemma"}
+    with pytest.raises(ValueError, match="source.ocr.enabled"):
+        make_worker(tmp_path, {"ocr": {"enabled": False, "quality_gate": gcfg}})
+
+
+def test_quality_gate_skips_born_digital_documents(tmp_path, monkeypatch):
+    FakeGate.instances = []
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": enable_gate(monkeypatch, tmp_path)},
+    )
+    write_pdf(source_cfg, "clean.pdf")
+    prose = "This part of IEC 60050 gives the general terms used in electrotechnology. " * 10
+    monkeypatch.setattr(
+        pdf_ingester,
+        "extract_document",
+        lambda path, backend="plain", options=None: ExtractResult(
+            text=prose, page_count=10, is_markdown=False
+        ),
+    )
+    ocr_calls = stub_ocr(monkeypatch, text=RU_OCR_TEXT)
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    assert ocr_calls == []
+    assert FakeGate.instances[0].judge_calls == []
+    with db.get_session() as s:
+        assert s.query(Document).one().status == DocumentStatus.ACTIVE
+
+
+def test_ocr_extract_caches_by_sha(tmp_path, monkeypatch):
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": ocr_cfg(cache_dir=str(tmp_path / "ocr_cache"))},
+    )
+    path = write_pdf(source_cfg, "scan.pdf")
+    calls = stub_ocr(monkeypatch, text=RU_OCR_TEXT, page_count=10)
+
+    first = w._ocr_extract(path, "abc123")
+    second = w._ocr_extract(path, "abc123")
+
+    assert first == (RU_OCR_TEXT, 10)
+    assert second == first
+    assert calls == ["http://127.0.0.1:50005"]  # service hit exactly once
+    cache_file = tmp_path / "ocr_cache" / "abc123.ocr.json"
+    cached = json.loads(cache_file.read_text())
+    assert cached["sha256"] == "abc123"
+    assert cached["text"] == RU_OCR_TEXT
+
+
+def test_ocr_extract_corrupt_cache_reruns_ocr(tmp_path, monkeypatch):
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": ocr_cfg(cache_dir=str(tmp_path / "ocr_cache"))},
+    )
+    path = write_pdf(source_cfg, "scan.pdf")
+    calls = stub_ocr(monkeypatch, text=RU_OCR_TEXT, page_count=10)
+    cache_dir = tmp_path / "ocr_cache"
+    cache_dir.mkdir()
+    (cache_dir / "abc123.ocr.json").write_text("{not json")
+
+    text, pages = w._ocr_extract(path, "abc123")
+
+    assert (text, pages) == (RU_OCR_TEXT, 10)
+    assert calls == ["http://127.0.0.1:50005"]

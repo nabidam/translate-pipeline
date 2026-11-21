@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Re-ingest quarantined no-text-layer documents once OCR is available.
+"""Re-ingest quarantined documents once OCR (and its quality gate) can recover
+them.
 
-Documents quarantined with reason ``no_text_layer ...`` are QUARANTINED
-`documents` rows with no chunks. `discover_pdfs` skips every rel_path already
-in the table, so the ingester will never retry them on its own. This script
-removes those rows so the next ingest cycle re-runs `_ingest_one` for each
-PDF; with `source.ocr.enabled: true` the OCR service is attempted before
-quarantining again.
+Documents quarantined with reason ``no_text_layer ...`` or
+``ocr_quality_gate ...`` are QUARANTINED `documents` rows with no chunks.
+`discover_pdfs` skips every rel_path already in the table, so the ingester
+will never retry them on its own. This script removes those rows so the next
+ingest cycle re-runs `_ingest_one` for each PDF; with `source.ocr.enabled:
+true` the OCR service is attempted before quarantining again, and a
+quality-gate quarantine retries only the gate (the OCR text itself is cached
+by sha256, so the retry is cheap).
 
-Only `no_text_layer` rows are touched — duplicate_sha256, foreign_language
+Only the matching reasons are touched — duplicate_sha256, foreign_language
 and the other reasons are left exactly as they are (a duplicate would simply
 re-quarantine, and the others have a different remedy).
 
@@ -21,6 +24,7 @@ Usage:
     python scripts/reingest_no_text_layer.py            # dry run
     python scripts/reingest_no_text_layer.py --apply
     python scripts/reingest_no_text_layer.py --reason-prefix extraction_exploded
+    python scripts/reingest_no_text_layer.py --reason-prefix ocr_quality_gate
 """
 
 import argparse
@@ -31,6 +35,8 @@ import yaml
 from dotenv import load_dotenv
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from sqlalchemy import or_
 
 from db_manager import DBManager  # noqa: E402
 from models import Chunk, Document, DocumentStatus  # noqa: E402
@@ -46,21 +52,27 @@ def main():
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument(
         "--reason-prefix",
-        default="no_text_layer",
-        help="only delete quarantined rows whose reason starts with this "
-        "(default: no_text_layer — the reason the OCR fallback can recover; "
-        "note: the OCR path is not tried for extraction_exploded rows, so "
-        "passing that prefix only re-quarantines them)",
+        action="append",
+        default=None,
+        help="only delete quarantined rows whose reason starts with this; "
+        "repeatable. Default (unspecified): no_text_layer — the reason the "
+        "OCR fallback can recover. Pass ocr_quality_gate to retry documents "
+        "quarantined by the LLM quality gate (the OCR text is cached, so the "
+        "retry is cheap). Note: the OCR path is not tried for "
+        "extraction_exploded rows, so passing that prefix only re-quarantines "
+        "them.",
     )
     parser.add_argument("--apply", action="store_true", help="actually delete")
     args = parser.parse_args()
+
+    prefixes = args.reason_prefix or ["no_text_layer"]
 
     load_dotenv()
     db_url = os.getenv(
         "POSTGRES_URL", "postgresql://user:pass@localhost:5432/quick_pipeline_db"
     )
     print(f"database: {db_url.split('@')[-1]}")
-    print(f"reason prefix: {args.reason_prefix!r}")
+    print(f"reason prefix(es): {prefixes}")
 
     cfg = load_cfg(args.config)
     ocr_cfg = (cfg.get("source", {}) or {}).get("ocr", {}) or {}
@@ -76,7 +88,12 @@ def main():
             session.query(Document)
             .filter(
                 Document.status == DocumentStatus.QUARANTINED,
-                Document.quarantine_reason.like(args.reason_prefix + "%"),
+                or_(
+                    *(
+                        Document.quarantine_reason.like(prefix + "%")
+                        for prefix in prefixes
+                    )
+                ),
             )
             .order_by(Document.rel_path)
             .all()

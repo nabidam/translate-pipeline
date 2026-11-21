@@ -1216,11 +1216,54 @@ client in `ocr_client.py`) via `POST /ocr/stream` with
 - `ocr.enabled` without a `base_url` fails startup (loud, like
   `source.book_catalog`).
 
+**OCR text cache.** The OCR result is stored as
+`<chunks_dir>/ocr_cache/<sha256>.ocr.json` (override with
+`source.ocr.cache_dir`) the first time a PDF is OCR'd. A re-ingest of the
+same file then skips the OCR pass entirely — this is what makes retrying a
+quality-gate quarantine cheap, and it also protects against re-OCR after
+partial failures. Delete a cache file to force a fresh OCR run (e.g. after
+upgrading the OCR service or model).
+
+**OCR quality gate (`source.ocr.quality_gate`, default off).** OCR text can
+carry recognition errors no deterministic check sees: confused look-alikes
+(I/l/1, O/0, B/8, Cyrillic/Latin homoglyphs), words cut off mid-word, glued
+or duplicated fragments, garbage spans. When enabled, every candidate chunk
+of an OCR'd document is sent to a judge LLM (a named LLM section from
+config.yaml via `quality_gate.config`, default `local_gemma` — Gemma4 on the
+local vLLM endpoint) with a strict-JSON-schema contract
+(`clean` / `issues` / `summary`; client in `ocr_quality_gate.py`):
+
+- **Clean chunks** are kept and flow through the normal pipeline.
+- **Dirty chunks** are dropped from the document and recorded one-per-line
+  in `quality_gate.reject_log` (default `ocr_gate_rejects.jsonl`:
+  rel_path, chunk index, chunk head, issues, summary) for audit.
+- **Judge unavailable** (transport error after retries, or the model
+  refuses the JSON contract) quarantines the *whole* document as
+  `ocr_quality_gate_unavailable: ...` — fail-closed: unvetted OCR text never
+  enters the corpus. A circuit breaker (5 min) skips the retry ladder for
+  subsequent documents while the judge is down.
+- **`min_clean_ratio`** (default 0.0 = per-chunk dropping only) optionally
+  quarantines the whole document as `ocr_quality_gate (clean ratio ...)`
+  when the fraction of clean chunks falls below it — for scans that are bad
+  enough that the surviving text is not worth translating.
+- `quality_gate.enabled` with `ocr.enabled: false` fails startup.
+- The gate runs **only for OCR'd documents** (born-digital text has no OCR
+  errors to judge), **only at ingest** (after the split, before the DB
+  write), and never replaces the approver's source gate, which still runs on
+  every chunk downstream. LaTeX math spans are expected in this corpus and
+  the prompt instructs the judge to ignore math presence (broken formula
+  transcriptions are still reportable issues).
+- Judge calls are parallel (`quality_gate.workers`, default 8) via a thread
+  pool; at ~2–3 s/chunk on a single vLLM GPU, gating a 500-page book adds
+  roughly 5–15 minutes to its ingestion slot.
+
 Already-quarantined scans are not retried automatically — `discover_pdfs`
 skips every `rel_path` already in `documents`. To OCR the pre-existing
 quarantine population: `scripts/reingest_no_text_layer.py` (dry run by
 default; skips rows that somehow carry chunks), then let the daemon's next
-ingest cycle re-run them.
+ingest cycle re-run them. Gate quarantines are retryable the same way with
+`--reason-prefix ocr_quality_gate` (the OCR text comes from the cache, so
+only the judge pass is re-paid).
 
 ## 20. Ingestion robustness, SBD shadow-string segmentation, and quarantine invariants
 

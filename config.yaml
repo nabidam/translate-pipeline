@@ -49,6 +49,22 @@ source:
   #   enabled: false
   #   base_url: http://127.0.0.1:50005
   #   timeout_seconds: 600   # per-stream-line gap bound, not whole-document
+  #   # cache_dir: ocr_cache  # OCR text is cached here by the PDF's sha256 so a
+  #   #                       # re-ingest after a quality-gate quarantine does
+  #   #                       # not pay the OCR pass again
+  #   # quality_gate: LLM-as-judge over the OCR'd chunks (OCR documents only).
+  #   # Failed chunks are dropped (and recorded in reject_log); a judge that
+  #   # cannot reach a verdict quarantines the whole document (fail-closed:
+  #   # unvetted OCR text never enters the corpus). Re-ingesting the quarantine
+  #   # retries only the gate, since the OCR text itself is cached.
+  #   #   quality_gate:
+  #   #     enabled: false
+  #   #     config: local_gemma   # named LLM section below (Gemma4 @40002)
+  #   #     workers: 8            # parallel judge calls
+  #   #     min_clean_ratio: 0.0  # doc-level: quarantine if the fraction of
+  #   #                           # clean chunks falls below this (0 = per-chunk
+  #   #                           # dropping only)
+  #   #     reject_log: ocr_gate_rejects.jsonl
   # Content-level duplicate detection. Documents are keyed by rel_path, so the
   # same PDF under two names ingested twice: 20.9% of the standards export was
   # redundant, and copies filed under two domain dirs produced identical text

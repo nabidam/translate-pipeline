@@ -104,6 +104,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `extraction_fallback.backend_options` | Options passed to that backend. |
 | | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — the OCR fallback only covers the `no_text_layer` check. |
 | | `ocr.enabled` / `ocr.base_url` / `ocr.timeout_seconds` | Optional dots.ocr service (e.g. `http://127.0.0.1:50005`) for scanned PDFs at the no-text-layer check (default disabled). ARCHITECTURE §19.9. |
+| | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks (default disabled; `config` names an LLM section, default `local_gemma`). Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
 | `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API) or `codex` (per-chunk via OpenAI Codex CLI). |
 | | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
@@ -617,7 +618,10 @@ WHERE status = 'PENDING'
   already-quarantined scans (e.g. after enabling OCR):
   `python scripts/reingest_no_text_layer.py` (dry run by default, `--apply`
   to delete) — it removes the `no_text_layer` QUARANTINED rows and the
-  ingester re-ingests them on the next cycle.
+  ingester re-ingests them on the next cycle. Documents quarantined by the
+  OCR quality gate retry the same way with
+  `--reason-prefix ocr_quality_gate` (the OCR text is cached by sha256, so
+  only the judge pass is re-paid).
 - **New PDFs** can be dropped into the input tree at any time; the ingester
   discovers them by relative path. Replacing an already-ingested file's
   *content* is not detected (identity is `rel_path`); add it under a new name

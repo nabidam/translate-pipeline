@@ -34,6 +34,7 @@ from translate_text import split_into_chunks, split_markdown_into_chunks
 from chunk_cache import cache_path
 from extractors import extract as extract_document
 from ocr_client import OcrError, ocr_pdf
+from ocr_quality_gate import OcrQualityGate
 
 logger = logging.getLogger("pdf_ingester")
 
@@ -114,6 +115,37 @@ class PdfIngesterWorker:
             raise ValueError(
                 "source.ocr.enabled is true but source.ocr.base_url is empty"
             )
+        # OCR text cache: OCR is expensive (~5s/page), so its output is stored
+        # by the PDF's sha256. A re-ingest after a quality-gate quarantine then
+        # retries only the gate, not the OCR pass. Delete a cache file to force
+        # a fresh OCR run (e.g. after an OCR service/model upgrade). Defaults
+        # to a subdirectory of the chunk cache dir so both live in the
+        # instance's data area.
+        self.ocr_cache_dir = str(
+            ocr_cfg.get("cache_dir")
+            or os.path.join(cfg.get("chunks_dir", "translate_chunks"), "ocr_cache")
+        )
+        # Optional OCR quality gate: an LLM judge inspects every OCR'd chunk
+        # for recognition errors (confused look-alikes, broken words, garbage
+        # spans). Clean chunks are kept; dirty ones are dropped and recorded.
+        # Judge unreachable after retries -> the document is quarantined
+        # (fail-closed): unvetted OCR text never enters the corpus.
+        qg_cfg = dict(ocr_cfg.get("quality_gate", {}) or {})
+        self.ocr_gate_enabled = bool(qg_cfg.get("enabled", False))
+        self.ocr_gate_min_clean_ratio = float(qg_cfg.get("min_clean_ratio", 0.0))
+        self.ocr_gate = None
+        if self.ocr_gate_enabled:
+            if not self.ocr_enabled:
+                raise ValueError(
+                    "source.ocr.quality_gate.enabled is true but "
+                    "source.ocr.enabled is false"
+                )
+            llm_section = str(qg_cfg.get("config", "local_gemma"))
+            self.ocr_gate = OcrQualityGate(
+                self._load_llm_section(llm_section),
+                workers=int(qg_cfg.get("workers", 8)),
+                reject_log=str(qg_cfg.get("reject_log", "ocr_gate_rejects.jsonl")),
+            )
         # Content-level duplicate detection. rel_path uniqueness alone let the
         # same PDF in under two names, producing duplicate corpora (20.9% of the
         # standards export) and, when the copies sat in different domain dirs,
@@ -158,10 +190,16 @@ class PdfIngesterWorker:
             if self.ocr_enabled
             else "disabled"
         )
+        gate_state = (
+            f"quality_gate={self.ocr_gate.model} (min_clean_ratio="
+            f"{self.ocr_gate_min_clean_ratio:.2f})"
+            if self.ocr_gate is not None
+            else "quality_gate=off"
+        )
         logger.info(
             f"PDF ingester initialized: root={self.input_root}, "
             f"{len(self.domain_dirs)} domain dir(s), extractor={self.extractor}, "
-            f"ocr={ocr_state}, split_workers={self.split_workers}"
+            f"ocr={ocr_state}, {gate_state}, split_workers={self.split_workers}"
         )
 
     def _build_block_gate(self, cfg):
@@ -187,6 +225,20 @@ class PdfIngesterWorker:
         return lambda text: source_gate_reason(
             text, gate_config, math_protection_enabled=math_enabled
         )
+
+    def _load_llm_section(self, name):
+        """Load a named LLM section from config.yaml (same convention as the
+        approver's LLM approval: a top-level section holding base_url, model,
+        api_key_env, timeout, max_retries, optional proxy). The file read keeps
+        the constructor signature unchanged; tests monkeypatch this method."""
+        import yaml
+
+        with open("config.yaml", "r", encoding="utf-8") as f:
+            full_cfg = yaml.safe_load(f)
+        llm_cfg = full_cfg.get(name, {})
+        if not llm_cfg:
+            raise ValueError(f"LLM section '{name}' not found in config.yaml")
+        return llm_cfg
 
     def _make_executor(self):
         # forkserver, not fork: the ingester runs in a thread next to the
@@ -294,17 +346,48 @@ class PdfIngesterWorker:
                 ex.shutdown()
         return ingested
 
-    def _ocr_extract(self, abs_path):
+    def _ocr_extract(self, abs_path, sha):
         """Run the configured dots.ocr service over the whole PDF.
+
+        The result is cached under ocr_cache_dir keyed by the PDF's sha256, so
+        a re-ingest of the same file (e.g. after a quality-gate quarantine)
+        skips the expensive OCR pass entirely. A cache read failure is logged
+        and the OCR is simply re-run.
 
         Returns (full_text, page_count). Raises OcrError on any service or
         transport failure; the caller quarantines the document in that case.
         """
-        return ocr_pdf(
+        cache_file = os.path.join(self.ocr_cache_dir, f"{sha}.ocr.json")
+        if os.path.exists(cache_file):
+            try:
+                with open(cache_file, "r", encoding="utf-8") as f:
+                    cached = json.load(f)
+                text, pages = str(cached["text"]), int(cached["pages"])
+                logger.info(
+                    f"OCR cache hit for {os.path.basename(abs_path)}: "
+                    f"{pages} pages"
+                )
+                return text, pages
+            except Exception as e:
+                logger.warning(f"OCR cache unreadable for {sha}: {e}; re-running OCR")
+        text, pages = ocr_pdf(
             abs_path,
             base_url=self.ocr_base_url,
             timeout_seconds=self.ocr_timeout_seconds,
         )
+        try:
+            os.makedirs(self.ocr_cache_dir, exist_ok=True)
+            tmp_file = cache_file + ".tmp"
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(
+                    {"sha256": sha, "pages": pages, "text": text},
+                    f,
+                    ensure_ascii=False,
+                )
+            os.replace(tmp_file, cache_file)
+        except Exception as e:
+            logger.warning(f"Could not write OCR cache {cache_file}: {e}")
+        return text, pages
 
     def _active_duplicate(self, sha):
         """Return an ACTIVE document with this content hash, or None.
@@ -427,7 +510,7 @@ class PdfIngesterWorker:
             if self.ocr_enabled and page_count > 0:
                 t0 = time.monotonic()
                 try:
-                    ocr_text, ocr_pages = self._ocr_extract(abs_path)
+                    ocr_text, ocr_pages = self._ocr_extract(abs_path, sha)
                 except OcrError as e:
                     ocr_error = str(e)
                     logger.warning(f"OCR failed for {rel_path}: {e}")
@@ -500,9 +583,47 @@ class PdfIngesterWorker:
                 subfield=subfield,
             )
             return
+        gate_active = ocr_used and self.ocr_gate is not None
+        if gate_active:
+            # LLM quality gate over the OCR'd chunks (OCR documents only:
+            # born-digital text has no OCR errors to judge). Clean chunks are
+            # kept, dirty ones dropped and recorded in the gate's reject log.
+            pre_gate_count = len(chunks)
+            kept, rejected, gate_error = self.ocr_gate.judge_chunks(rel_path, chunks)
+            if gate_error is not None:
+                # Fail-closed: no verdict, no unvetted text in the corpus.
+                # Re-ingesting the quarantine retries the gate cheaply because
+                # the OCR text itself is cached.
+                self._quarantine(
+                    rel_path, sha, domain, page_count,
+                    f"ocr_quality_gate_unavailable: {gate_error[:200]}",
+                    subfield=subfield,
+                )
+                return
+            if rejected:
+                logger.info(
+                    f"OCR quality gate {rel_path}: {len(rejected)}/"
+                    f"{pre_gate_count} chunk(s) rejected "
+                    f"(see {self.ocr_gate.reject_log})"
+                )
+            if (
+                self.ocr_gate_min_clean_ratio > 0
+                and pre_gate_count > 0
+                and len(kept) / pre_gate_count < self.ocr_gate_min_clean_ratio
+            ):
+                ratio = len(kept) / pre_gate_count
+                self._quarantine(
+                    rel_path, sha, domain, page_count,
+                    f"ocr_quality_gate (clean ratio {ratio:.2f} < "
+                    f"{self.ocr_gate_min_clean_ratio:.2f})",
+                    subfield=subfield,
+                )
+                return
+            chunks = kept
         if not chunks:
             self._quarantine(
-                rel_path, sha, domain, page_count, "no_chunks_after_split",
+                rel_path, sha, domain, page_count,
+                "ocr_quality_gate_rejected_all" if gate_active else "no_chunks_after_split",
                 subfield=subfield,
             )
             return
