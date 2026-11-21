@@ -1,0 +1,132 @@
+"""Client for the dots.ocr HTTP service (scanned-PDF OCR fallback).
+
+The service (see its ``/docs``) exposes ``POST /ocr/stream``: one multipart
+upload (field ``file``), NDJSON lines back — one ``meta`` line, one ``page``
+line per source page as each finishes, then ``done`` or ``error``. Each page's
+``ocr_result`` is a list of layout blocks ``{"bbox": [x1, y1, x2, y2],
+"category": ..., "text": ...}`` (categories seen in the wild: Text, Title,
+Section-header, Page-header, Page-footer, Formula); formulas come back as
+LaTeX. If the model emits invalid JSON the field is the raw model text.
+
+Only the text is consumed here: blocks are sorted by ``(y1, x1)`` (reading
+order on single-column pages, left-then-right on same-line regions) and
+joined; pages are joined the same way ``extract_plain`` does, so OCR output
+flows through the ingester's plain-text path unchanged. Page images are
+never requested (``include_images=false``) — they dominate response size.
+
+The read timeout is a PER-LINE gap bound (httpx applies it per socket read
+while streaming), not a whole-document bound: a 500-page scan keeps the
+connection alive as long as pages keep arriving.
+"""
+
+import json
+import os
+
+import httpx
+
+__all__ = ["OcrError", "ocr_pdf"]
+
+
+class OcrError(Exception):
+    """The OCR service rejected the upload, errored mid-stream, or was
+    unreachable. The ingester quarantines the document on this."""
+
+
+def _page_text(ocr_result) -> str:
+    """Flatten one page's ``ocr_result`` to plain text in reading order."""
+    if isinstance(ocr_result, str):
+        # Model returned invalid JSON; the API passes the raw text through.
+        return ocr_result
+    if not isinstance(ocr_result, list):
+        return ""
+    blocks = []
+    for block in ocr_result:
+        if isinstance(block, dict):
+            text = block.get("text")
+            if not text:
+                continue
+            bbox = block.get("bbox") or [0, 0, 0, 0]
+            blocks.append(((bbox[1], bbox[0]), str(text)))
+        else:
+            blocks.append(((0, 0), str(block)))
+    blocks.sort(key=lambda item: item[0])
+    return "\n".join(text for _bbox, text in blocks)
+
+
+def ocr_pdf(
+    path: str,
+    base_url: str,
+    timeout_seconds: float = 600.0,
+    transport: httpx.BaseTransport | None = None,
+) -> tuple[str, int]:
+    """OCR ``path`` (a PDF) against the dots.ocr service.
+
+    Returns ``(full_text, page_count)``. Raises ``OcrError`` on any HTTP,
+    stream, or parsing failure. ``transport`` is a test seam for
+    ``httpx.MockTransport``.
+    """
+    url = base_url.rstrip("/") + "/ocr/stream"
+    client = httpx.Client(
+        timeout=httpx.Timeout(timeout_seconds, connect=10.0),
+        transport=transport,
+    )
+    with client:
+        with open(path, "rb") as fh:
+            files = {"file": (os.path.basename(path), fh, "application/pdf")}
+            with client.stream(
+                "POST",
+                url,
+                params={"include_images": "false"},
+                files=files,
+            ) as response:
+                if response.status_code != 200:
+                    body = response.read().decode("utf-8", "replace")
+                    raise OcrError(
+                        f"HTTP {response.status_code} from {url}: {body[:300]}"
+                    )
+
+                total_pages = 0
+                page_texts: list[str] = []
+                terminal = None
+                for line in response.iter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError as e:
+                        raise OcrError(f"non-JSON stream line: {e}: {line[:200]}")
+                    kind = obj.get("type")
+                    if kind == "meta":
+                        total_pages = int(obj.get("total_pages", 0))
+                    elif kind == "page":
+                        page_texts.append(_page_text(obj.get("ocr_result")))
+                    elif kind == "done":
+                        terminal = "done"
+                        got = int(obj.get("completed_pages", len(page_texts)))
+                        if got != len(page_texts):
+                            raise OcrError(
+                                f"stream done line says {got} pages but "
+                                f"{len(page_texts)} were received"
+                            )
+                    elif kind == "error":
+                        terminal = "error"
+                        raise OcrError(
+                            f"stream error from service: {obj.get('detail')}"
+                        )
+                    else:
+                        raise OcrError(f"unknown stream line type: {kind!r}")
+                    if terminal:
+                        break
+                if terminal != "done":
+                    raise OcrError(
+                        f"stream ended without done line "
+                        f"({len(page_texts)} of {total_pages or '?'} pages)"
+                    )
+
+    if not page_texts:
+        raise OcrError("stream contained no page results")
+    if total_pages and total_pages != len(page_texts):
+        raise OcrError(
+            f"stream delivered {len(page_texts)} of {total_pages} pages"
+        )
+    return "\n\n".join(page_texts), (total_pages or len(page_texts))

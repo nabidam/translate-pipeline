@@ -18,6 +18,7 @@ import os
 import hashlib
 import json
 import logging
+import time
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
@@ -32,6 +33,7 @@ from source_gate import en_dedup_hash, glyph_explosion_ratio, source_gate_reason
 from translate_text import split_into_chunks, split_markdown_into_chunks
 from chunk_cache import cache_path
 from extractors import extract as extract_document
+from ocr_client import OcrError, ocr_pdf
 
 logger = logging.getLogger("pdf_ingester")
 
@@ -96,6 +98,22 @@ class PdfIngesterWorker:
         self.quarantine_when_unresolved = bool(
             fallback_cfg.get("quarantine_when_unresolved", True)
         )
+        # Optional OCR fallback for scanned PDFs (source.ocr). When enabled, a
+        # document that fails the min_chars_per_page text-layer check is sent
+        # to the dots.ocr HTTP service instead of being quarantined; its text
+        # is used only if it passes the same per-page threshold, otherwise the
+        # document is quarantined with the original no_text_layer reason.
+        # OCR output is plain text, so it always takes the plain (pysbd)
+        # split path regardless of the configured backend. Disabled by
+        # default: born-digital corpora pay no cost either way.
+        ocr_cfg = dict(source_cfg.get("ocr", {}) or {})
+        self.ocr_enabled = bool(ocr_cfg.get("enabled", False))
+        self.ocr_base_url = str(ocr_cfg.get("base_url", "")).rstrip("/")
+        self.ocr_timeout_seconds = float(ocr_cfg.get("timeout_seconds", 600.0))
+        if self.ocr_enabled and not self.ocr_base_url:
+            raise ValueError(
+                "source.ocr.enabled is true but source.ocr.base_url is empty"
+            )
         # Content-level duplicate detection. rel_path uniqueness alone let the
         # same PDF in under two names, producing duplicate corpora (20.9% of the
         # standards export) and, when the copies sat in different domain dirs,
@@ -135,10 +153,15 @@ class PdfIngesterWorker:
         self.split_workers = max(1, int(cfg.get("split_workers", os.cpu_count() or 4)))
         os.makedirs(self.chunks_dir, exist_ok=True)
         self._warned_unknown_dirs = set()
+        ocr_state = (
+            f"{self.ocr_base_url} (per-line timeout {self.ocr_timeout_seconds:.0f}s)"
+            if self.ocr_enabled
+            else "disabled"
+        )
         logger.info(
             f"PDF ingester initialized: root={self.input_root}, "
             f"{len(self.domain_dirs)} domain dir(s), extractor={self.extractor}, "
-            f"split_workers={self.split_workers}"
+            f"ocr={ocr_state}, split_workers={self.split_workers}"
         )
 
     def _build_block_gate(self, cfg):
@@ -271,6 +294,18 @@ class PdfIngesterWorker:
                 ex.shutdown()
         return ingested
 
+    def _ocr_extract(self, abs_path):
+        """Run the configured dots.ocr service over the whole PDF.
+
+        Returns (full_text, page_count). Raises OcrError on any service or
+        transport failure; the caller quarantines the document in that case.
+        """
+        return ocr_pdf(
+            abs_path,
+            base_url=self.ocr_base_url,
+            timeout_seconds=self.ocr_timeout_seconds,
+        )
+
     def _active_duplicate(self, sha):
         """Return an ACTIVE document with this content hash, or None.
 
@@ -379,16 +414,54 @@ class PdfIngesterWorker:
 
         full_text, page_count = result.text, result.page_count
         text_len = len(full_text.strip())
-        if page_count == 0 or text_len < self.min_chars_per_page * max(page_count, 1):
-            self._quarantine(
-                rel_path,
-                sha,
-                domain,
-                page_count,
-                f"no_text_layer ({text_len} chars over {page_count} pages)",
-                subfield=subfield,
-            )
-            return
+        ocr_used = False
+        thin_text = (
+            page_count == 0 or text_len < self.min_chars_per_page * max(page_count, 1)
+        )
+        if thin_text:
+            # Scanned / no text layer. With source.ocr enabled, try the OCR
+            # service before quarantining. A 0-page PDF has nothing to
+            # render, so OCR is skipped for it.
+            ocr_text = None
+            ocr_error = None
+            if self.ocr_enabled and page_count > 0:
+                t0 = time.monotonic()
+                try:
+                    ocr_text, ocr_pages = self._ocr_extract(abs_path)
+                except OcrError as e:
+                    ocr_error = str(e)
+                    logger.warning(f"OCR failed for {rel_path}: {e}")
+                if ocr_text is not None:
+                    logger.info(
+                        f"OCR finished for {rel_path}: {ocr_pages} pages in "
+                        f"{time.monotonic() - t0:.0f}s"
+                    )
+            if ocr_text is not None:
+                ocr_len = len(ocr_text.strip())
+                if ocr_len >= self.min_chars_per_page * page_count:
+                    logger.info(
+                        f"OCR recovered {rel_path}: {ocr_len} chars over "
+                        f"{page_count} pages (embedded layer had {text_len})"
+                    )
+                    full_text, text_len = ocr_text, ocr_len
+                    ocr_used = True
+                else:
+                    self._quarantine(
+                        rel_path,
+                        sha,
+                        domain,
+                        page_count,
+                        f"no_text_layer ({text_len} chars over {page_count} "
+                        f"pages; ocr_low_text {ocr_len} chars)",
+                        subfield=subfield,
+                    )
+                    return
+            else:
+                reason = f"no_text_layer ({text_len} chars over {page_count} pages)"
+                if ocr_error:
+                    reason += f" [ocr_failed: {ocr_error[:200]}]"
+                self._quarantine(rel_path, sha, domain, page_count, reason, subfield=subfield)
+                return
 
         if self.source_language in ("ru", "russian") and text_len >= 100:
             cyr_ratio = pp.char_ratio(pp.CYRILLIC_RE, full_text)
@@ -404,10 +477,12 @@ class PdfIngesterWorker:
                 return
 
         try:
-            if result.is_markdown:
+            if result.is_markdown and not ocr_used:
                 # Gate-aware packing runs in-thread: the block gate closes over the
                 # lingua detector (not picklable to the process pool). pysbd is only
-                # invoked for the rare oversized block.
+                # invoked for the rare oversized block. OCR text is plain text even
+                # when the configured backend is a markdown one, so it always takes
+                # the plain path below.
                 chunks = split_markdown_into_chunks(
                     full_text, self.max_chars, block_gate=self._block_gate
                 )

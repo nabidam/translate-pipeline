@@ -1,7 +1,8 @@
 source:
   input_root: /mnt/e/Translator/projects/abaspour_test/quick_pipeline/thesis
   # A PDF whose average extracted characters per page falls below this is
-  # quarantined as scanned/no-text-layer (no OCR in this pipeline).
+  # quarantined as scanned/no-text-layer — unless source.ocr below is enabled,
+  # in which case the OCR service is tried first.
   min_chars_per_page: 100
   # Minimum Cyrillic character ratio required for Russian-source pipelines (source_language: ru).
   # PDFs whose full extracted text falls below this are quarantined as foreign-language documents.
@@ -32,9 +33,22 @@ source:
     max_doc_explosion: 0.5
     backend: pymupdf4llm
     backend_options: {}
-    # Both backends shredded it => no recoverable text layer (no OCR in this
-    # pipeline). Quarantine instead of ingesting thousands of junk chunks.
+    # Both backends shredded it => no recoverable text layer. Quarantine
+    # instead of ingesting thousands of junk chunks. (The source.ocr fallback
+    # is only tried for the no_text_layer check above, not for shredded text.)
     quarantine_when_unresolved: true
+  # Optional OCR service for scanned PDFs (dots.ocr API; on the prod host the
+  # service is reachable at 127.0.0.1:50005). Only consulted when a PDF fails
+  # the min_chars_per_page text-layer check: if the OCR text passes the same
+  # per-page threshold it is ingested (always via the plain-text split path);
+  # otherwise the document is quarantined as before, and a service outage
+  # quarantines with an [ocr_failed: ...] suffix instead of crashing the
+  # ingest cycle. OCR of a 500-page scan takes ~40-60 min and blocks that
+  # document's ingestion slot only.
+  # ocr:
+  #   enabled: false
+  #   base_url: http://127.0.0.1:50005
+  #   timeout_seconds: 600   # per-stream-line gap bound, not whole-document
   # Content-level duplicate detection. Documents are keyed by rel_path, so the
   # same PDF under two names ingested twice: 20.9% of the standards export was
   # redundant, and copies filed under two domain dirs produced identical text

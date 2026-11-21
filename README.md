@@ -15,7 +15,7 @@ disk, and every completed batch is appended incrementally to the output CSVs.
 
 ```
 input_root/<domain_dir>/**/*.pdf
-        │  pdf_ingester: PyMuPDF extract → quarantine scanned → pysbd chunking
+        │  pdf_ingester: PyMuPDF extract → quarantine scanned (or OCR) → pysbd chunking
         v
 documents + chunks (PENDING) in PostgreSQL  +  translate_chunks/doc_{id}.chunks.jsonl
         │  worker_approver: deterministic source gate (+ optional LLM approval)
@@ -94,7 +94,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | Section | Key | Meaning |
 |---|---|---|
 | `source` | `input_root` | Root of the domain-categorized PDF tree. |
-| | `min_chars_per_page` | Below this average, a PDF is quarantined as scanned (no OCR). |
+| | `min_chars_per_page` | Below this average, a PDF is quarantined as scanned — or recovered via the optional `source.ocr` service. |
 | | `domain_dirs` | Explicit `dir_name: Taxonomy Domain` map. |
 | | `extractor` | PDF text backend: `plain` (default), `pymupdf4llm`, or `docling` (prod-only). See ARCHITECTURE §19. |
 | | `extractor_options` | Per-backend options (e.g. docling `artifacts_path`, `do_ocr`). |
@@ -102,7 +102,8 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `extraction_fallback.max_doc_explosion` | Single-char-line ratio that triggers the fallback (default 0.5; broken docs measure 0.910–0.993, healthy ones 0.00–0.19). |
 | | `extraction_fallback.backend` | Backend used for the retry (default `pymupdf4llm`). |
 | | `extraction_fallback.backend_options` | Options passed to that backend. |
-| | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — no OCR exists to recover it. |
+| | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — the OCR fallback only covers the `no_text_layer` check. |
+| | `ocr.enabled` / `ocr.base_url` / `ocr.timeout_seconds` | Optional dots.ocr service (e.g. `http://127.0.0.1:50005`) for scanned PDFs at the no-text-layer check (default disabled). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
 | `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API) or `codex` (per-chunk via OpenAI Codex CLI). |
 | | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
@@ -611,9 +612,12 @@ WHERE status = 'PENDING'
 
 ## Operational notes
 
-- **Scanned PDFs** are quarantined, not OCRed. To retry one after fixing the
-  source file: `DELETE FROM documents WHERE rel_path = '...' AND status =
-  'QUARANTINED';` — it will be re-ingested on the next cycle.
+- **Scanned PDFs** are quarantined unless `source.ocr` is enabled, in which
+  case the dots.ocr service is tried first (ARCHITECTURE §19.9). To retry
+  already-quarantined scans (e.g. after enabling OCR):
+  `python scripts/reingest_no_text_layer.py` (dry run by default, `--apply`
+  to delete) — it removes the `no_text_layer` QUARANTINED rows and the
+  ingester re-ingests them on the next cycle.
 - **New PDFs** can be dropped into the input tree at any time; the ingester
   discovers them by relative path. Replacing an already-ingested file's
   *content* is not detected (identity is `rel_path`); add it under a new name

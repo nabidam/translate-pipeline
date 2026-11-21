@@ -1088,7 +1088,8 @@ output is provably broken. A fallback backend that is missing or raises is logge
 and the primary result is kept — a missing optional dependency must never abort
 ingestion. If the fallback **ran** and the text is still exploded, the document is
 quarantined (`extraction_exploded (ratio=X)`, `quarantine_when_unresolved`): no
-recoverable text layer exists and this pipeline has no OCR. Quarantine is keyed on
+recoverable text layer exists. The optional OCR fallback (§19.9) is only tried
+for the `no_text_layer` check, not for shredded text. Quarantine is keyed on
 the fallback having actually run, so an unavailable dependency cannot silently
 quarantine a corpus.
 
@@ -1182,6 +1183,44 @@ both `source_gate` (pre-translation) and the post-translation `FILTERS` chain.
 It has to be one implementation: the two stages share the reason name and the
 config block, and a chunk the gate approves but postprocess discards is a
 translation already paid for.
+
+### 19.9 Optional OCR for scanned PDFs (`source.ocr`)
+
+Documents with a thin text layer (fewer than `min_chars_per_page` characters
+per page) are quarantined as `no_text_layer (N chars over M pages)` by
+default — the correct policy for born-digital corpora, and the unchanged
+behavior when OCR is off.
+
+With `source.ocr.enabled: true`, the ingester tries one thing before
+quarantining: it streams the whole PDF to a **dots.ocr** HTTP service
+(`source.ocr.base_url`, e.g. `http://127.0.0.1:50005` on the prod host;
+client in `ocr_client.py`) via `POST /ocr/stream` with
+`include_images=false` and reads the NDJSON page lines back. The rules:
+
+- **OCR is attempted only when the text-layer check fails.** The
+  `extraction_exploded` path and every healthy document are untouched.
+- The OCR text is used **only if it also passes the same per-page
+  threshold**; otherwise the document is quarantined as
+  `no_text_layer (...; ocr_low_text N chars)`.
+- A service failure (unreachable, HTTP error, mid-stream `error` line,
+  truncated stream) quarantines with `no_text_layer (...) [ocr_failed: ...]`
+  — an OCR outage must never crash an ingest cycle, and the row stays
+  retryable via `scripts/reingest_no_text_layer.py`.
+- OCR text is plain text: it always takes the plain (pysbd) split path even
+  when the configured backend is a markdown one (books runs
+  `pymupdf4llm`). Everything downstream — the Cyrillic gate, approval, chunk
+  shape, export — is unchanged.
+- `timeout_seconds` is a per-stream-line gap bound, not a whole-document
+  bound: a 500-page scan takes ~40–60 minutes and holds that one document's
+  ingestion slot; the other workers keep running.
+- `ocr.enabled` without a `base_url` fails startup (loud, like
+  `source.book_catalog`).
+
+Already-quarantined scans are not retried automatically — `discover_pdfs`
+skips every `rel_path` already in `documents`. To OCR the pre-existing
+quarantine population: `scripts/reingest_no_text_layer.py` (dry run by
+default; skips rows that somehow carry chunks), then let the daemon's next
+ingest cycle re-run them.
 
 ## 20. Ingestion robustness, SBD shadow-string segmentation, and quarantine invariants
 
