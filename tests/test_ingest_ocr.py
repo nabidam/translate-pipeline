@@ -442,19 +442,34 @@ LONG_RU_TEXT = (
 
 
 class FakeGate:
-    """Stand-in for OcrQualityGate recording judge calls. ``behavior`` selects
-    the verdict profile: all-clean / first-dirty / all-dirty / error."""
+    """Stand-in for OcrQualityGate recording gate calls. ``behavior`` selects
+    the verdict profile: all-clean / first-dirty / all-dirty / error.
+    Exposes both the legacy ``judge_chunks`` shape and the current
+    ``process_chunks`` shape (records with full text + status)."""
 
     instances = []
 
-    def __init__(self, llm_cfg, workers=8, reject_log="ocr_gate_rejects.jsonl"):
+    def __init__(self, llm_cfg, workers=8, reject_log="ocr_gate_rejects.jsonl", **kwargs):
         self.llm_cfg = llm_cfg
         self.workers = workers
         self.reject_log = reject_log
         self.model = llm_cfg.get("model", "gemma4")
+        self.kwargs = kwargs
+        self.mode = kwargs.get("mode", "reject")
+        # Endpoint attributes the startup banner reads.
+        self.judge2 = None
+        self.repairer = None
+        self.verifier = None
         self.judge_calls = []
         self.behavior = "all-clean"
         FakeGate.instances.append(self)
+
+    def store_file(self, sha):
+        return None
+
+    @property
+    def description(self):
+        return f"{self.mode}:{self.model}"
 
     def judge_chunks(self, rel_path, chunks):
         self.judge_calls.append((rel_path, len(chunks)))
@@ -474,6 +489,41 @@ class FakeGate:
             ]
             return list(chunks[1:]), rejected, None
         return list(chunks), [], None
+
+    def process_chunks(self, rel_path, doc_sha, chunks):
+        kept, rejected, err = self.judge_chunks(rel_path, chunks)
+        if err is not None:
+            return None, [], err
+        by_idx = {r["chunk_idx"]: r for r in rejected}
+        records = []
+        for i, t in enumerate(chunks):
+            if i in by_idx:
+                records.append(
+                    {
+                        "chunk_idx": i,
+                        "text": t,
+                        "status": "rejected",
+                        "reject_reason": "judge_dirty",
+                        "final_text": None,
+                        "repaired_text": None,
+                        "judges": {"judge": by_idx[i]["verdict"]},
+                        "verify": None,
+                    }
+                )
+            else:
+                records.append(
+                    {
+                        "chunk_idx": i,
+                        "text": t,
+                        "status": "kept",
+                        "reject_reason": None,
+                        "final_text": t,
+                        "repaired_text": None,
+                        "judges": {"judge": {"clean": True, "issues": [], "summary": "s"}},
+                        "verify": None,
+                    }
+                )
+        return kept, records, None
 
 
 def enable_gate(monkeypatch, tmp_path, **gate_over):
@@ -662,3 +712,159 @@ def test_ocr_extract_corrupt_cache_reruns_ocr(tmp_path, monkeypatch):
 
     assert (text, pages) == (RU_OCR_TEXT, 10)
     assert calls == ["http://127.0.0.1:50005"]
+
+
+# ---------------------------------------------------------------------------
+# Quality-gate mode / model wiring (repair mode + second judge + store)
+# ---------------------------------------------------------------------------
+
+def test_gate_repair_mode_wiring(tmp_path, monkeypatch):
+    FakeGate.instances = []
+    seen = []
+
+    def fake_load(self, name):
+        seen.append(name)
+        return {"base_url": f"http://x/{name}", "model": name, "api_key_env": "K"}
+
+    monkeypatch.setattr(PdfIngesterWorker, "_load_llm_section", fake_load)
+    monkeypatch.setattr(pdf_ingester, "OcrQualityGate", FakeGate)
+    gcfg = {
+        "enabled": True,
+        "mode": "repair",
+        "config": "local_gemma",
+        "judge2_config": "local_deepseek",
+        "repair_config": "local_qwen",
+        "verify_config": "local_gemma",
+        "workers": 1,
+        "reject_log": str(tmp_path / "rej.jsonl"),
+        "store_dir": str(tmp_path / "store"),
+    }
+    make_worker(tmp_path, {"ocr": ocr_cfg(quality_gate=gcfg)})
+    gate = FakeGate.instances[0]
+    assert gate.kwargs["mode"] == "repair"
+    assert gate.kwargs["judge2_cfg"]["model"] == "local_deepseek"
+    assert gate.kwargs["repair_cfg"]["model"] == "local_qwen"
+    assert gate.kwargs["verify_cfg"]["model"] == "local_gemma"
+    assert gate.kwargs["store_dir"] == str(tmp_path / "store")
+    assert set(seen) == {"local_gemma", "local_deepseek", "local_qwen"}
+
+
+def test_gate_repair_mode_verify_defaults_to_repairer_and_store_to_chunks_dir(
+    tmp_path, monkeypatch
+):
+    FakeGate.instances = []
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    monkeypatch.setattr(pdf_ingester, "OcrQualityGate", FakeGate)
+    gcfg = {
+        "enabled": True,
+        "mode": "repair",
+        "config": "local_gemma",
+        "repair_config": "local_qwen",
+        "workers": 1,
+        "reject_log": str(tmp_path / "rej.jsonl"),
+    }
+    make_worker(tmp_path, {"ocr": ocr_cfg(quality_gate=gcfg)})
+    gate = FakeGate.instances[0]
+    # verify_config omitted -> same section as the repairer.
+    assert gate.kwargs["verify_cfg"]["model"] == "local_qwen"
+    # store_dir omitted -> <chunks_dir>/ocr_store.
+    assert gate.kwargs["store_dir"] == os.path.join(
+        str(tmp_path / "chunks"), "ocr_store"
+    )
+
+
+def test_gate_reject_mode_has_no_repairer(tmp_path, monkeypatch):
+    FakeGate.instances = []
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    monkeypatch.setattr(pdf_ingester, "OcrQualityGate", FakeGate)
+    gcfg = {"enabled": True, "mode": "reject", "config": "local_gemma",
+            "workers": 1, "reject_log": str(tmp_path / "rej.jsonl")}
+    make_worker(tmp_path, {"ocr": ocr_cfg(quality_gate=gcfg)})
+    gate = FakeGate.instances[0]
+    assert gate.kwargs["mode"] == "reject"
+    assert gate.kwargs["repair_cfg"] is None
+    assert gate.kwargs["verify_cfg"] is None
+    assert gate.kwargs["judge2_cfg"] is None
+
+
+def test_gate_invalid_mode_fails_startup(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    monkeypatch.setattr(pdf_ingester, "OcrQualityGate", FakeGate)
+    gcfg = {"enabled": True, "mode": "fix", "config": "local_gemma",
+            "workers": 1, "reject_log": str(tmp_path / "rej.jsonl")}
+    with pytest.raises(ValueError, match="mode"):
+        make_worker(tmp_path, {"ocr": ocr_cfg(quality_gate=gcfg)})
+
+
+def test_gate_store_written_during_ingest(tmp_path, monkeypatch):
+    """End-to-end with the REAL gate (fake LLM client): an OCR'd document
+    ingested through the gate leaves a per-document store holding every
+    chunk's full original OCR text — kept and rejected alike."""
+    from test_ocr_quality_gate import FakeCompletions2
+
+    import ocr_quality_gate
+
+    def handler(model, system, user):
+        # The first chunk (deterministic: the split starts at the text
+        # beginning) is dirty, the rest clean.
+        dirty = "Настоящая работа" in user[:60]
+        return json.dumps(
+            {"clean": not dirty, "issues": ["x"] if dirty else [], "summary": "s"}
+        )
+
+    fake = types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=FakeCompletions2(handler))
+    )
+    monkeypatch.setattr(ocr_quality_gate, "_make_client_for_env", lambda c, e: fake)
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    gcfg = {
+        "enabled": True,
+        "mode": "reject",
+        "config": "local_gemma",
+        "workers": 1,
+        "reject_log": str(tmp_path / "rej.jsonl"),
+    }
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": ocr_cfg(quality_gate=gcfg)},
+        cfg_over={"max_chars": 200},
+    )
+    path = write_pdf(source_cfg, "scan.pdf")
+    stub_scan(monkeypatch)
+    stub_ocr(monkeypatch, text=LONG_RU_TEXT * 20)
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    sha = pdf_ingester.sha256_file(path)
+    store_file = tmp_path / "chunks" / "ocr_store" / f"{sha}.jsonl"
+    assert store_file.exists()
+    lines = [json.loads(line) for line in store_file.read_text().splitlines()]
+    with db.get_session() as s:
+        n_db = s.query(Chunk).count()
+    # Every pre-gate chunk is in the store; only the kept ones in the DB.
+    # (The repeated text yields 40 chunks, half of which start with the
+    # dirty-needle sentence.)
+    rejected = [line for line in lines if line["status"] == "rejected"]
+    assert len(lines) == n_db + len(rejected)
+    assert len(rejected) == 20
+    assert all(line["reject_reason"] == "judge_dirty" for line in rejected)
+    assert all(line["final_text"] is None for line in rejected)
+    assert {line["status"] for line in lines} == {"kept", "rejected"}
+    # Full original text persisted (not a 200-char head).
+    assert all(len(line["text"]) > 0 for line in lines)
+    assert all("Настоящая работа" in line["text"][:60] for line in rejected)

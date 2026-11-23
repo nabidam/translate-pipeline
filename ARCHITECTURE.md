@@ -1257,6 +1257,50 @@ local vLLM endpoint) with a strict-JSON-schema contract
   pool; at ~2–3 s/chunk on a single vLLM GPU, gating a 500-page book adds
   roughly 5–15 minutes to its ingestion slot.
 
+**Repair mode (`quality_gate.mode: repair`, opt-in).** Dirty chunks get one
+repair attempt before being dropped. The model split below is measured, not
+tasteful: on the 51-page e2e scan (52 chunks, 48 dirty / 4 clean ground
+truth) each model was graded on all three roles.
+
+| role | model | measured |
+|---|---|---|
+| primary judge | Gemma4 @40002 | ~2.7 s/chunk; best recall (garbled formulas + homoglyphs), misses some proper-name garbles |
+| second judge (`judge2_config`) | DeepSeek-V4-Flash @40004 | ~2.8 s/chunk; miss sets disjoint from Gemma's on the sample (Gemma∪DS = 48/48); alone too weak (misses 9/48 incl. blatant ones) |
+| repairer (`repair_config`) | Qwen @40000 | ~40 s/chunk; 8/8 clean manual grade vs 1/8 for Gemma's own repairs; leaves unresolvable garbles untouched, never edits math |
+| verifier (`verify_config`) | Qwen @40000 | the only model that catches fabricated proper names in another model's repair (6/7 on Gemma's); DeepSeek passes 15/21 defective repairs, Gemma 7/7 — neither verifies |
+
+Per dirty chunk: repair (one attempt) → **deterministic math-span
+invariance check** (any change to a `$$…$$`, `\(...\)` or `$…$` span rejects
+with `repair_touched_math` — 33% of dirty chunks carry garbled formulas, and
+a "fixed" formula is a corrupted one) → verifier re-judge (dirty →
+`repair_verify_dirty`). Repair/verifier outages reject the affected chunk
+only (`repair_unavailable` / `verify_unavailable` / `repair_empty` /
+`repair_touched_math`), never the whole document — the primary judge has
+already vetted the clean chunks. A second judge that is down degrades to the
+primary verdict per chunk (recorded as `"unavailable"` in the store).
+Survival on the measurement book was 4–6/8 of a hand-picked dirty sample
+(self-verification over-rejects some good repairs; that is the price of the
+fail-closed default).
+
+**Per-document OCR chunk store (`store_dir`, default
+`<chunks_dir>/ocr_store`).** Every gated chunk — kept and rejected alike —
+is upserted by chunk index into `store_dir/<sha256>.jsonl` with its **full
+original OCR text**, final (possibly repaired) text, status
+(`kept` / `kept_repaired` / `rejected`), reject reason, every judge verdict
+and the repair attempt + verifier verdict. Combined with the OCR text cache
+(`<chunks_dir>/ocr_cache/<sha256>.ocr.json`), this means rejected OCR
+extraction is never lost and never needs re-OCRing:
+`scripts/complete_rejected_chunks.py` (dry run by default, `--apply` to run
+the LLM repair stage) re-runs only the repair stage of the *current* gate
+config over stored rejects and appends the chunks that now pass to their
+documents (chunk cache + `chunks` row at the next index, PENDING). Chunks
+that still fail get their new attempt written back, so each run iterates
+forward. Documents that were fully rejected (no ACTIVE row) are skipped —
+those go through `scripts/reingest_no_text_layer.py` instead. Appended
+chunks land at the end of the document's chunk list (their original split
+position is not reconstructable once siblings were dropped); translation is
+per-chunk, so order is not load-bearing.
+
 Already-quarantined scans are not retried automatically — `discover_pdfs`
 skips every `rel_path` already in `documents`. To OCR the pre-existing
 quarantine population: `scripts/reingest_no_text_layer.py` (dry run by

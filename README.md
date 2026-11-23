@@ -104,7 +104,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `extraction_fallback.backend_options` | Options passed to that backend. |
 | | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — the OCR fallback only covers the `no_text_layer` check. |
 | | `ocr.enabled` / `ocr.base_url` / `ocr.timeout_seconds` | Optional dots.ocr service (e.g. `http://127.0.0.1:50005`) for scanned PDFs at the no-text-layer check (default disabled). ARCHITECTURE §19.9. |
-| | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks (default disabled; `config` names an LLM section, default `local_gemma`). Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed). ARCHITECTURE §19.9. |
+| | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks (default disabled; `config` names an LLM section, default `local_gemma`). Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed). `mode: repair` adds one LLM repair attempt per dirty chunk (repairer → math-span invariance → verifier re-judge; `repair_config`/`verify_config`, default `local_qwen`); `judge2_config` (default `local_deepseek`) OR-rejects with a second judge that catches proper-name garbles the primary misses. Every gated chunk (kept or rejected) is persisted with its full original text to `store_dir` (default `<chunks_dir>/ocr_store`), so rejected OCR text can be completed later without re-OCR (`scripts/complete_rejected_chunks.py`). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
 | `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API) or `codex` (per-chunk via OpenAI Codex CLI). |
 | | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
@@ -621,7 +621,12 @@ WHERE status = 'PENDING'
   ingester re-ingests them on the next cycle. Documents quarantined by the
   OCR quality gate retry the same way with
   `--reason-prefix ocr_quality_gate` (the OCR text is cached by sha256, so
-  only the judge pass is re-paid).
+  only the judge pass is re-paid). Chunks the gate rejected are kept in the
+  per-document store (`<chunks_dir>/ocr_store/<sha256>.jsonl`, full original
+  OCR text + all verdicts + the repair attempt): after upgrading the gate's
+  repairer/verifier config, `python scripts/complete_rejected_chunks.py
+  --apply` (dry run by default) re-runs only the repair stage over the stored
+  rejects and appends the ones that now pass to their documents — no re-OCR.
 - **New PDFs** can be dropped into the input tree at any time; the ingester
   discovers them by relative path. Replacing an already-ingested file's
   *content* is not detected (identity is `rel_path`); add it under a new name

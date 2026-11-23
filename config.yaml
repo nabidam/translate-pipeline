@@ -57,14 +57,29 @@ source:
   #   # cannot reach a verdict quarantines the whole document (fail-closed:
   #   # unvetted OCR text never enters the corpus). Re-ingesting the quarantine
   #   # retries only the gate, since the OCR text itself is cached.
+  #   # Every gated chunk (kept or rejected) is also persisted with its full
+  #   # original OCR text + all verdicts to store_dir, so rejected text can be
+  #   # completed later with a stronger repairer without re-running OCR.
   #   #   quality_gate:
   #   #     enabled: false
-  #   #     config: local_gemma   # named LLM section below (Gemma4 @40002)
-  #   #     workers: 8            # parallel judge calls
+  #   #     mode: reject           # reject: drop dirty chunks. repair: one LLM
+  #   #                            # repair attempt per dirty chunk (repair ->
+  #   #                            # math-span invariance -> verifier re-judge)
+  #   #     config: local_gemma    # primary judge (Gemma4 @40002)
+  #   #     judge2_config: local_deepseek  # optional 2nd judge (OR: dirty if
+  #   #                                 # either says dirty; catches proper-name
+  #   #                                 # garbles the primary misses; if it is
+  #   #                                 # down, the primary verdict stands)
+  #   #     repair_config: local_qwen      # repairer (repair mode, Qwen @40000)
+  #   #     verify_config: local_qwen      # verifies the repair (defaults to
+  #   #                                 # repair_config)
+  #   #     workers: 8
   #   #     min_clean_ratio: 0.0  # doc-level: quarantine if the fraction of
   #   #                           # clean chunks falls below this (0 = per-chunk
   #   #                           # dropping only)
   #   #     reject_log: ocr_gate_rejects.jsonl
+  #   #     store_dir: ocr_store  # default <chunks_dir>/ocr_store; empty string
+  #   #                           # disables the store (not recommended)
   # Content-level duplicate detection. Documents are keyed by rel_path, so the
   # same PDF under two names ingested twice: 20.9% of the standards export was
   # redundant, and copies filed under two domain dirs produced identical text
@@ -208,5 +223,18 @@ local_qwen:
   base_url: "http://127.0.0.1:40000/v1"
   api_key_env: OPENAI_API_KEY_1
   model: qwen
+  timeout: 120
+  max_retries: 3
+
+# DeepSeek-V4-Flash @40004 (sglang). Second-pass OCR quality-gate judge:
+# ~2.8 s/call, catches the proper-name garbles Gemma4 misses (e.g.
+# Лиучвилля/Лиувилля). Measured alone it is too weak to be the only judge
+# (misses 9/48 dirty chunks, incl. blatant ones) and too lenient to verify
+# repairs (passes 15/21 defective ones) — use it as judge2_config only.
+local_deepseek:
+  provider: openai
+  base_url: "http://127.0.0.1:40004/v1"
+  api_key_env: OPENAI_API_KEY_1
+  model: /models/DeepSeek-V4-Flash
   timeout: 120
   max_retries: 3

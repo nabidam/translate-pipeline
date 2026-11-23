@@ -14,6 +14,7 @@ import types
 
 import httpx
 import openai
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -189,3 +190,303 @@ def test_concurrent_judging_keeps_order_and_verdicts(tmp_path, monkeypatch):
     assert kept == ["chunk0", "chunk2", "chunk4", "chunk6"]
     assert [r["chunk_idx"] for r in rejected] == [1, 3, 5, 7]
     assert fake.chat.completions.count == 8
+
+
+# ---------------------------------------------------------------------------
+# Repair mode, second judge, and the per-document store
+# ---------------------------------------------------------------------------
+
+DS_CFG = {
+    "base_url": "http://127.0.0.1:40004/v1",
+    "model": "deepseek",
+    "api_key_env": "TEST_KEY",
+    "timeout": 5,
+    "max_retries": 1,
+}
+QWEN_CFG = {
+    "base_url": "http://127.0.0.1:40000/v1",
+    "model": "qwen",
+    "api_key_env": "TEST_KEY",
+    "timeout": 5,
+    "max_retries": 1,
+}
+
+
+def _api_error():
+    return openai.APIConnectionError(
+        request=httpx.Request("POST", "http://127.0.0.1:40000/v1/chat/completions")
+    )
+
+
+class FakeCompletions2:
+    """Handler-based fake: ``handler(model, system_prompt, user_content)``
+    returns the raw content string or an Exception to raise. Endpoints are
+    told apart by model name and system prompt, so one fake can serve
+    judge + judge2 + repair + verify."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.calls = []
+        self._lock = threading.Lock()
+
+    def create(self, **kwargs):
+        system = kwargs["messages"][0]["content"]
+        user = kwargs["messages"][-1]["content"]
+        with self._lock:
+            self.calls.append((kwargs["model"], system, user))
+        out = self.handler(kwargs["model"], system, user)
+        if isinstance(out, BaseException):
+            raise out
+        return types.SimpleNamespace(
+            choices=[
+                types.SimpleNamespace(
+                    message=types.SimpleNamespace(content=out)
+                )
+            ]
+        )
+
+
+def make_gate3(monkeypatch, tmp_path, handler, **gate_kw):
+    fake = types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=FakeCompletions2(handler))
+    )
+
+    def fake_client_factory(llm_cfg, env):
+        return fake
+
+    monkeypatch.setattr(ocr_quality_gate, "_make_client_for_env", fake_client_factory)
+    gate = OcrQualityGate(
+        LLM_CFG,
+        workers=1,
+        reject_log=str(tmp_path / "rej.jsonl"),
+        store_dir=str(tmp_path / "store"),
+        **gate_kw,
+    )
+    return gate, fake
+
+
+def _judge_json(clean, issues=None):
+    return json.dumps(
+        {"clean": clean, "issues": issues or [], "summary": "s"}
+    )
+
+
+def test_repair_mode_keeps_repaired_chunk(tmp_path, monkeypatch):
+    def handler(model, system, user):
+        if system == ocr_quality_gate.REPAIR_SYSTEM_PROMPT:
+            return user.replace("лобых", "любых")
+        dirty = "лобых" in user
+        return _judge_json(not dirty, ["ю misread as о"] if dirty else [])
+
+    gate, _ = make_gate3(
+        monkeypatch, tmp_path, handler,
+        mode="repair", repair_cfg=QWEN_CFG, verify_cfg=QWEN_CFG,
+    )
+    kept, records, err = gate.process_chunks("b.pdf", "sha1", ["лобых фрагмент"])
+    assert err is None
+    assert kept == ["любых фрагмент"]
+    rec = records[0]
+    assert rec["status"] == "kept_repaired"
+    assert rec["text"] == "лобых фрагмент"
+    assert rec["final_text"] == "любых фрагмент"
+    assert rec["repaired_text"] == "любых фрагмент"
+    assert rec["verify"]["clean"] is True
+    assert rec["judges"]["judge"]["clean"] is False
+
+    lines = [
+        json.loads(line)
+        for line in (tmp_path / "store" / "sha1.jsonl").read_text().splitlines()
+    ]
+    assert len(lines) == 1
+    assert lines[0]["text"] == "лобых фрагмент"
+    assert lines[0]["final_text"] == "любых фрагмент"
+    assert lines[0]["status"] == "kept_repaired"
+    assert not (tmp_path / "rej.jsonl").exists()
+
+
+def test_repair_touched_math_is_rejected_without_verify(tmp_path, monkeypatch):
+    chunk = "прежде $$x = 1$$ после"
+
+    def handler(model, system, user):
+        if system == ocr_quality_gate.REPAIR_SYSTEM_PROMPT:
+            return user.replace("x = 1", "x = 2")
+        return _judge_json(False, ["garbled"])
+
+    gate, fake = make_gate3(
+        monkeypatch, tmp_path, handler,
+        mode="repair", repair_cfg=QWEN_CFG, verify_cfg=QWEN_CFG,
+    )
+    kept, records, err = gate.process_chunks("b.pdf", "sha2", [chunk])
+    assert err is None
+    assert kept == []
+    rec = records[0]
+    assert rec["status"] == "rejected"
+    assert rec["reject_reason"] == "repair_touched_math"
+    assert rec["repaired_text"] == "прежде $$x = 2$$ после"
+    assert rec["final_text"] is None
+    assert rec["verify"] is None
+    # The math check runs BEFORE verify: the repaired text was never judged.
+    assert not [
+        c for c in fake.chat.completions.calls
+        if c[1] == ocr_quality_gate.JUDGE_SYSTEM_PROMPT and "x = 2" in c[2]
+    ]
+    log = [json.loads(line) for line in (tmp_path / "rej.jsonl").read_text().splitlines()]
+    assert log[0]["reason"] == "repair_touched_math"
+
+
+def test_repair_verify_dirty_is_rejected(tmp_path, monkeypatch):
+    def handler(model, system, user):
+        if system == ocr_quality_gate.REPAIR_SYSTEM_PROMPT:
+            return user.replace("лобых", "любых")
+        return _judge_json(False, ["остаточная ошибка"])
+
+    gate, _ = make_gate3(
+        monkeypatch, tmp_path, handler,
+        mode="repair", repair_cfg=QWEN_CFG, verify_cfg=QWEN_CFG,
+    )
+    kept, records, err = gate.process_chunks("b.pdf", "sha3", ["лобых текст"])
+    assert err is None
+    assert kept == []
+    rec = records[0]
+    assert rec["status"] == "rejected"
+    assert rec["reject_reason"] == "repair_verify_dirty"
+    assert rec["repaired_text"] == "любых текст"
+    assert rec["verify"]["clean"] is False
+
+
+def test_repair_unavailable_is_chunk_level(tmp_path, monkeypatch):
+    def handler(model, system, user):
+        if system == ocr_quality_gate.REPAIR_SYSTEM_PROMPT:
+            if user == "c1":
+                raise _api_error()
+            return user
+        return _judge_json(user != "c1")
+
+    gate, _ = make_gate3(
+        monkeypatch, tmp_path, handler,
+        mode="repair", repair_cfg=QWEN_CFG, verify_cfg=QWEN_CFG,
+    )
+    kept, records, err = gate.process_chunks("b.pdf", "sha4", ["c0", "c1"])
+    # One repairer outage drops that chunk only; the document is not
+    # quarantined and the clean sibling still ingests.
+    assert err is None
+    assert kept == ["c0"]
+    assert records[1]["status"] == "rejected"
+    assert records[1]["reject_reason"] == "repair_unavailable"
+    assert records[1]["text"] == "c1"
+    log = [json.loads(line) for line in (tmp_path / "rej.jsonl").read_text().splitlines()]
+    assert log[0]["reason"] == "repair_unavailable"
+    assert log[0]["chunk_idx"] == 1
+
+
+def test_judge2_or_semantics(tmp_path, monkeypatch):
+    """Dirty if EITHER judge says dirty (the measured Gemma/DeepSeek split:
+    disjoint miss sets)."""
+
+    def handler(model, system, user):
+        assert system == ocr_quality_gate.JUDGE_SYSTEM_PROMPT
+        if model == "gemma4":
+            return _judge_json(True)
+        dirty = "Лиучвилля" in user
+        return _judge_json(not dirty, ["Лиучвилля → Лиувилля"] if dirty else [])
+
+    gate, _ = make_gate3(
+        monkeypatch, tmp_path, handler, mode="reject", judge2_cfg=DS_CFG
+    )
+    kept, records, err = gate.process_chunks(
+        "b.pdf", "sha5", ["чистый", "Римана – Лиучвилля"]
+    )
+    assert err is None
+    assert kept == ["чистый"]
+    rec = records[1]
+    assert rec["status"] == "rejected"
+    assert rec["reject_reason"] == "judge_dirty"
+    assert rec["judges"]["judge"]["clean"] is True
+    assert rec["judges"]["judge2"]["clean"] is False
+
+
+def test_judge2_down_degrades_to_primary(tmp_path, monkeypatch):
+    def handler(model, system, user):
+        if model == "deepseek":
+            raise _api_error()
+        return _judge_json(False, ["x"])
+
+    gate, _ = make_gate3(
+        monkeypatch, tmp_path, handler, mode="reject", judge2_cfg=DS_CFG
+    )
+    kept, records, err = gate.process_chunks("b.pdf", "sha6", ["a"])
+    # judge2 is an enhancement layer: downed, the primary verdict stands.
+    assert err is None
+    assert kept == []
+    assert records[0]["judges"]["judge2"] == "unavailable"
+    assert records[0]["reject_reason"] == "judge_dirty"
+
+
+def test_store_upsert_across_runs(tmp_path, monkeypatch):
+    state = {"repair_ok": False}
+
+    def handler(model, system, user):
+        if system == ocr_quality_gate.REPAIR_SYSTEM_PROMPT:
+            if not state["repair_ok"]:
+                raise _api_error()
+            return user.replace("лобых", "любых")
+        return _judge_json("лобых" not in user, ["x"] if "лобых" in user else [])
+
+    gate, _ = make_gate3(
+        monkeypatch, tmp_path, handler,
+        mode="repair", repair_cfg=QWEN_CFG, verify_cfg=QWEN_CFG,
+    )
+    # Run 1: repairer down -> chunk 0 rejected, chunk 1 kept.
+    _, recs1, err = gate.process_chunks("b.pdf", "sha7", ["лобых один", "чистый два"])
+    assert err is None
+    assert recs1[0]["status"] == "rejected"
+    assert recs1[0]["reject_reason"] == "repair_unavailable"
+    assert recs1[1]["status"] == "kept"
+    # Run 2: same document re-ingested (a fresh gate, as after a restart —
+    # the run-1 circuit breaker must not outlive the gate); repairer is back.
+    # The store must upsert chunk 0 and preserve chunk 1.
+    state["repair_ok"] = True
+    gate2, _ = make_gate3(
+        monkeypatch, tmp_path, handler,
+        mode="repair", repair_cfg=QWEN_CFG, verify_cfg=QWEN_CFG,
+    )
+    _, recs2, err = gate2.process_chunks("b.pdf", "sha7", ["лобых один", "чистый два"])
+    assert err is None
+    assert recs2[0]["status"] == "kept_repaired"
+
+    lines = [
+        json.loads(line)
+        for line in (tmp_path / "store" / "sha7.jsonl").read_text().splitlines()
+    ]
+    by_idx = {line["chunk_idx"]: line for line in lines}
+    assert sorted(by_idx) == [0, 1]
+    assert by_idx[0]["status"] == "kept_repaired"
+    assert by_idx[0]["final_text"] == "любых один"
+    assert by_idx[1]["status"] == "kept"
+
+
+def test_judge_chunks_legacy_shape_with_judge2(tmp_path, monkeypatch):
+    def handler(model, system, user):
+        if model == "gemma4":
+            return _judge_json(True)
+        dirty = "Лиучвилля" in user
+        return _judge_json(not dirty, ["Лиучвилля → Лиувилля"] if dirty else [])
+
+    gate, _ = make_gate3(
+        monkeypatch, tmp_path, handler, mode="reject", judge2_cfg=DS_CFG
+    )
+    kept, rejected, err = gate.judge_chunks(
+        "b.pdf", ["чистый", "Римана – Лиучвилля"]
+    )
+    assert err is None
+    assert kept == ["чистый"]
+    assert [r["chunk_idx"] for r in rejected] == [1]
+    # The legacy verdict is the decisive (judge2) dirty verdict.
+    assert rejected[0]["verdict"]["clean"] is False
+    assert rejected[0]["verdict"]["issues"] == ["Лиучвилля → Лиувилля"]
+
+
+def test_invalid_mode_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(ocr_quality_gate, "_make_client_for_env", lambda c, e: None)
+    with pytest.raises(ValueError, match="mode"):
+        OcrQualityGate(LLM_CFG, mode="fix")

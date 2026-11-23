@@ -36,6 +36,16 @@ from extractors import extract as extract_document
 from ocr_client import OcrError, ocr_pdf
 from ocr_quality_gate import OcrQualityGate
 
+
+def _resolve_gate_store_dir(qg_cfg, chunks_dir):
+    """Per-document OCR store dir: explicit value wins (empty string =
+    disabled), default is <chunks_dir>/ocr_store."""
+    value = qg_cfg.get("store_dir", None)
+    if value is None:
+        return os.path.join(chunks_dir, "ocr_store")
+    value = str(value).strip()
+    return value
+
 logger = logging.getLogger("pdf_ingester")
 
 
@@ -130,6 +140,21 @@ class PdfIngesterWorker:
         # spans). Clean chunks are kept; dirty ones are dropped and recorded.
         # Judge unreachable after retries -> the document is quarantined
         # (fail-closed): unvetted OCR text never enters the corpus.
+        #
+        # mode=reject: drop the dirty chunks.
+        # mode=repair: one LLM repair attempt per dirty chunk (repairer ->
+        #   math-span invariance check -> verifier re-judge); kept only when
+        #   the repaired text is verified clean. Measured split: Gemma4
+        #   judges (fast, best recall), optional DeepSeek second judge
+        #   (OR-reject; catches the proper-name garbles Gemma misses), Qwen
+        #   repairs and verifies (the only models that pass manual grading
+        #   and catch fabricated names; see ocr_quality_gate docstring).
+        #
+        # Every gated chunk (kept or rejected) is persisted with its full
+        # original OCR text + verdicts to the per-document store
+        # (store_dir, default <chunks_dir>/ocr_store), so rejected OCR text
+        # is never lost and can be completed later without re-OCR
+        # (scripts/complete_rejected_chunks.py).
         qg_cfg = dict(ocr_cfg.get("quality_gate", {}) or {})
         self.ocr_gate_enabled = bool(qg_cfg.get("enabled", False))
         self.ocr_gate_min_clean_ratio = float(qg_cfg.get("min_clean_ratio", 0.0))
@@ -140,11 +165,32 @@ class PdfIngesterWorker:
                     "source.ocr.quality_gate.enabled is true but "
                     "source.ocr.enabled is false"
                 )
+            gate_mode = str(qg_cfg.get("mode", "reject")).strip().lower()
+            if gate_mode not in ("reject", "repair"):
+                raise ValueError(
+                    "source.ocr.quality_gate.mode must be 'reject' or "
+                    f"'repair', got {gate_mode!r}"
+                )
             llm_section = str(qg_cfg.get("config", "local_gemma"))
+            judge2_name = str(qg_cfg.get("judge2_config", "")).strip()
+            repair_name = str(qg_cfg.get("repair_config", "local_qwen")).strip()
+            verify_name = str(qg_cfg.get("verify_config", "")).strip() or repair_name
+            judge2_cfg = self._load_llm_section(judge2_name) if judge2_name else None
+            repair_cfg = verify_cfg = None
+            if gate_mode == "repair":
+                repair_cfg = self._load_llm_section(repair_name)
+                verify_cfg = self._load_llm_section(verify_name)
             self.ocr_gate = OcrQualityGate(
                 self._load_llm_section(llm_section),
                 workers=int(qg_cfg.get("workers", 8)),
                 reject_log=str(qg_cfg.get("reject_log", "ocr_gate_rejects.jsonl")),
+                mode=gate_mode,
+                judge2_cfg=judge2_cfg,
+                repair_cfg=repair_cfg,
+                verify_cfg=verify_cfg,
+                store_dir=_resolve_gate_store_dir(
+                    qg_cfg, cfg.get("chunks_dir", "translate_chunks")
+                ),
             )
         # Content-level duplicate detection. rel_path uniqueness alone let the
         # same PDF in under two names, producing duplicate corpora (20.9% of the
@@ -191,7 +237,7 @@ class PdfIngesterWorker:
             else "disabled"
         )
         gate_state = (
-            f"quality_gate={self.ocr_gate.model} (min_clean_ratio="
+            f"quality_gate={self.ocr_gate.description} (min_clean_ratio="
             f"{self.ocr_gate_min_clean_ratio:.2f})"
             if self.ocr_gate is not None
             else "quality_gate=off"
@@ -589,7 +635,9 @@ class PdfIngesterWorker:
             # born-digital text has no OCR errors to judge). Clean chunks are
             # kept, dirty ones dropped and recorded in the gate's reject log.
             pre_gate_count = len(chunks)
-            kept, rejected, gate_error = self.ocr_gate.judge_chunks(rel_path, chunks)
+            kept, records, gate_error = self.ocr_gate.process_chunks(
+                rel_path, sha, chunks
+            )
             if gate_error is not None:
                 # Fail-closed: no verdict, no unvetted text in the corpus.
                 # Re-ingesting the quarantine retries the gate cheaply because
@@ -600,11 +648,13 @@ class PdfIngesterWorker:
                     subfield=subfield,
                 )
                 return
+            rejected = [r for r in records if r["status"] == "rejected"]
             if rejected:
                 logger.info(
-                    f"OCR quality gate {rel_path}: {len(rejected)}/"
-                    f"{pre_gate_count} chunk(s) rejected "
-                    f"(see {self.ocr_gate.reject_log})"
+                    f"OCR quality gate {rel_path} [{self.ocr_gate.mode}]: "
+                    f"{len(rejected)}/{pre_gate_count} chunk(s) rejected "
+                    f"(log {self.ocr_gate.reject_log}, "
+                    f"store {self.ocr_gate.store_file(sha)})"
                 )
             if (
                 self.ocr_gate_min_clean_ratio > 0
