@@ -228,6 +228,23 @@ Nov 15 15:16–15:40 (drained 384,845 → 111,595 NULLs) and Nov 16 ~12:00–19:
 line 15:40:30). Restart: `nohup .venv/bin/python main.py >
 daemon_<date>.log 2>&1 &` from the instance dir.
 
+### OCR rollout (pending; code as of 2026-11-23, `feat/ocr-ingest` @ `52c7afa`)
+
+The 57 `no_text_layer` quarantines are scanned books. Once that branch is
+deployed here, the operator adds a `source.ocr` block (dots.ocr service) to
+the live `config.yaml` and re-ingests with
+`python scripts/reingest_no_text_layer.py --apply`. Note: as of this code the
+LLM quality gate is **on by default when `source.ocr` is enabled** — Gemma4
+(`local_gemma`) alone, reject mode — so the judge endpoint
+(`127.0.0.1:40002/v1`) must be reachable from this host before OCR is
+enabled, otherwise every OCR'd document fails closed and quarantines as
+`ocr_quality_gate_unavailable`. Opt-ins: `quality_gate.mode: repair` (+
+`judge2_config: local_deepseek`, `repair_config`/`verify_config:
+local_qwen`) for the measured 3-model split. Rejected chunks are stored per
+document under `translate_chunks/ocr_store/` (full original text + verdicts
++ repair attempt); `python scripts/complete_rejected_chunks.py --apply`
+re-attempts stored rejects later without re-OCRing.
+
 ---
 
 ## 4. Cross-Instance Notes

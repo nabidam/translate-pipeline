@@ -106,7 +106,13 @@ def stub_ocr(monkeypatch, text=None, error=None, page_count=10):
 
 
 def ocr_cfg(**over):
-    cfg = {"enabled": True, "base_url": "http://127.0.0.1:50005"}
+    # The quality gate defaults to ON when OCR is enabled; the OCR-fallback
+    # tests exercise the OCR path in isolation, so opt out explicitly.
+    cfg = {
+        "enabled": True,
+        "base_url": "http://127.0.0.1:50005",
+        "quality_gate": {"enabled": False},
+    }
     cfg.update(over)
     return cfg
 
@@ -651,6 +657,57 @@ def test_quality_gate_requires_ocr_enabled(tmp_path, monkeypatch):
     gcfg = {"enabled": True, "config": "local_gemma"}
     with pytest.raises(ValueError, match="source.ocr.enabled"):
         make_worker(tmp_path, {"ocr": {"enabled": False, "quality_gate": gcfg}})
+
+
+def test_gate_on_by_default_when_ocr_enabled(tmp_path, monkeypatch):
+    """No quality_gate block at all: the gate defaults to ON with the
+    minimal safe shape — Gemma4 alone, reject mode, no judge2/repair."""
+    FakeGate.instances = []
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    monkeypatch.setattr(pdf_ingester, "OcrQualityGate", FakeGate)
+    make_worker(
+        tmp_path,
+        {"ocr": {"enabled": True, "base_url": "http://127.0.0.1:50005"}},
+    )
+    assert len(FakeGate.instances) == 1
+    gate = FakeGate.instances[0]
+    assert gate.mode == "reject"
+    assert gate.model == "local_gemma"
+    assert gate.kwargs["judge2_cfg"] is None
+    assert gate.kwargs["repair_cfg"] is None
+    assert gate.kwargs["verify_cfg"] is None
+
+
+def test_gate_off_by_default_without_ocr(tmp_path):
+    """No source.ocr block: no gate (there is no OCR'd text to vet)."""
+    w, db, source_cfg = make_worker(tmp_path)
+    assert w.ocr_gate_enabled is False
+    assert w.ocr_gate is None
+
+
+def test_gate_explicitly_disabled_with_ocr_on(tmp_path, monkeypatch):
+    FakeGate.instances = []
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    monkeypatch.setattr(pdf_ingester, "OcrQualityGate", FakeGate)
+    make_worker(
+        tmp_path,
+        {
+            "ocr": {
+                "enabled": True,
+                "base_url": "http://127.0.0.1:50005",
+                "quality_gate": {"enabled": False},
+            }
+        },
+    )
+    assert FakeGate.instances == []
 
 
 def test_quality_gate_skips_born_digital_documents(tmp_path, monkeypatch):

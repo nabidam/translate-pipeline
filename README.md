@@ -104,7 +104,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `extraction_fallback.backend_options` | Options passed to that backend. |
 | | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — the OCR fallback only covers the `no_text_layer` check. |
 | | `ocr.enabled` / `ocr.base_url` / `ocr.timeout_seconds` | Optional dots.ocr service (e.g. `http://127.0.0.1:50005`) for scanned PDFs at the no-text-layer check (default disabled). ARCHITECTURE §19.9. |
-| | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks (default disabled; `config` names an LLM section, default `local_gemma`). Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed). `mode: repair` adds one LLM repair attempt per dirty chunk (repairer → math-span invariance → verifier re-judge; `repair_config`/`verify_config`, default `local_qwen`); `judge2_config` (default `local_deepseek`) OR-rejects with a second judge that catches proper-name garbles the primary misses. Every gated chunk (kept or rejected) is persisted with its full original text to `store_dir` (default `<chunks_dir>/ocr_store`), so rejected OCR text can be completed later without re-OCR (`scripts/complete_rejected_chunks.py`). ARCHITECTURE §19.9. |
+| | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks. **On by default when `ocr.enabled` is true** — the default shape is the minimal safe one: Gemma4 alone (`config` names the judge LLM section, default `local_gemma`), `mode: reject`, no second judge; `enabled: false` runs OCR ungated. Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed, so the judge endpoint must be reachable). Opt-in extensions (measured split): `mode: repair` adds one LLM repair attempt per dirty chunk (repairer → math-span invariance → verifier re-judge; `repair_config`/`verify_config`, default `local_qwen`); `judge2_config` (e.g. `local_deepseek`) OR-rejects with a second judge that catches proper-name garbles the primary misses. Every gated chunk (kept or rejected) is persisted with its full original text to `store_dir` (default `<chunks_dir>/ocr_store`), so rejected OCR text can be completed later without re-OCR (`scripts/complete_rejected_chunks.py`). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
 | `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API) or `codex` (per-chunk via OpenAI Codex CLI). |
 | | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
@@ -614,7 +614,9 @@ WHERE status = 'PENDING'
 ## Operational notes
 
 - **Scanned PDFs** are quarantined unless `source.ocr` is enabled, in which
-  case the dots.ocr service is tried first (ARCHITECTURE §19.9). To retry
+  case the dots.ocr service is tried first and its output is vetted by the
+  LLM quality gate (on by default: Gemma4 alone, reject mode — ARCHITECTURE
+  §19.9). To retry
   already-quarantined scans (e.g. after enabling OCR):
   `python scripts/reingest_no_text_layer.py` (dry run by default, `--apply`
   to delete) — it removes the `no_text_layer` QUARANTINED rows and the

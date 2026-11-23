@@ -1224,13 +1224,16 @@ quality-gate quarantine cheap, and it also protects against re-OCR after
 partial failures. Delete a cache file to force a fresh OCR run (e.g. after
 upgrading the OCR service or model).
 
-**OCR quality gate (`source.ocr.quality_gate`, default off).** OCR text can
-carry recognition errors no deterministic check sees: confused look-alikes
+**OCR quality gate (`source.ocr.quality_gate`).** OCR text can carry
+recognition errors no deterministic check sees: confused look-alikes
 (I/l/1, O/0, B/8, Cyrillic/Latin homoglyphs), words cut off mid-word, glued
-or duplicated fragments, garbage spans. When enabled, every candidate chunk
-of an OCR'd document is sent to a judge LLM (a named LLM section from
-config.yaml via `quality_gate.config`, default `local_gemma` — Gemma4 on the
-local vLLM endpoint) with a strict-JSON-schema contract
+or duplicated fragments, garbage spans. The gate is **on by default when
+`source.ocr` is enabled** — the default shape is the minimal safe one:
+`local_gemma` (Gemma4) in `reject` mode, no second judge, no repair. Set
+`quality_gate.enabled: false` to run OCR without the gate. When on, every
+candidate chunk of an OCR'd document is sent to a judge LLM (a named LLM
+section from config.yaml via `quality_gate.config`, default `local_gemma` —
+Gemma4 on the local vLLM endpoint) with a strict-JSON-schema contract
 (`clean` / `issues` / `summary`; client in `ocr_quality_gate.py`):
 
 - **Clean chunks** are kept and flow through the normal pipeline.
@@ -1246,7 +1249,10 @@ local vLLM endpoint) with a strict-JSON-schema contract
   quarantines the whole document as `ocr_quality_gate (clean ratio ...)`
   when the fraction of clean chunks falls below it — for scans that are bad
   enough that the surviving text is not worth translating.
-- `quality_gate.enabled` with `ocr.enabled: false` fails startup.
+- `quality_gate.enabled` defaults to following `ocr.enabled` (no block at
+  all: gate ON when OCR is ON — Gemma4, reject mode; OFF when OCR is OFF).
+  An explicit value always wins; explicit `enabled: true` with
+  `ocr.enabled: false` fails startup.
 - The gate runs **only for OCR'd documents** (born-digital text has no OCR
   errors to judge), **only at ingest** (after the split, before the DB
   write), and never replaces the approver's source gate, which still runs on

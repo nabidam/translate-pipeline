@@ -53,33 +53,41 @@ source:
   #   #                       # re-ingest after a quality-gate quarantine does
   #   #                       # not pay the OCR pass again
   #   # quality_gate: LLM-as-judge over the OCR'd chunks (OCR documents only).
-  #   # Failed chunks are dropped (and recorded in reject_log); a judge that
-  #   # cannot reach a verdict quarantines the whole document (fail-closed:
-  #   # unvetted OCR text never enters the corpus). Re-ingesting the quarantine
-  #   # retries only the gate, since the OCR text itself is cached.
+  #   # ON BY DEFAULT when source.ocr is enabled — the default shape is the
+  #   # minimal safe one: Gemma4 alone (`config: local_gemma`), reject mode
+  #   # (dirty chunks dropped + recorded in reject_log). Set enabled: false to
+  #   # run OCR without the gate. A judge that cannot reach a verdict
+  #   # quarantines the whole document (fail-closed: unvetted OCR text never
+  #   # enters the corpus) — the judge endpoint must be reachable before
+  #   # enabling OCR. Re-ingesting the quarantine retries only the gate, since
+  #   # the OCR text itself is cached.
   #   # Every gated chunk (kept or rejected) is also persisted with its full
   #   # original OCR text + all verdicts to store_dir, so rejected text can be
-  #   # completed later with a stronger repairer without re-running OCR.
+  #   # completed later with a stronger repairer without re-running OCR
+  #   # (scripts/complete_rejected_chunks.py).
   #   #   quality_gate:
-  #   #     enabled: false
-  #   #     mode: reject           # reject: drop dirty chunks. repair: one LLM
-  #   #                            # repair attempt per dirty chunk (repair ->
-  #   #                            # math-span invariance -> verifier re-judge)
-  #   #     config: local_gemma    # primary judge (Gemma4 @40002)
-  #   #     judge2_config: local_deepseek  # optional 2nd judge (OR: dirty if
-  #   #                                 # either says dirty; catches proper-name
-  #   #                                 # garbles the primary misses; if it is
-  #   #                                 # down, the primary verdict stands)
-  #   #     repair_config: local_qwen      # repairer (repair mode, Qwen @40000)
-  #   #     verify_config: local_qwen      # verifies the repair (defaults to
+  #   #     # enabled: true        # default: on when source.ocr is enabled
+  #   #     # mode: reject         # default. repair: one LLM repair attempt
+  #   #                            # per dirty chunk (repair -> math-span
+  #   #                            # invariance -> verifier re-judge); needs
+  #   #                            # repair_config below
+  #   #     # config: local_gemma  # default primary judge (Gemma4 @40002)
+  #   #     # --- opt-in extensions (measured split, ARCHITECTURE 19.9) ---
+  #   #     # judge2_config: local_deepseek  # 2nd judge (OR: dirty if either
+  #   #                                 # says dirty; catches proper-name garbles
+  #   #                                 # the primary misses; down -> primary
+  #   #                                 # verdict stands)
+  #   #     # repair_config: local_qwen      # repairer (repair mode, Qwen @40000)
+  #   #     # verify_config: local_qwen      # verifies the repair (defaults to
   #   #                                 # repair_config)
-  #   #     workers: 8
-  #   #     min_clean_ratio: 0.0  # doc-level: quarantine if the fraction of
-  #   #                           # clean chunks falls below this (0 = per-chunk
-  #   #                           # dropping only)
-  #   #     reject_log: ocr_gate_rejects.jsonl
-  #   #     store_dir: ocr_store  # default <chunks_dir>/ocr_store; empty string
-  #   #                           # disables the store (not recommended)
+  #   #     # workers: 8
+  #   #     # min_clean_ratio: 0.0  # doc-level: quarantine if the fraction of
+  #   #                             # clean chunks falls below this (0 = per-
+  #   #                             # chunk dropping only)
+  #   #     # reject_log: ocr_gate_rejects.jsonl
+  #   #     # store_dir: ocr_store  # default <chunks_dir>/ocr_store; empty
+  #   #                             # string disables the store (not
+  #   #                             # recommended)
   # Content-level duplicate detection. Documents are keyed by rel_path, so the
   # same PDF under two names ingested twice: 20.9% of the standards export was
   # redundant, and copies filed under two domain dirs produced identical text

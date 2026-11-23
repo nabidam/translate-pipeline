@@ -135,10 +135,14 @@ class PdfIngesterWorker:
             ocr_cfg.get("cache_dir")
             or os.path.join(cfg.get("chunks_dir", "translate_chunks"), "ocr_cache")
         )
-        # Optional OCR quality gate: an LLM judge inspects every OCR'd chunk
-        # for recognition errors (confused look-alikes, broken words, garbage
-        # spans). Clean chunks are kept; dirty ones are dropped and recorded.
-        # Judge unreachable after retries -> the document is quarantined
+        # OCR quality gate (on by default when source.ocr is enabled): an
+        # LLM judge inspects every OCR'd chunk for recognition errors
+        # (confused look-alikes, broken words, garbage spans). The default
+        # shape is Gemma4 alone in reject mode — the cheapest config that
+        # still keeps unvetted OCR text out of the corpus; set
+        # quality_gate.enabled: false to run OCR without the gate. Clean
+        # chunks are kept; dirty ones are dropped and recorded. Judge
+        # unreachable after retries -> the document is quarantined
         # (fail-closed): unvetted OCR text never enters the corpus.
         #
         # mode=reject: drop the dirty chunks.
@@ -156,7 +160,9 @@ class PdfIngesterWorker:
         # is never lost and can be completed later without re-OCR
         # (scripts/complete_rejected_chunks.py).
         qg_cfg = dict(ocr_cfg.get("quality_gate", {}) or {})
-        self.ocr_gate_enabled = bool(qg_cfg.get("enabled", False))
+        # Default follows OCR: on when source.ocr is enabled (Gemma4 alone,
+        # reject mode), off when it is not. Explicit `enabled` always wins.
+        self.ocr_gate_enabled = bool(qg_cfg.get("enabled", self.ocr_enabled))
         self.ocr_gate_min_clean_ratio = float(qg_cfg.get("min_clean_ratio", 0.0))
         self.ocr_gate = None
         if self.ocr_gate_enabled:
