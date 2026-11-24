@@ -9,7 +9,8 @@ Reviewed range: `c293310..d7ec76eec95f077334e1808b6a457bd495664cd0`.
 Previous report: [OCR ingestion and recovery](CODE_REVIEW_OCR_2026-11-24.md).
 
 Latest verification: [round three](CODE_REVIEW_OCR_2026-11-24_ROUND_3.md)
-remains **NOT PASS** due to one multi-attempt validation failure.
+is **PASS** at `e044064`, after independent verification of the remaining P1
+fix `69cb20b`.
 
 Disposition: **NOT PASS.** OCR-2, OCR-3, and OCR-4 are resolved for their
 reported cases. OCR-1 is incomplete in the in-run dedup path, and the recovery

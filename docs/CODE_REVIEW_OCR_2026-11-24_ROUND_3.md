@@ -8,7 +8,10 @@ Reviewed range: `d7ec76e..340b549` (production fix: `89555f7`).
 
 Previous report: [round-two review](CODE_REVIEW_OCR_2026-11-24_ROUND_2.md).
 
-Disposition: **NOT PASS.** All four original round-two probes now pass, but
+Latest independent verification: **PASS** at `e044064`, including the P1
+fix `69cb20b`. See [Independent fix verification](#independent-fix-verification).
+
+Disposition at `340b549`: **NOT PASS.** All four original round-two probes now pass, but
 OCR-R2-1 remains incomplete across successive repair attempts. One P1 issue
 was reproduced in two variants: changed math and unavailable verification.
 
@@ -174,3 +177,31 @@ Results: **all 2 round-three probes passed** (both OCR-R3-1 variants) and all
 files. The multi-pass regression and the math-tamper case are in the
 repository suite (see the Fix status table). Live OCR/LLM endpoints and
 PostgreSQL failure behavior were still not exercised.
+
+## Independent fix verification
+
+Verified on 2026-11-24 at `e044064ae096f4f7116427bc9798d504741e5605`, reviewing
+`340b549..e044064` and the production fix `69cb20b`.
+
+**PASS. OCR-R3-1 is resolved.** No new correctness issues were found in the
+latest fix. Failed attempts now replace or clear the active verifier verdict
+unconditionally, so a prior clean verdict cannot validate a later failed
+attempt. Reuse of a persisted repair also rechecks math invariance against
+the original source. The original commit-failure recovery behavior remains
+covered and passing.
+
+| Independently rerun check | Result |
+|---|---|
+| OCR suite plus all round-two and round-three probes | **90 passed** (84 repository OCR cases + 6 prior review cases) |
+| Full repository suite | **550 passed** |
+| Ruff on completion script and its tests | Passed |
+| `git diff --check 340b549..HEAD` | Passed |
+
+Both original multi-pass P1 reproductions now pass: a cache-write failure
+followed by a math-changing repair, and a cache-write failure followed by an
+attempt whose verifier is unavailable. Neither can inherit the old clean
+verdict or become kept through the cache-reuse shortcut. The original review
+probes were rerun independently, alongside the committed regressions.
+
+Validation used the local fixtures and mock repair/transport seams described
+above; live OCR/LLM endpoints and PostgreSQL outage behavior were not exercised.
