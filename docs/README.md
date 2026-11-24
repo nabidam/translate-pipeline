@@ -47,6 +47,8 @@ Code review and readiness reports are historical snapshots. Their findings may
 have been addressed by later changes; check the current source and git history
 before treating a finding as still applicable.
 
+- [OCR ingestion and recovery review (Nov 24, 2026)](CODE_REVIEW_OCR_2026-11-24.md):
+  four confirmed findings, reproductions, and fix acceptance criteria.
 - [Recent changes review (Nov 2, 2026)](CODE_REVIEW_RECENT_CHANGES_2026-11-02.md)
 - [Recent changes review, round 2 (Nov 3, 2026)](CODE_REVIEW_RECENT_CHANGES_2026-11-03_ROUND_2.md)
 - [Russian multi-language review](CODE_REVIEW_RU_MULTI_LANGUAGE.md)
