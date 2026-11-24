@@ -6,7 +6,11 @@ Reviewed branch: `feat/ocr-ingest`.
 
 Reviewed range: `ea55d7a..c293310932cee07db4c99fa45a3021af9051a35d`.
 
-Disposition: **All four findings fixed** (one P1, three P2). Fix commits
+Round-two verification: **NOT PASS**. OCR-1 remains incomplete, and three
+additional recovery defects were confirmed. See the
+[round-two report](CODE_REVIEW_OCR_2026-11-24_ROUND_2.md) for current findings.
+
+Fixing agent's disposition: **All four findings fixed** (one P1, three P2). Fix commits
 and per-finding validation are in [Fix status](#fix-status) below; the
 findings above remain verbatim as the handoff record for the reviewed
 revision.
