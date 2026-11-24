@@ -21,8 +21,12 @@ Notes:
   was rewritten, the store still says `rejected` (with the repair attempt
   persisted) and the retry reuses the exact cached text — no new LLM call,
   no duplicate cache text, no duplicate chunk row.
-- Documents that were fully rejected (quarantined, no ACTIVE row) are
-  skipped: they must be re-ingested with
+- COMPLETED documents are recoverable: appending a new PENDING chunk
+  reactivates the document (status -> ACTIVE) in the same transaction.
+  If nothing is appended (all repairs still fail, or the repaired text
+  already has a chunk row), a completed document stays completed.
+- Documents that were fully rejected (quarantined, no ACTIVE or COMPLETED
+  row) are skipped: they must be re-ingested with
   `scripts/reingest_no_text_layer.py --reason-prefix ocr_quality_gate`,
   which re-runs the whole gate from the cached OCR text.
 - Appended chunks land at the END of the document's chunk list (their
@@ -170,17 +174,28 @@ def run(cfg, db, apply=False, sha_filter=None):
         if not rejected:
             continue
         with db.get_session() as session:
+            # A partially rejected document's surviving chunks can all
+            # reach terminal state, at which point worker_syncer marks the
+            # document COMPLETED — the stored rejects do not prevent that.
+            # COMPLETED documents are recoverable here; appending a new
+            # PENDING chunk reactivates them (see below).
             doc = (
                 session.query(Document)
-                .filter(Document.sha256 == sha, Document.status == DocumentStatus.ACTIVE)
+                .filter(
+                    Document.sha256 == sha,
+                    Document.status.in_(
+                        [DocumentStatus.ACTIVE, DocumentStatus.COMPLETED]
+                    ),
+                )
                 .first()
             )
             if doc is None:
                 skipped += len(rejected)
                 rel = next((r.get("rel_path") for r in records if r.get("rel_path")), "?")
                 print(
-                    f"  SKIP  {sha[:12]}  {rel} — no ACTIVE document row; re-ingest "
-                    "it instead (scripts/reingest_no_text_layer.py "
+                    f"  SKIP  {sha[:12]}  {rel} — no ACTIVE or COMPLETED document "
+                    "row (quarantined or missing); re-ingest it instead "
+                    "(scripts/reingest_no_text_layer.py "
                     "--reason-prefix ocr_quality_gate)"
                 )
                 continue
@@ -313,6 +328,12 @@ def run(cfg, db, apply=False, sha_filter=None):
                     f"-> appended as chunk {new_idx}"
                 )
 
+            # A new PENDING chunk means the document has work again; a
+            # COMPLETED document must be reactivated in the same
+            # transaction or the submitter will never pick the chunk up.
+            # (Dedup completions add no row and leave the status alone.)
+            if pending_kept and doc.status == DocumentStatus.COMPLETED:
+                doc.status = DocumentStatus.ACTIVE
             session.commit()
 
             # The chunk rows are durable now; only then may the store claim

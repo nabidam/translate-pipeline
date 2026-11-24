@@ -88,14 +88,16 @@ class FakeGate:
                 f.write(json.dumps(existing[i], ensure_ascii=False) + "\n")
 
 
-def make_env(tmp_path, doc_sha=SHA, with_doc=True):
+def make_env(tmp_path, doc_sha=SHA, with_doc=True,
+             doc_status=DocumentStatus.ACTIVE,
+             chunk_status=ChunkStatus.PENDING):
     db = FakeDB()
     doc_id = None
     if with_doc:
         with db.get_session() as s:
             doc = Document(
                 rel_path="b.pdf", sha256=doc_sha, domain="Physics",
-                status=DocumentStatus.ACTIVE, page_count=10,
+                status=doc_status, page_count=10,
             )
             s.add(doc)
             s.flush()
@@ -103,7 +105,7 @@ def make_env(tmp_path, doc_sha=SHA, with_doc=True):
             s.add(
                 Chunk(
                     document_id=doc_id, chunk_idx=0, domain="Physics",
-                    status=ChunkStatus.PENDING, attempts=0,
+                    status=chunk_status, attempts=0,
                     source_hash=en_dedup_hash("existing"),
                 )
             )
@@ -426,7 +428,7 @@ def test_failed_store_update_after_commit_is_safe_to_retry(tmp_path, capsys, fak
     assert lines[5]["reject_reason"] is None
 
 
-def test_no_active_document_is_skipped(tmp_path, capsys, fake_gate):
+def test_missing_document_is_skipped(tmp_path, capsys, fake_gate):
     db, cfg, store_dir = make_env(tmp_path, doc_sha=SHA_OTHER, with_doc=False)
     FakeGate.repair_results = {}
 
@@ -434,7 +436,8 @@ def test_no_active_document_is_skipped(tmp_path, capsys, fake_gate):
 
     assert rc == 0
     out = capsys.readouterr().out
-    assert "no ACTIVE document row" in out
+    assert "no ACTIVE or COMPLETED document row" in out
+    assert "re-ingest it instead" in out
     assert FakeGate.instances[0].calls == []  # nothing was repaired
     # Store untouched (still rejected, no reprocessed_at).
     lines = [
@@ -442,6 +445,129 @@ def test_no_active_document_is_skipped(tmp_path, capsys, fake_gate):
         for line in (store_dir / f"{SHA_OTHER}.jsonl").read_text().splitlines()
     ]
     assert all("reprocessed_at" not in line for line in lines)
+
+
+def test_quarantined_document_is_skipped(tmp_path, capsys, fake_gate):
+    db, cfg, store_dir = make_env(tmp_path, doc_status=DocumentStatus.QUARANTINED)
+    FakeGate.repair_results = {}
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "no ACTIVE or COMPLETED document row" in out
+    assert "re-ingest it instead" in out
+    assert FakeGate.instances[0].calls == []
+    lines = [
+        json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    ]
+    assert all("reprocessed_at" not in line for line in lines)
+
+
+def test_completed_doc_reactivated_on_append(tmp_path, capsys, fake_gate):
+    """A completed document (all surviving chunks terminal, rejects stored)
+    can receive a repaired PENDING chunk; the document flips back to
+    ACTIVE and the existing chunks stay intact."""
+    db, cfg, store_dir = make_env(
+        tmp_path,
+        doc_status=DocumentStatus.COMPLETED,
+        chunk_status=ChunkStatus.DONE,
+    )
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    dverdict = {"clean": False, "issues": ["y"], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "fixed0", cverdict, None),
+        ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
+    }
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.ACTIVE  # reactivated
+        rows = (
+            s.query(Chunk)
+            .filter_by(document_id=doc.id)
+            .order_by(Chunk.chunk_idx)
+            .all()
+        )
+        assert [r.chunk_idx for r in rows] == [0, 1]
+        assert rows[0].status == ChunkStatus.DONE  # untouched
+        assert rows[0].source_hash == en_dedup_hash("existing")
+        assert rows[1].status == ChunkStatus.PENDING
+        assert rows[1].source_hash == en_dedup_hash("fixed0")
+    cached = json.loads(open(cache_path(cfg["chunks_dir"], doc.id)).read())
+    assert cached["chunks"] == ["existing", "fixed0"]
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "kept_repaired"
+    assert lines[9]["status"] == "rejected"
+
+
+def test_completed_doc_stays_completed_when_nothing_appended(tmp_path, capsys, fake_gate):
+    db, cfg, store_dir = make_env(
+        tmp_path,
+        doc_status=DocumentStatus.COMPLETED,
+        chunk_status=ChunkStatus.DONE,
+    )
+    dverdict = {"clean": False, "issues": ["y"], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (False, "fixed0", dverdict, "repair_verify_dirty"),
+        ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
+    }
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.COMPLETED  # still completed
+        assert s.query(Chunk).count() == 1
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert all(lines[i]["status"] == "rejected" for i in (5, 9))
+    assert all(lines[i]["reprocessed_at"] for i in (5, 9))  # attempts written back
+
+
+def test_completed_doc_stays_completed_when_repair_already_in_corpus(
+    tmp_path, capsys, fake_gate
+):
+    """A dedup completion adds no row, so a completed document stays
+    completed even though a stored reject is now claimable."""
+    db, cfg, store_dir = make_env(
+        tmp_path,
+        doc_status=DocumentStatus.COMPLETED,
+        chunk_status=ChunkStatus.DONE,
+    )
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    dverdict = {"clean": False, "issues": ["y"], "summary": "v"}
+    FakeGate.repair_results = {
+        # "existing" is the text of the chunk already in the corpus.
+        ("b.pdf", 5, "t0"): (True, "existing", cverdict, None),
+        ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
+    }
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.COMPLETED  # still completed
+        rows = s.query(Chunk).filter_by(document_id=doc.id).all()
+        assert [r.chunk_idx for r in rows] == [0]  # no new row
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "kept_repaired"
+    assert lines[5]["final_text"] == "existing"
+    assert lines[9]["status"] == "rejected"
 
 
 def test_reject_mode_config_is_a_noop(tmp_path, capsys, fake_gate):
