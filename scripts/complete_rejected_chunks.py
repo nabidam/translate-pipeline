@@ -17,10 +17,19 @@ repair attempt written back to the store, so each run iterates forward.
 
 Notes:
 - A run is resumable: the store claims `kept_repaired` only after the
-  database commit succeeds. If a commit fails after the chunk cache file
-  was rewritten, the store still says `rejected` (with the repair attempt
-  persisted) and the retry reuses the exact cached text — no new LLM call,
-  no duplicate cache text, no duplicate chunk row.
+  database commit succeeds (a record whose row is merely staged in this
+  run, e.g. an in-run duplicate, waits for the commit too). If a commit
+  fails after the chunk cache file was rewritten, the store still says
+  `rejected` (with the repair attempt persisted) and the retry reuses the
+  exact cached text — no new LLM call, no duplicate cache text, no
+  duplicate chunk row. Reuse requires a clean verifier verdict stored with
+  the attempt; failed attempts (touched math, dirty verdict, unavailable
+  verifier) are re-run instead.
+- Two rejects that repair to the same text share one chunk row and one
+  cache entry; both store records are completed after the commit.
+- A cached text whose chunk index is occupied by a committed row with a
+  missing (or stale) source hash is reconciled by backfilling that row's
+  hash, never by inserting a duplicate index.
 - COMPLETED documents are recoverable: appending a new PENDING chunk
   reactivates the document (status -> ACTIVE) in the same transaction.
   If nothing is appended (all repairs still fail, or the repaired text
@@ -240,10 +249,22 @@ def run(cfg, db, apply=False, sha_filter=None):
                 # the cache file but failed the database commit; the store
                 # still says "rejected". Reuse that exact text — a fresh LLM
                 # attempt would orphan the cached entry and could produce a
-                # different repair.
+                # different repair. Reuse requires evidence the attempt
+                # passed for THIS original text: a clean verifier verdict
+                # (try_repair enforces math-span invariance before the
+                # verifier, so a clean verdict implies untouched math).
+                # Failed attempts (touched math, dirty verdict, unavailable
+                # verifier) never carry a clean verdict and are re-run
+                # instead — a sibling's cached text does not validate them.
                 prev = r.get("repaired_text")
-                if isinstance(prev, str) and prev in texts:
-                    ok, fixed, verdict, reason = True, prev, r.get("verify"), None
+                prev_verify = r.get("verify")
+                if (
+                    isinstance(prev, str)
+                    and prev in texts
+                    and isinstance(prev_verify, dict)
+                    and prev_verify.get("clean") is True
+                ):
+                    ok, fixed, verdict, reason = True, prev, prev_verify, None
                 else:
                     ok, fixed, verdict, reason = gate.try_repair(
                         rel_path, idx, r["text"]
@@ -274,10 +295,27 @@ def run(cfg, db, apply=False, sha_filter=None):
                     )
                     .count()
                 )
-                if in_run or already:
-                    # The repaired text already has a durable chunk row
-                    # (staged in this run or by an earlier one), so the
-                    # claim is valid without any database change.
+                if in_run:
+                    # A sibling record in this run already owns a staged row
+                    # for this exact text: no new row, no new cache text.
+                    # The shared row is not durable until the commit, so the
+                    # claim must wait for it — a failed commit rolls the row
+                    # back and both records stay recoverable.
+                    r["repaired_text"] = fixed
+                    if verdict is not None:
+                        r["verify"] = verdict
+                    r["reprocessed_at"] = now
+                    gate.upsert_store(sha, [r])
+                    pending_kept.append(r)
+                    print(
+                        f"  OK    {sha[:12]} chunk {idx} — duplicate of an "
+                        "earlier chunk in this run (awaiting commit)"
+                    )
+                    continue
+                if already:
+                    # Durable dedup: the repaired text already has a chunk
+                    # row committed before this run, so the claim is valid
+                    # without any database change.
                     completed += 1
                     r["status"] = "kept_repaired"
                     r["final_text"] = fixed
@@ -293,9 +331,52 @@ def run(cfg, db, apply=False, sha_filter=None):
                     continue
 
                 if fixed in texts:
-                    # Orphaned cache entry left by a failed commit: point
-                    # the new row at it instead of appending a duplicate.
+                    # The text is already in the cache file, but that does
+                    # not prove the cache index is free: a committed row may
+                    # occupy it with a missing or stale source_hash (null
+                    # hashes are allowed by the model), which the hash query
+                    # above would not match. Check occupancy first.
                     new_idx = texts.index(fixed)
+                    occupant = (
+                        session.query(Chunk)
+                        .filter(
+                            Chunk.document_id == doc.id,
+                            Chunk.chunk_idx == new_idx,
+                        )
+                        .first()
+                    )
+                    if occupant is not None:
+                        # The cache file is the pipeline's source of truth
+                        # for chunk text (workers read text by index), so
+                        # this committed row is the row for this text.
+                        # Reconcile by backfilling its hash instead of
+                        # inserting a duplicate index. The row was durable
+                        # before this run, so the claim may be immediate;
+                        # the backfill is best-effort enrichment.
+                        if occupant.source_hash is not None:
+                            print(
+                                f"  WARN  {sha[:12]} chunk {new_idx} carries "
+                                f"hash {occupant.source_hash[:12]} but its "
+                                f"cache text matches this repair — backfilling "
+                                f"{source_hash[:12]}"
+                            )
+                        occupant.source_hash = source_hash
+                        completed += 1
+                        r["status"] = "kept_repaired"
+                        r["final_text"] = fixed
+                        r["repaired_text"] = fixed
+                        if verdict is not None:
+                            r["verify"] = verdict
+                        r["reject_reason"] = None
+                        r["reprocessed_at"] = now
+                        gate.upsert_store(sha, [r])
+                        print(
+                            f"  OK    {sha[:12]} chunk {idx} — text matches "
+                            f"existing chunk {new_idx} (hash backfilled)"
+                        )
+                        continue
+                    # Genuine orphan from a failed commit: point the new row
+                    # at the cached index instead of appending a duplicate.
                     append_new = False
                 else:
                     texts.append(fixed)
@@ -335,9 +416,10 @@ def run(cfg, db, apply=False, sha_filter=None):
                 )
                 staged_hashes.add(source_hash)
                 pending_kept.append(r)
+                action = "appended" if append_new else "reused cached entry for"
                 print(
                     f"  OK    {sha[:12]}  {rel_path} chunk {idx} "
-                    f"-> appended as chunk {new_idx}"
+                    f"-> {action} chunk {new_idx}"
                 )
 
             # A new PENDING chunk means the document has work again; a
@@ -356,6 +438,9 @@ def run(cfg, db, apply=False, sha_filter=None):
                     r["final_text"] = r["repaired_text"]
                     r["reject_reason"] = None
                 gate.upsert_store(sha, pending_kept)
+                # Count the append/in-run duplicates now that the rows are
+                # durable and the store claim has been written.
+                completed += len(pending_kept)
 
     print(
         f"\ndone: {completed} completed, {still_rejected} still rejected, "

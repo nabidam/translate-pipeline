@@ -268,6 +268,43 @@ def test_second_run_reprocesses_only_still_rejected(tmp_path, fake_gate):
         assert s.query(Chunk).count() == 2
 
 
+class FailFirstCommit:
+    """Session wrapper whose first commit() rolls back and raises."""
+
+    def __init__(self, real, failures, message):
+        self._real = real
+        self._left = failures
+        self._message = message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return self._real.__exit__(*exc)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def commit(self):
+        if self._left:
+            self._left -= 1
+            self._real.rollback()
+            raise RuntimeError(self._message)
+        return self._real.commit()
+
+
+def with_failing_commits(db, failures=1, message="injected commit failure"):
+    """Patch db.get_session so the next ``failures`` commit(s) roll back
+    and raise. Returns the original get_session (restore in a finally)."""
+    real_get_session = db.get_session
+
+    def patched():
+        return FailFirstCommit(real_get_session(), failures, message)
+
+    db.get_session = patched
+    return real_get_session
+
+
 def test_failed_commit_retries_recover_exactly_once(tmp_path, capsys, fake_gate):
     """A commit failure must not strand the repair: the store keeps
     "rejected" (with the attempt persisted) and the retry recovers the row
@@ -281,34 +318,12 @@ def test_failed_commit_retries_recover_exactly_once(tmp_path, capsys, fake_gate)
         ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
     }
 
-    real_get_session = db.get_session
-    state = {"fails_left": 1}
-
-    class FailFirstCommit:
-        def __init__(self, real):
-            self._real = real
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return self._real.__exit__(*exc)
-
-        def __getattr__(self, name):
-            return getattr(self._real, name)
-
-        def commit(self):
-            if state["fails_left"]:
-                state["fails_left"] -= 1
-                self._real.rollback()
-                raise RuntimeError("injected commit failure")
-            return self._real.commit()
-
-    db.get_session = lambda: FailFirstCommit(real_get_session())
-
-    with pytest.raises(RuntimeError, match="injected commit failure"):
-        crr.run(cfg, db, apply=True)
-    db.get_session = real_get_session
+    restore = with_failing_commits(db)
+    try:
+        with pytest.raises(RuntimeError, match="injected commit failure"):
+            crr.run(cfg, db, apply=True)
+    finally:
+        db.get_session = restore
 
     with db.get_session() as s:
         doc = s.query(Document).one()
@@ -427,6 +442,260 @@ def test_failed_store_update_after_commit_is_safe_to_retry(tmp_path, capsys, fak
     assert lines[5]["status"] == "kept_repaired"
     assert lines[5]["final_text"] == "fixed0"
     assert lines[5]["reject_reason"] is None
+
+
+@pytest.mark.parametrize(
+    "reason, verify, result",
+    [
+        ("repair_touched_math", None,
+         lambda bad: (False, bad, None, "repair_touched_math")),
+        ("repair_verify_dirty", {"clean": False, "issues": ["y"], "summary": "v"},
+         lambda bad: (False, bad,
+                      {"clean": False, "issues": ["y"], "summary": "v"},
+                      "repair_verify_dirty")),
+        ("verify_unavailable", None,
+         lambda bad: (False, bad, None, "verify_unavailable")),
+    ],
+    ids=["touched-math", "dirty-verify", "verify-unavailable"],
+)
+def test_failed_attempt_in_cache_is_not_reused(
+    tmp_path, capsys, fake_gate, reason, verify, result
+):
+    """A cached text does not validate a stored attempt that failed
+    verification (changed math, dirty verdict, or an unavailable verifier):
+    the repair/verify flow is re-run, and cache membership alone never
+    promotes the record to kept_repaired."""
+    db, cfg, store_dir = make_env(tmp_path)
+    invalid_repair = "same prose $$x=2$$"
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        # The invalid text is DURABLY in the corpus (a sibling chunk owns
+        # it) — cache membership without validation evidence.
+        s.query(Chunk).one().source_hash = en_dedup_hash(invalid_repair)
+        s.commit()
+    with open(cache_path(cfg["chunks_dir"], doc.id), "w", encoding="utf-8") as f:
+        f.write(
+            json.dumps({"corpus_id": str(doc.id), "chunks": [invalid_repair]})
+            + "\n"
+        )
+    original = "same prose $$x=1$$"
+    rec = {
+        "chunk_idx": 5,
+        "rel_path": "b.pdf",
+        "text": original,
+        "status": "rejected",
+        "reject_reason": reason,
+        "final_text": None,
+        "repaired_text": invalid_repair,
+        "judges": {"judge": {"clean": False, "issues": ["x"], "summary": "s"}},
+        "verify": verify,
+    }
+    (store_dir / f"{SHA}.jsonl").write_text(
+        json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    FakeGate.repair_results = {("b.pdf", 5, original): result(invalid_repair)}
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    # The flow was re-run (not skipped by cache membership) ...
+    assert FakeGate.instances[0].calls == [("b.pdf", 5, original)]
+    # ... and the record stays rejected with no final text.
+    lines = [
+        json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    ]
+    assert lines[0]["status"] == "rejected"
+    assert lines[0]["reject_reason"] == reason
+    assert lines[0]["final_text"] is None
+    with db.get_session() as s:
+        assert s.query(Chunk).count() == 1  # no new row
+
+
+def test_in_run_duplicate_survives_failed_commit(tmp_path, capsys, fake_gate):
+    """Two rejects repairing to the same NEW text share one staged row; a
+    failed commit must keep BOTH records rejected, and the retry yields
+    one durable row, one cache entry, and two completed records."""
+    db, cfg, store_dir = make_env(tmp_path)
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "shared", cverdict, None),
+        ("b.pdf", 9, "t1"): (True, "shared", cverdict, None),
+    }
+
+    restore = with_failing_commits(db)
+    try:
+        with pytest.raises(RuntimeError, match="injected commit failure"):
+            crr.run(cfg, db, apply=True)
+    finally:
+        db.get_session = restore
+
+    with db.get_session() as s:
+        assert s.query(Chunk).count() == 1  # the shared row rolled back
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "rejected"
+    assert lines[5]["repaired_text"] == "shared"
+    assert lines[9]["status"] == "rejected"  # not claimed before the commit
+    assert lines[9]["repaired_text"] == "shared"
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+    cached = json.loads(open(cache_path(cfg["chunks_dir"], doc.id)).read())
+    assert cached["chunks"] == ["existing", "shared"]
+
+    # Retry: both records reuse the validated cached attempt (no LLM
+    # calls); one durable row, one cache entry, two completed records.
+    crr.run(cfg, db, apply=True)
+    assert FakeGate.instances[1].calls == []
+    with db.get_session() as s:
+        rows = (
+            s.query(Chunk)
+            .filter_by(document_id=doc.id)
+            .order_by(Chunk.chunk_idx)
+            .all()
+        )
+        assert [r.chunk_idx for r in rows] == [0, 1]
+        assert rows[1].source_hash == en_dedup_hash("shared")
+    cached = json.loads(open(cache_path(cfg["chunks_dir"], doc.id)).read())
+    assert cached["chunks"] == ["existing", "shared"]  # one cache entry
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "kept_repaired"
+    assert lines[9]["status"] == "kept_repaired"
+    assert lines[5]["final_text"] == "shared"
+    assert lines[9]["final_text"] == "shared"
+    assert "done: 2 completed, 0 still rejected, 0 skipped" in capsys.readouterr().out
+
+
+def test_in_run_duplicate_survives_failed_store_claim(
+    tmp_path, capsys, fake_gate, monkeypatch
+):
+    """Post-commit store failure with an in-run duplicate: both claims are
+    lost, the committed row is found by dedup on retry, and no second row
+    or cache text appears."""
+    db, cfg, store_dir = make_env(tmp_path)
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "shared", cverdict, None),
+        ("b.pdf", 9, "t1"): (True, "shared", cverdict, None),
+    }
+
+    state = {"fail_next_kept": True}
+    real_upsert = FakeGate.upsert_store
+
+    def sabotage(self, sha, records):
+        if state["fail_next_kept"] and any(
+            r.get("status") == "kept_repaired" for r in records
+        ):
+            state["fail_next_kept"] = False
+            raise OSError("injected store write failure")
+        return real_upsert(self, sha, records)
+
+    monkeypatch.setattr(FakeGate, "upsert_store", sabotage)
+
+    with pytest.raises(OSError, match="injected store write failure"):
+        crr.run(cfg, db, apply=True)
+
+    with db.get_session() as s:
+        assert s.query(Chunk).count() == 2  # the shared row committed
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "rejected"
+    assert lines[9]["status"] == "rejected"
+
+    # Retry: both find the committed row by dedup; both are claimed
+    # without another row or cache text.
+    crr.run(cfg, db, apply=True)
+    with db.get_session() as s:
+        assert s.query(Chunk).count() == 2
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "kept_repaired"
+    assert lines[9]["status"] == "kept_repaired"
+
+
+def test_missing_hash_occupant_is_backfilled_not_reinserted(
+    tmp_path, capsys, fake_gate
+):
+    """A cached index occupied by a committed row whose source_hash is
+    NULL is not an orphan: the row keeps its text and index, its hash is
+    backfilled, no uniqueness violation occurs, and the run is safe to
+    retry."""
+    db, cfg, store_dir = make_env(tmp_path)
+    with db.get_session() as s:
+        s.query(Chunk).one().source_hash = None
+        s.commit()
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    dverdict = {"clean": False, "issues": ["y"], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "existing", cverdict, None),
+        ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
+    }
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        rows = (
+            s.query(Chunk)
+            .filter_by(document_id=doc.id)
+            .order_by(Chunk.chunk_idx)
+            .all()
+        )
+        assert [r.chunk_idx for r in rows] == [0]  # no duplicate index
+        assert rows[0].source_hash == en_dedup_hash("existing")  # backfilled
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "kept_repaired"
+    assert lines[9]["status"] == "rejected"
+
+    # Safe to retry: the claimed record is gone, the surviving row intact.
+    crr.run(cfg, db, apply=True)
+    with db.get_session() as s:
+        rows = s.query(Chunk).filter_by(document_id=doc.id).all()
+        assert [r.chunk_idx for r in rows] == [0]
+        assert rows[0].source_hash == en_dedup_hash("existing")
+
+
+def test_summary_counts_appended_repairs(tmp_path, capsys, fake_gate):
+    db, cfg, _store_dir = make_env(tmp_path)
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "fixed0", cverdict, None),
+        ("b.pdf", 9, "t1"): (False, None, None, "repair_unavailable"),
+    }
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    assert "done: 1 completed, 1 still rejected, 0 skipped" in capsys.readouterr().out
+
+
+def test_summary_counts_mixed_append_and_dedup(tmp_path, capsys, fake_gate):
+    db, cfg, _store_dir = make_env(tmp_path)
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "fixed0", cverdict, None),
+        ("b.pdf", 9, "t1"): (True, "existing", cverdict, None),  # in corpus
+    }
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    assert "done: 2 completed, 0 still rejected, 0 skipped" in capsys.readouterr().out
+    with db.get_session() as s:
+        assert s.query(Chunk).count() == 2  # only fixed0 was added
 
 
 def test_missing_document_is_skipped(tmp_path, capsys, fake_gate):
