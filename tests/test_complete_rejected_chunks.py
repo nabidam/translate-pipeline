@@ -622,6 +622,128 @@ def test_in_run_duplicate_survives_failed_store_claim(
     assert lines[9]["status"] == "kept_repaired"
 
 
+@pytest.mark.parametrize("failure", ["repair_touched_math", "verify_unavailable"])
+def test_failed_attempt_cannot_inherit_old_clean_verdict(
+    tmp_path, capsys, fake_gate, monkeypatch, failure
+):
+    """A failed NEW attempt must not inherit a clean verdict from an
+    OLDER validated attempt. The (repaired_text, verify) pair is one unit:
+    pass 1 validates a repair but fails before the cache replacement;
+    pass 2 produces a different, failed repair with no verdict, which must
+    CLEAR the stored verdict; pass 3 must re-run the repair instead of
+    trusting the stale verdict against the sibling's cached text."""
+    db, cfg, store_dir = make_env(tmp_path)
+    original = "original prose $$x=1$$"
+    valid_repair = "corrected prose $$x=1$$"
+    failed_repair = (
+        "other prose $$x=2$$" if failure == "repair_touched_math"
+        else "other prose $$x=1$$"
+    )
+    clean = {"clean": True, "issues": [], "summary": "clean OLD repair"}
+    with db.get_session() as s:
+        doc_id = s.query(Document).one().id
+        # The failed repair's text is durably cached by a sibling chunk.
+        s.query(Chunk).one().source_hash = en_dedup_hash(failed_repair)
+        s.commit()
+    cache_file = cache_path(cfg["chunks_dir"], doc_id)
+    with open(cache_file, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"corpus_id": str(doc_id), "chunks": [failed_repair]}) + "\n")
+    store_file = store_dir / f"{SHA}.jsonl"
+    record = json.loads(store_file.read_text().splitlines()[0])
+    record["text"] = original
+    store_file.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # Pass 1: the repair is validated, but the cache replacement fails.
+    # The validated attempt + verdict are persisted; the repaired text is
+    # NOT in the cache and no row commits.
+    FakeGate.repair_results = {
+        ("b.pdf", 5, original): (True, valid_repair, clean, None)
+    }
+    real_replace = crr.os.replace
+
+    def fail_cache_replace(src, dst):
+        if str(dst) == cache_file:
+            raise OSError("injected cache replacement failure")
+        return real_replace(src, dst)
+
+    with monkeypatch.context() as cache_patch:
+        cache_patch.setattr(crr.os, "replace", fail_cache_replace)
+        with pytest.raises(OSError, match="injected cache replacement failure"):
+            crr.run(cfg, db, apply=True)
+
+    persisted = json.loads(store_file.read_text().splitlines()[0])
+    assert persisted["status"] == "rejected"
+    assert persisted["repaired_text"] == valid_repair
+    assert persisted["verify"] == clean
+    cached = json.loads(open(cache_file).read())
+    assert valid_repair not in cached["chunks"]
+
+    # Pass 2: the retry produces a DIFFERENT, failed repair with no new
+    # verdict. The old clean verdict must not survive on the new text.
+    FakeGate.repair_results = {
+        ("b.pdf", 5, original): (False, failed_repair, None, failure)
+    }
+    assert crr.run(cfg, db, apply=True) == 0
+    persisted = json.loads(store_file.read_text().splitlines()[0])
+    assert persisted["status"] == "rejected"
+    assert persisted["repaired_text"] == failed_repair
+    assert persisted["reject_reason"] == failure
+    assert persisted["verify"] is None  # stale verdict cleared
+
+    # Pass 3: the sibling's cached text plus any stale verdict must not
+    # trigger the reuse shortcut; the flow is re-run and stays rejected.
+    assert crr.run(cfg, db, apply=True) == 0
+    final = json.loads(store_file.read_text().splitlines()[0])
+    assert final["status"] == "rejected"
+    assert final["final_text"] is None
+    assert FakeGate.instances[-1].calls == [("b.pdf", 5, original)]
+
+
+def test_cached_repair_with_changed_math_is_not_trusted(tmp_path, capsys, fake_gate):
+    """Defense in depth: even a stored clean verdict cannot validate a
+    cached repair whose math spans differ from the original text — the
+    invariance is re-checked when a persisted repair is trusted, and the
+    chunk then completes through a fresh legitimate flow."""
+    db, cfg, store_dir = make_env(tmp_path)
+    original = "original prose $$y=2$$"
+    bad_repair = "fixed prose $$y=3$$"
+    with db.get_session() as s:
+        doc_id = s.query(Document).one().id
+        s.query(Chunk).one().source_hash = en_dedup_hash(bad_repair)
+        s.commit()
+    cache_file = cache_path(cfg["chunks_dir"], doc_id)
+    with open(cache_file, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"corpus_id": str(doc_id), "chunks": [bad_repair]}) + "\n")
+    store_file = store_dir / f"{SHA}.jsonl"
+    record = json.loads(store_file.read_text().splitlines()[0])
+    record["text"] = original
+    record["repaired_text"] = bad_repair
+    record["verify"] = {"clean": True, "issues": [], "summary": "stale"}
+    store_file.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+    good_repair = "cleaned prose $$y=2$$"
+    FakeGate.repair_results = {
+        ("b.pdf", 5, original): (
+            True, good_repair, {"clean": True, "issues": [], "summary": "v"}, None
+        )
+    }
+
+    assert crr.run(cfg, db, apply=True) == 0
+
+    # The shortcut was bypassed (math changed); a new repair was run and is
+    # what got completed — not the math-changing cached text.
+    assert FakeGate.instances[0].calls == [("b.pdf", 5, original)]
+    final = json.loads(store_file.read_text().splitlines()[0])
+    assert final["status"] == "kept_repaired"
+    assert final["final_text"] == good_repair
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        rows = s.query(Chunk).filter_by(document_id=doc.id).order_by(
+            Chunk.chunk_idx
+        )
+        assert [r.chunk_idx for r in rows] == [0, 1]
+        assert rows[1].source_hash == en_dedup_hash(good_repair)
+
+
 def test_missing_hash_occupant_is_backfilled_not_reinserted(
     tmp_path, capsys, fake_gate
 ):

@@ -23,8 +23,12 @@ Notes:
   `rejected` (with the repair attempt persisted) and the retry reuses the
   exact cached text — no new LLM call, no duplicate cache text, no
   duplicate chunk row. Reuse requires a clean verifier verdict stored with
-  the attempt; failed attempts (touched math, dirty verdict, unavailable
-  verifier) are re-run instead.
+  the CURRENT attempt (repaired text and verdict are recorded as one unit:
+  a new attempt — successful or not — replaces or clears both, so a stale
+  clean verdict can never validate a different repaired text) plus a
+  re-check of math-span invariance against the original text; failed
+  attempts (touched math, dirty verdict, unavailable verifier) are re-run
+  instead.
 - Two rejects that repair to the same text share one chunk row and one
   cache entry; both store records are completed after the commit.
 - A cached text whose chunk index is occupied by a committed row with a
@@ -65,7 +69,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from chunk_cache import cache_path, load_chunk_texts  # noqa: E402
 from db_manager import DBManager  # noqa: E402
 from models import Chunk, ChunkStatus, Document, DocumentStatus  # noqa: E402
-from ocr_quality_gate import OcrQualityGate, resolve_gate_enabled  # noqa: E402
+from ocr_quality_gate import (  # noqa: E402
+    MATH_SPAN_RE,
+    OcrQualityGate,
+    resolve_gate_enabled,
+)
 from source_gate import en_dedup_hash  # noqa: E402
 
 
@@ -251,11 +259,12 @@ def run(cfg, db, apply=False, sha_filter=None):
                 # attempt would orphan the cached entry and could produce a
                 # different repair. Reuse requires evidence the attempt
                 # passed for THIS original text: a clean verifier verdict
-                # (try_repair enforces math-span invariance before the
-                # verifier, so a clean verdict implies untouched math).
-                # Failed attempts (touched math, dirty verdict, unavailable
-                # verifier) never carry a clean verdict and are re-run
-                # instead — a sibling's cached text does not validate them.
+                # stored with the CURRENT attempt (a failed attempt clears
+                # it, so a stale verdict from an older attempt can never
+                # validate a different repaired text), plus a re-check of
+                # math-span invariance against the original text (defense
+                # in depth: the gate enforced it when the verdict was
+                # produced, and a corrupted store must not be trusted).
                 prev = r.get("repaired_text")
                 prev_verify = r.get("verify")
                 if (
@@ -263,6 +272,8 @@ def run(cfg, db, apply=False, sha_filter=None):
                     and prev in texts
                     and isinstance(prev_verify, dict)
                     and prev_verify.get("clean") is True
+                    and MATH_SPAN_RE.findall(r["text"])
+                    == MATH_SPAN_RE.findall(prev)
                 ):
                     ok, fixed, verdict, reason = True, prev, prev_verify, None
                 else:
@@ -272,10 +283,14 @@ def run(cfg, db, apply=False, sha_filter=None):
                 if not ok:
                     still_rejected += 1
                     r["reject_reason"] = reason
+                    # A new attempt REPLACES the previous one: repaired text
+                    # and its verdict are one unit. Set (or CLEAR) both —
+                    # when the new verdict is None, an older clean verdict
+                    # must not survive, or it would validate this attempt's
+                    # text on a later retry.
                     if fixed is not None:
                         r["repaired_text"] = fixed
-                    if verdict is not None:
-                        r["verify"] = verdict
+                    r["verify"] = verdict
                     r["reprocessed_at"] = now
                     # A failed attempt claims nothing; persisting it before
                     # the (unaffected) commit is safe.
@@ -302,8 +317,7 @@ def run(cfg, db, apply=False, sha_filter=None):
                     # claim must wait for it — a failed commit rolls the row
                     # back and both records stay recoverable.
                     r["repaired_text"] = fixed
-                    if verdict is not None:
-                        r["verify"] = verdict
+                    r["verify"] = verdict
                     r["reprocessed_at"] = now
                     gate.upsert_store(sha, [r])
                     pending_kept.append(r)
@@ -320,8 +334,7 @@ def run(cfg, db, apply=False, sha_filter=None):
                     r["status"] = "kept_repaired"
                     r["final_text"] = fixed
                     r["repaired_text"] = fixed
-                    if verdict is not None:
-                        r["verify"] = verdict
+                    r["verify"] = verdict
                     r["reject_reason"] = None
                     r["reprocessed_at"] = now
                     gate.upsert_store(sha, [r])
@@ -365,8 +378,7 @@ def run(cfg, db, apply=False, sha_filter=None):
                         r["status"] = "kept_repaired"
                         r["final_text"] = fixed
                         r["repaired_text"] = fixed
-                        if verdict is not None:
-                            r["verify"] = verdict
+                        r["verify"] = verdict
                         r["reject_reason"] = None
                         r["reprocessed_at"] = now
                         gate.upsert_store(sha, [r])
@@ -388,8 +400,7 @@ def run(cfg, db, apply=False, sha_filter=None):
                 # repaired text findable in the store. The status stays
                 # "rejected" until the chunk row has committed.
                 r["repaired_text"] = fixed
-                if verdict is not None:
-                    r["verify"] = verdict
+                r["verify"] = verdict
                 r["reprocessed_at"] = now
                 gate.upsert_store(sha, [r])
                 if append_new:
