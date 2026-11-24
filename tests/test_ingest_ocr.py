@@ -406,6 +406,119 @@ def test_ocr_pdf_http_error(tmp_path):
         ocr_pdf(str(path), "http://127.0.0.1:50005", transport=transport)
 
 
+def test_ocr_pdf_connect_error_raises_ocr_error(tmp_path):
+    """A connection refusal (no response headers at all) is an OcrError,
+    not a raw httpx exception."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    path = tmp_path / "b.pdf"
+    _write_pdf(path)
+
+    with pytest.raises(OcrError, match="connection refused"):
+        ocr_pdf(str(path), "http://127.0.0.1:50005",
+                transport=httpx.MockTransport(handler))
+
+
+def test_ocr_pdf_stream_read_error_raises_ocr_error(tmp_path):
+    """A read failure mid-stream (after page results arrived) is an
+    OcrError with the cause chained; no partial text is returned."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        def stream():
+            yield _ndjson(
+                {"type": "meta", "filename": "b.pdf", "total_pages": 2},
+                {"type": "page", "page_number": 1, "source_width": 1,
+                 "source_height": 1,
+                 "ocr_result": [{"bbox": [0, 0, 1, 1], "text": "one"}]},
+            )
+            raise httpx.ReadError("read timeout on stream")
+
+        return httpx.Response(200, content=stream())
+
+    path = tmp_path / "b.pdf"
+    _write_pdf(path)
+
+    with pytest.raises(OcrError, match="read timeout on stream") as excinfo:
+        ocr_pdf(str(path), "http://127.0.0.1:50005",
+                transport=httpx.MockTransport(handler))
+    assert isinstance(excinfo.value.__cause__, httpx.ReadError)
+
+
+def _real_ocr_with_transport(monkeypatch, transport):
+    """The REAL ocr_pdf against a mock transport (only the socket is
+    faked), so the ingester's OCR path runs its real client code."""
+
+    def fake(path, base_url=None, timeout_seconds=600.0, **_kw):
+        return ocr_pdf(path, base_url, timeout_seconds, transport=transport)
+
+    monkeypatch.setattr(pdf_ingester, "ocr_pdf", fake)
+    return fake
+
+
+def test_ingest_ocr_connect_refusal_quarantines_retriable(tmp_path, monkeypatch):
+    """A connection refusal during OCR quarantines with the no_text_layer
+    prefix (the default re-ingest selection retries it once the service is
+    back), not as an unexpected_ingest_error."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    w, db, source_cfg = make_worker(tmp_path, {"ocr": ocr_cfg()})
+    write_pdf(source_cfg, "scan.pdf")
+    stub_scan(monkeypatch)
+    _real_ocr_with_transport(monkeypatch, httpx.MockTransport(handler))
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.QUARANTINED
+        assert doc.quarantine_reason.startswith("no_text_layer (0 chars over 10 pages)")
+        assert doc.quarantine_reason.split(" ")[0] == "no_text_layer"
+        assert "ocr_failed" in doc.quarantine_reason
+        assert "connection refused" in doc.quarantine_reason
+        assert s.query(Chunk).count() == 0
+    # No OCR cache entry was persisted for a failed pass.
+    assert not os.path.isdir(w.ocr_cache_dir) or not any(
+        n.endswith(".ocr.json") for n in os.listdir(w.ocr_cache_dir)
+    )
+
+
+def test_ingest_ocr_mid_stream_failure_rejects_whole_pass(tmp_path, monkeypatch):
+    """A stream failure after one or more page results rejects the entire
+    OCR pass: the document quarantines with the retriable prefix and no
+    partial OCR text is persisted as a successful cache entry."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        def stream():
+            yield _ndjson(
+                {"type": "meta", "filename": "scan.pdf", "total_pages": 2},
+                {"type": "page", "page_number": 1, "source_width": 1,
+                 "source_height": 1,
+                 "ocr_result": [{"bbox": [0, 0, 1, 1], "text": "one"}]},
+            )
+            raise httpx.ReadError("read timeout on stream")
+
+        return httpx.Response(200, content=stream())
+
+    w, db, source_cfg = make_worker(tmp_path, {"ocr": ocr_cfg()})
+    write_pdf(source_cfg, "scan.pdf")
+    stub_scan(monkeypatch)
+    _real_ocr_with_transport(monkeypatch, httpx.MockTransport(handler))
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.QUARANTINED
+        assert doc.quarantine_reason.startswith("no_text_layer")
+        assert "ocr_failed" in doc.quarantine_reason
+        assert s.query(Chunk).count() == 0
+    assert not os.path.isdir(w.ocr_cache_dir) or not any(
+        n.endswith(".ocr.json") for n in os.listdir(w.ocr_cache_dir)
+    )
+
+
 def test_ocr_pdf_page_count_mismatch(tmp_path):
     body = _ndjson(
         {"type": "meta", "filename": "b.pdf", "total_pages": 2},

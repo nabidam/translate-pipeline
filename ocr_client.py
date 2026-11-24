@@ -17,6 +17,11 @@ never requested (``include_images=false``) — they dominate response size.
 The read timeout is a PER-LINE gap bound (httpx applies it per socket read
 while streaming), not a whole-document bound: a 500-page scan keeps the
 connection alive as long as pages keep arriving.
+
+Any httpx transport failure (connection refusal, upload write error,
+mid-stream read timeout or socket drop) is surfaced as ``OcrError`` with
+the cause chained, so callers handle one exception type; an interrupted
+stream never yields a partial result.
 """
 
 import json
@@ -71,57 +76,66 @@ def ocr_pdf(
         transport=transport,
     )
     with client:
-        with open(path, "rb") as fh:
-            files = {"file": (os.path.basename(path), fh, "application/pdf")}
-            with client.stream(
-                "POST",
-                url,
-                params={"include_images": "false"},
-                files=files,
-            ) as response:
-                if response.status_code != 200:
-                    body = response.read().decode("utf-8", "replace")
-                    raise OcrError(
-                        f"HTTP {response.status_code} from {url}: {body[:300]}"
-                    )
-
-                total_pages = 0
-                page_texts: list[str] = []
-                terminal = None
-                for line in response.iter_lines():
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError as e:
-                        raise OcrError(f"non-JSON stream line: {e}: {line[:200]}")
-                    kind = obj.get("type")
-                    if kind == "meta":
-                        total_pages = int(obj.get("total_pages", 0))
-                    elif kind == "page":
-                        page_texts.append(_page_text(obj.get("ocr_result")))
-                    elif kind == "done":
-                        terminal = "done"
-                        got = int(obj.get("completed_pages", len(page_texts)))
-                        if got != len(page_texts):
-                            raise OcrError(
-                                f"stream done line says {got} pages but "
-                                f"{len(page_texts)} were received"
-                            )
-                    elif kind == "error":
-                        terminal = "error"
+        try:
+            with open(path, "rb") as fh:
+                files = {"file": (os.path.basename(path), fh, "application/pdf")}
+                with client.stream(
+                    "POST",
+                    url,
+                    params={"include_images": "false"},
+                    files=files,
+                ) as response:
+                    if response.status_code != 200:
+                        body = response.read().decode("utf-8", "replace")
                         raise OcrError(
-                            f"stream error from service: {obj.get('detail')}"
+                            f"HTTP {response.status_code} from {url}: {body[:300]}"
                         )
-                    else:
-                        raise OcrError(f"unknown stream line type: {kind!r}")
-                    if terminal:
-                        break
-                if terminal != "done":
-                    raise OcrError(
-                        f"stream ended without done line "
-                        f"({len(page_texts)} of {total_pages or '?'} pages)"
-                    )
+
+                    total_pages = 0
+                    page_texts: list[str] = []
+                    terminal = None
+                    for line in response.iter_lines():
+                        if not line.strip():
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except json.JSONDecodeError as e:
+                            raise OcrError(f"non-JSON stream line: {e}: {line[:200]}")
+                        kind = obj.get("type")
+                        if kind == "meta":
+                            total_pages = int(obj.get("total_pages", 0))
+                        elif kind == "page":
+                            page_texts.append(_page_text(obj.get("ocr_result")))
+                        elif kind == "done":
+                            terminal = "done"
+                            got = int(obj.get("completed_pages", len(page_texts)))
+                            if got != len(page_texts):
+                                raise OcrError(
+                                    f"stream done line says {got} pages but "
+                                    f"{len(page_texts)} were received"
+                                )
+                        elif kind == "error":
+                            terminal = "error"
+                            raise OcrError(
+                                f"stream error from service: {obj.get('detail')}"
+                            )
+                        else:
+                            raise OcrError(f"unknown stream line type: {kind!r}")
+                        if terminal:
+                            break
+                    if terminal != "done":
+                        raise OcrError(
+                            f"stream ended without done line "
+                            f"({len(page_texts)} of {total_pages or '?'} pages)"
+                        )
+        except httpx.HTTPError as e:
+            # Connection refusal, upload write failure, per-line read
+            # timeout, or a socket dropping mid-stream: surface as OcrError
+            # (the ingester catches only OcrError) so the document is
+            # quarantined with the no_text_layer [ocr_failed: ...] reason
+            # that the default re-ingest selection retries. Partially
+            # received page results are discarded with the exception.
+            raise OcrError(f"OCR transport failure against {url}: {e}") from e
 
     if not page_texts:
         raise OcrError("stream contained no page results")
