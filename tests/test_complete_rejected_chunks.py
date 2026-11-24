@@ -46,7 +46,11 @@ class FakeDB:
     def __init__(self):
         self.engine = create_engine("sqlite://")
         Base.metadata.create_all(self.engine)
-        self._factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+        # autoflush=False mirrors the production DBManager session config
+        # (db_manager.py): queries must not implicitly flush staged rows.
+        self._factory = sessionmaker(
+            bind=self.engine, expire_on_commit=False, autoflush=False
+        )
 
     def get_session(self):
         return self._factory()
@@ -259,6 +263,167 @@ def test_second_run_reprocesses_only_still_rejected(tmp_path, fake_gate):
     assert FakeGate.instances[1].calls == [("b.pdf", 9, "t1")]
     with db.get_session() as s:
         assert s.query(Chunk).count() == 2
+
+
+def test_failed_commit_retries_recover_exactly_once(tmp_path, capsys, fake_gate):
+    """A commit failure must not strand the repair: the store keeps
+    "rejected" (with the attempt persisted) and the retry recovers the row
+    exactly once from the orphaned cache entry — no new LLM call, no
+    duplicate cache text, no duplicate chunk row."""
+    db, cfg, store_dir = make_env(tmp_path)
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    dverdict = {"clean": False, "issues": ["y"], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "fixed0", cverdict, None),
+        ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
+    }
+
+    real_get_session = db.get_session
+    state = {"fails_left": 1}
+
+    class FailFirstCommit:
+        def __init__(self, real):
+            self._real = real
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._real.__exit__(*exc)
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def commit(self):
+            if state["fails_left"]:
+                state["fails_left"] -= 1
+                self._real.rollback()
+                raise RuntimeError("injected commit failure")
+            return self._real.commit()
+
+    db.get_session = lambda: FailFirstCommit(real_get_session())
+
+    with pytest.raises(RuntimeError, match="injected commit failure"):
+        crr.run(cfg, db, apply=True)
+    db.get_session = real_get_session
+
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert s.query(Chunk).count() == 1  # the staged row rolled back
+    # The orphaned cache append survives the failed run ...
+    cached = json.loads(open(cache_path(cfg["chunks_dir"], doc.id)).read())
+    assert cached["chunks"] == ["existing", "fixed0"]
+    # ... and the store persisted the attempt but must NOT claim success.
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "rejected"
+    assert lines[5]["repaired_text"] == "fixed0"
+    assert lines[5]["verify"] == cverdict
+
+    # Retry: the orphaned entry is reused (no new LLM call for t0), the row
+    # is recovered exactly once, and the store then claims success.
+    crr.run(cfg, db, apply=True)
+    assert FakeGate.instances[1].calls == [("b.pdf", 9, "t1")]
+
+    with db.get_session() as s:
+        rows = (
+            s.query(Chunk)
+            .filter_by(document_id=doc.id)
+            .order_by(Chunk.chunk_idx)
+            .all()
+        )
+        assert [r.chunk_idx for r in rows] == [0, 1]
+        assert rows[0].source_hash == en_dedup_hash("existing")
+        assert rows[1].source_hash == en_dedup_hash("fixed0")
+        assert rows[1].status == ChunkStatus.PENDING
+    cached = json.loads(open(cache_path(cfg["chunks_dir"], doc.id)).read())
+    assert cached["chunks"] == ["existing", "fixed0"]  # no duplicate text
+
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "kept_repaired"
+    assert lines[5]["final_text"] == "fixed0"
+    assert lines[5]["reject_reason"] is None
+    assert lines[9]["status"] == "rejected"
+
+    # A third run must not append duplicate rows or duplicate cache text.
+    crr.run(cfg, db, apply=True)
+    assert FakeGate.instances[2].calls == [("b.pdf", 9, "t1")]
+    with db.get_session() as s:
+        assert s.query(Chunk).count() == 2
+    cached = json.loads(open(cache_path(cfg["chunks_dir"], doc.id)).read())
+    assert cached["chunks"] == ["existing", "fixed0"]
+
+
+def test_failed_store_update_after_commit_is_safe_to_retry(tmp_path, capsys, fake_gate, monkeypatch):
+    """A failure after the database commit but before the store claim must
+    be safe to retry: the committed row is found by dedup and the store is
+    completed without another chunk row or cache text."""
+    db, cfg, store_dir = make_env(tmp_path)
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    dverdict = {"clean": False, "issues": ["y"], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "fixed0", cverdict, None),
+        ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
+    }
+
+    # Only the post-commit claim passes kept_repaired records to the store,
+    # so sabotaging that exact call fails the run at the write boundary
+    # AFTER session.commit() has succeeded.
+    state = {"fail_next_kept": True}
+    real_upsert = FakeGate.upsert_store
+
+    def sabotage(self, sha, records):
+        if state["fail_next_kept"] and any(
+            r.get("status") == "kept_repaired" for r in records
+        ):
+            state["fail_next_kept"] = False
+            raise OSError("injected store write failure")
+        return real_upsert(self, sha, records)
+
+    monkeypatch.setattr(FakeGate, "upsert_store", sabotage)
+
+    with pytest.raises(OSError, match="injected store write failure"):
+        crr.run(cfg, db, apply=True)
+
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        rows = (
+            s.query(Chunk)
+            .filter_by(document_id=doc.id)
+            .order_by(Chunk.chunk_idx)
+            .all()
+        )
+        assert [r.chunk_idx for r in rows] == [0, 1]  # the row committed
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "rejected"  # the claim was lost
+    assert lines[5]["repaired_text"] == "fixed0"
+
+    # Retry: dedup finds the committed row; the store claim is finished
+    # without a second chunk row or a new cache text.
+    crr.run(cfg, db, apply=True)
+    with db.get_session() as s:
+        rows = (
+            s.query(Chunk)
+            .filter_by(document_id=doc.id)
+            .order_by(Chunk.chunk_idx)
+            .all()
+        )
+        assert [r.chunk_idx for r in rows] == [0, 1]
+    lines = {
+        json.loads(line)["chunk_idx"]: json.loads(line)
+        for line in (store_dir / f"{SHA}.jsonl").read_text().splitlines()
+    }
+    assert lines[5]["status"] == "kept_repaired"
+    assert lines[5]["final_text"] == "fixed0"
+    assert lines[5]["reject_reason"] is None
 
 
 def test_no_active_document_is_skipped(tmp_path, capsys, fake_gate):

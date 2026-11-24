@@ -16,6 +16,11 @@ the next chunk index). Chunks that still fail get their new verdict and
 repair attempt written back to the store, so each run iterates forward.
 
 Notes:
+- A run is resumable: the store claims `kept_repaired` only after the
+  database commit succeeds. If a commit fails after the chunk cache file
+  was rewritten, the store still says `rejected` (with the repair attempt
+  persisted) and the retry reuses the exact cached text — no new LLM call,
+  no duplicate cache text, no duplicate chunk row.
 - Documents that were fully rejected (quarantined, no ACTIVE row) are
   skipped: they must be re-ingested with
   `scripts/reingest_no_text_layer.py --reason-prefix ocr_quality_gate`,
@@ -180,44 +185,107 @@ def run(cfg, db, apply=False, sha_filter=None):
                 )
                 continue
 
-            changed = []
+            cache_file = cache_path(chunks_dir, doc.id)
+            texts = load_chunk_texts(cache_file).get(str(doc.id))
+            if texts is None:
+                skipped += len(rejected)
+                rel = next(
+                    (r.get("rel_path") for r in records if r.get("rel_path")), "?"
+                )
+                print(
+                    f"  SKIP  {sha[:12]}  {rel} — chunk cache file {cache_file} "
+                    "missing; investigate before completing"
+                )
+                continue
+            texts = list(texts)
+
+            # Rows staged earlier in this run are not visible to the dedup
+            # query below (DBManager runs with autoflush=False), so dedup
+            # within the run against a local set as well.
+            staged_hashes = set()
+            # Records whose chunk rows were staged but not yet committed:
+            # the store may claim them only after session.commit().
+            pending_kept = []
             for r in rejected:
                 rel_path = r.get("rel_path", f"store:{sha[:12]}")
                 idx = r["chunk_idx"]
-                ok, fixed, verdict, reason = gate.try_repair(rel_path, idx, r["text"])
-                if ok:
-                    source_hash = en_dedup_hash(fixed)
-                    already = (
-                        session.query(Chunk)
-                        .filter(
-                            Chunk.document_id == doc.id,
-                            Chunk.source_hash == source_hash,
-                        )
-                        .count()
+                # A previous run may have appended this record's repair to
+                # the cache file but failed the database commit; the store
+                # still says "rejected". Reuse that exact text — a fresh LLM
+                # attempt would orphan the cached entry and could produce a
+                # different repair.
+                prev = r.get("repaired_text")
+                if isinstance(prev, str) and prev in texts:
+                    ok, fixed, verdict, reason = True, prev, r.get("verify"), None
+                else:
+                    ok, fixed, verdict, reason = gate.try_repair(
+                        rel_path, idx, r["text"]
                     )
-                    if already:
-                        completed += 1
-                        r["status"] = "kept_repaired"
-                        r["final_text"] = fixed
+                if not ok:
+                    still_rejected += 1
+                    r["reject_reason"] = reason
+                    if fixed is not None:
                         r["repaired_text"] = fixed
+                    if verdict is not None:
                         r["verify"] = verdict
-                        r["reject_reason"] = None
-                        r["reprocessed_at"] = now
-                        changed.append(r)
-                        print(f"  OK    {sha[:12]} chunk {idx} — already in corpus (dedup)")
-                        continue
-                    texts = load_chunk_texts(cache_path(chunks_dir, doc.id)).get(
-                        str(doc.id)
+                    r["reprocessed_at"] = now
+                    # A failed attempt claims nothing; persisting it before
+                    # the (unaffected) commit is safe.
+                    gate.upsert_store(sha, [r])
+                    print(
+                        f"  STILL {sha[:12]}  {rel_path} chunk {idx} — {reason}"
                     )
-                    if texts is None:
-                        skipped += 1
-                        print(
-                            f"  SKIP  {sha[:12]} chunk {idx} — chunk cache file "
-                            "missing; investigate before appending"
-                        )
-                        continue
+                    continue
+
+                source_hash = en_dedup_hash(fixed)
+                in_run = source_hash in staged_hashes
+                already = (
+                    session.query(Chunk)
+                    .filter(
+                        Chunk.document_id == doc.id,
+                        Chunk.source_hash == source_hash,
+                    )
+                    .count()
+                )
+                if in_run or already:
+                    # The repaired text already has a durable chunk row
+                    # (staged in this run or by an earlier one), so the
+                    # claim is valid without any database change.
+                    completed += 1
+                    r["status"] = "kept_repaired"
+                    r["final_text"] = fixed
+                    r["repaired_text"] = fixed
+                    if verdict is not None:
+                        r["verify"] = verdict
+                    r["reject_reason"] = None
+                    r["reprocessed_at"] = now
+                    gate.upsert_store(sha, [r])
+                    print(
+                        f"  OK    {sha[:12]} chunk {idx} — already in corpus (dedup)"
+                    )
+                    continue
+
+                if fixed in texts:
+                    # Orphaned cache entry left by a failed commit: point
+                    # the new row at it instead of appending a duplicate.
+                    new_idx = texts.index(fixed)
+                    append_new = False
+                else:
                     texts.append(fixed)
-                    tmp = cache_path(chunks_dir, doc.id) + ".tmp"
+                    new_idx = len(texts) - 1
+                    append_new = True
+
+                # Persist the attempt to the store BEFORE the cache file is
+                # touched, so a crash between the two still leaves the
+                # repaired text findable in the store. The status stays
+                # "rejected" until the chunk row has committed.
+                r["repaired_text"] = fixed
+                if verdict is not None:
+                    r["verify"] = verdict
+                r["reprocessed_at"] = now
+                gate.upsert_store(sha, [r])
+                if append_new:
+                    tmp = cache_file + ".tmp"
                     with open(tmp, "w", encoding="utf-8") as f:
                         f.write(
                             json.dumps(
@@ -226,46 +294,35 @@ def run(cfg, db, apply=False, sha_filter=None):
                             )
                             + "\n"
                         )
-                    os.replace(tmp, cache_path(chunks_dir, doc.id))
-                    session.add(
-                        Chunk(
-                            document_id=doc.id,
-                            chunk_idx=len(texts) - 1,
-                            domain=doc.domain,
-                            subfield=doc.subfield,
-                            status=ChunkStatus.PENDING,
-                            attempts=0,
-                            source_hash=source_hash,
-                        )
+                    os.replace(tmp, cache_file)
+                session.add(
+                    Chunk(
+                        document_id=doc.id,
+                        chunk_idx=new_idx,
+                        domain=doc.domain,
+                        subfield=doc.subfield,
+                        status=ChunkStatus.PENDING,
+                        attempts=0,
+                        source_hash=source_hash,
                     )
-                    completed += 1
-                    r["status"] = "kept_repaired"
-                    r["final_text"] = fixed
-                    r["repaired_text"] = fixed
-                    r["verify"] = verdict
-                    r["reject_reason"] = None
-                    r["reprocessed_at"] = now
-                    changed.append(r)
-                    print(
-                        f"  OK    {sha[:12]}  {r.get('rel_path', '?')} chunk {idx} "
-                        f"-> appended as chunk {len(texts) - 1}"
-                    )
-                else:
-                    still_rejected += 1
-                    r["reject_reason"] = reason
-                    if fixed is not None:
-                        r["repaired_text"] = fixed
-                    if verdict is not None:
-                        r["verify"] = verdict
-                    r["reprocessed_at"] = now
-                    changed.append(r)
-                    print(
-                        f"  STILL {sha[:12]}  {r.get('rel_path', '?')} chunk {idx} "
-                        f"— {reason}"
-                    )
-            if changed:
-                gate.upsert_store(sha, changed)
+                )
+                staged_hashes.add(source_hash)
+                pending_kept.append(r)
+                print(
+                    f"  OK    {sha[:12]}  {rel_path} chunk {idx} "
+                    f"-> appended as chunk {new_idx}"
+                )
+
             session.commit()
+
+            # The chunk rows are durable now; only then may the store claim
+            # success for the appended chunks.
+            if pending_kept:
+                for r in pending_kept:
+                    r["status"] = "kept_repaired"
+                    r["final_text"] = r["repaired_text"]
+                    r["reject_reason"] = None
+                gate.upsert_store(sha, pending_kept)
 
     print(
         f"\ndone: {completed} completed, {still_rejected} still rejected, "
