@@ -56,7 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from chunk_cache import cache_path, load_chunk_texts  # noqa: E402
 from db_manager import DBManager  # noqa: E402
 from models import Chunk, ChunkStatus, Document, DocumentStatus  # noqa: E402
-from ocr_quality_gate import OcrQualityGate  # noqa: E402
+from ocr_quality_gate import OcrQualityGate, resolve_gate_enabled  # noqa: E402
 from source_gate import en_dedup_hash  # noqa: E402
 
 
@@ -104,8 +104,20 @@ def run(cfg, db, apply=False, sha_filter=None):
     """Drive the completion pass. Returns a process exit code."""
     ocr_cfg = (cfg.get("source", {}) or {}).get("ocr", {}) or {}
     qg_cfg = ocr_cfg.get("quality_gate", {}) or {}
-    if not qg_cfg.get("enabled", False):
-        print("quality gate is disabled in this config; nothing to complete")
+    ocr_enabled = bool(ocr_cfg.get("enabled", False))
+    # Same default as the ingester: an omitted gate flag follows OCR
+    # enablement; an explicit value wins.
+    if not resolve_gate_enabled(qg_cfg, ocr_enabled):
+        if ocr_enabled:
+            print(
+                "quality gate is explicitly disabled in this config; "
+                "nothing to complete"
+            )
+        else:
+            print(
+                "source.ocr is disabled and no explicit quality-gate "
+                "enablement; nothing to complete"
+            )
         return 0
     if str(qg_cfg.get("mode", "reject")).strip().lower() != "repair":
         print(

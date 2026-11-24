@@ -34,7 +34,7 @@ from translate_text import split_into_chunks, split_markdown_into_chunks
 from chunk_cache import cache_path
 from extractors import extract as extract_document
 from ocr_client import OcrError, ocr_pdf
-from ocr_quality_gate import OcrQualityGate
+from ocr_quality_gate import OcrQualityGate, resolve_gate_enabled
 
 
 def _resolve_gate_store_dir(qg_cfg, chunks_dir):
@@ -162,7 +162,8 @@ class PdfIngesterWorker:
         qg_cfg = dict(ocr_cfg.get("quality_gate", {}) or {})
         # Default follows OCR: on when source.ocr is enabled (Gemma4 alone,
         # reject mode), off when it is not. Explicit `enabled` always wins.
-        self.ocr_gate_enabled = bool(qg_cfg.get("enabled", self.ocr_enabled))
+        # (Shared with scripts/complete_rejected_chunks.py.)
+        self.ocr_gate_enabled = resolve_gate_enabled(qg_cfg, self.ocr_enabled)
         self.ocr_gate_min_clean_ratio = float(qg_cfg.get("min_clean_ratio", 0.0))
         self.ocr_gate = None
         if self.ocr_gate_enabled:

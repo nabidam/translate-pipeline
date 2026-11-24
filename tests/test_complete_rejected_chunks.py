@@ -147,6 +147,7 @@ def make_env(tmp_path, doc_sha=SHA, with_doc=True,
         "chunks_dir": str(chunks_dir),
         "source": {
             "ocr": {
+                "enabled": True,
                 "quality_gate": {
                     "enabled": True,
                     "mode": "repair",
@@ -568,6 +569,69 @@ def test_completed_doc_stays_completed_when_repair_already_in_corpus(
     assert lines[5]["status"] == "kept_repaired"
     assert lines[5]["final_text"] == "existing"
     assert lines[9]["status"] == "rejected"
+
+
+def test_omitted_gate_flag_follows_ocr_enablement(tmp_path, capsys, fake_gate):
+    """No quality_gate.enabled flag: completion follows OCR enablement,
+    like the ingester (ocr.enabled True -> gate on)."""
+    db, cfg, _store_dir = make_env(tmp_path)
+    del cfg["source"]["ocr"]["quality_gate"]["enabled"]
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    dverdict = {"clean": False, "issues": ["y"], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "fixed0", cverdict, None),
+        ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
+    }
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    assert FakeGate.instances[0].calls == [("b.pdf", 5, "t0"), ("b.pdf", 9, "t1")]
+    assert "disabled" not in capsys.readouterr().out
+
+
+def test_omitted_gate_flag_dry_run_lists_rejects(tmp_path, capsys, fake_gate):
+    db, cfg, _store_dir = make_env(tmp_path)
+    del cfg["source"]["ocr"]["quality_gate"]["enabled"]
+
+    rc = crr.run(cfg, db, apply=False)
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "DRY RUN" in out
+    assert "2/2 rejected" in out
+    assert FakeGate.instances == []
+
+
+def test_ocr_disabled_and_flag_omitted_stays_disabled(tmp_path, capsys, fake_gate):
+    db, cfg, _store_dir = make_env(tmp_path)
+    cfg["source"]["ocr"]["enabled"] = False
+    del cfg["source"]["ocr"]["quality_gate"]["enabled"]
+
+    assert crr.run(cfg, db, apply=True) == 0
+    assert FakeGate.instances == []
+    assert "source.ocr is disabled" in capsys.readouterr().out
+
+
+def test_explicit_gate_flag_wins_over_ocr_disable(tmp_path, capsys, fake_gate):
+    """An explicit quality_gate.enabled: true is honored even with
+    source.ocr off (the ingester refuses that combination at startup; the
+    completion script may still finish stored rejects)."""
+    db, cfg, _store_dir = make_env(tmp_path)
+    cfg["source"]["ocr"]["enabled"] = False
+    # quality_gate.enabled stays True (explicit) from the fixture.
+    cverdict = {"clean": True, "issues": [], "summary": "v"}
+    dverdict = {"clean": False, "issues": ["y"], "summary": "v"}
+    FakeGate.repair_results = {
+        ("b.pdf", 5, "t0"): (True, "fixed0", cverdict, None),
+        ("b.pdf", 9, "t1"): (False, "fixed1", dverdict, "repair_verify_dirty"),
+    }
+
+    rc = crr.run(cfg, db, apply=True)
+
+    assert rc == 0
+    assert FakeGate.instances[0].calls == [("b.pdf", 5, "t0"), ("b.pdf", 9, "t1")]
+    assert "disabled" not in capsys.readouterr().out
 
 
 def test_reject_mode_config_is_a_noop(tmp_path, capsys, fake_gate):

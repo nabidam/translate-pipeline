@@ -77,11 +77,32 @@ from translate_batch import with_api_retry
 
 logger = logging.getLogger("ocr_quality_gate")
 
-__all__ = ["OcrQualityGate", "OcrGateError", "MATH_SPAN_RE", "REPAIR_SYSTEM_PROMPT"]
+__all__ = [
+    "OcrQualityGate",
+    "OcrGateError",
+    "MATH_SPAN_RE",
+    "REPAIR_SYSTEM_PROMPT",
+    "resolve_gate_enabled",
+]
 
 # How long a failed judge endpoint stays "circuit-broken" (fail fast, no
 # retry ladder) before the next chunk attempt tries it again.
 CIRCUIT_BREAK_SECONDS = 300.0
+
+
+def resolve_gate_enabled(qg_cfg, ocr_enabled):
+    """Resolve quality-gate enablement from the ``quality_gate`` config block.
+
+    An explicit ``enabled`` value wins; an omitted one (or a null) follows
+    OCR enablement — the gate is on by default when OCR is on (the Gemma4
+    reject shape is the safe default for OCR'd documents) and off when OCR
+    is off. The ingester and scripts/complete_rejected_chunks.py must both
+    use this so their defaults never diverge.
+    """
+    value = qg_cfg.get("enabled")
+    if value is None:
+        return bool(ocr_enabled)
+    return bool(value)
 
 # LaTeX math spans. A repair must leave these byte-identical (compared as the
 # ordered list of spans): 33% of the dirty chunks on the measurement sample
