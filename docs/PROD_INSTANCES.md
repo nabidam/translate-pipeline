@@ -35,15 +35,16 @@ operator choice after the Nov 16 run; papers after a brief operator start at
 
 Deploy archives in the drop dir name their commit:
 `quick_pipeline-<commit>[_<ns>[_<pid>]].tar.gz`. Archives are removed after
-each deploy (`--clean`); last deployed: `quick_pipeline-c493708_*` (Nov 15
-second pass → books instance).
+each deploy (`--clean`); last deployed: `quick_pipeline-0d5cde0_*` (Nov 25
+2026, `feat/ocr-ingest` OCR rollout + Picture-block fix → books instance;
+before that `quick_pipeline-c493708_*`, Nov 15 second pass).
 
 Code revisions pinned by md5-comparing remote files against git blobs:
 
 | Instance | Running code | Verified files |
 |---|---|---|
 | ru_papers_pipeline | `7d33769` (Nov 13 2026 deploy) | `preprocess_translations.py`, `source_gate.py`, `pdf_ingester.py`, `worker_approver.py`, `translate_batch.py` all match `7d33769` |
-| ru_books_pipeline | `c493708` (Nov 15 2026 second-pass deploy) | `main.py` md5-verified by `deploy.sh` on every window deploy (`f364cff`, `6186bbe`, `d9e83d3`, `c493708`); includes ru source-language gating (`69370cb`), domain-context feature, and the metrics header fix (`6186bbe`) |
+| ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`) |
 
 ---
 
@@ -178,7 +179,9 @@ requests  : 12,904 accepted · 1,725 provider_error (provider_output_invalid;
             attempts of the 30 chunks that exhausted retries) ·
             5,000 abandoned (Nov 8 orphaned PREPARED, startup recovery) ·
             4 rejected (placeholder_missing)
-code      : c493708 (unchanged since Nov 15 second pass)
+code      : c493708 until the Nov 24 OCR-rollout deploy (feat/ocr-ingest);
+            re-deployed Nov 25 at 0d5cde0 (Picture-block fix, see §3 OCR
+            rollout)
 ```
 
 Pipeline is effectively **exhausted**: every one of the 546,050 chunks has
@@ -228,14 +231,16 @@ Nov 15 15:16–15:40 (drained 384,845 → 111,595 NULLs) and Nov 16 ~12:00–19:
 line 15:40:30). Restart: `nohup .venv/bin/python main.py >
 daemon_<date>.log 2>&1 &` from the instance dir.
 
-### OCR rollout (pending deploy; `feat/ocr-ingest`, last production change `69cb20b`)
+### OCR rollout (deployed Nov 24; fix `0d5cde0` re-deploy pending, daemon stopped)
 
 The 57 `no_text_layer` quarantines are scanned books. The branch passed
 three rounds of code review (2026-11-24; round-3 report ends PASS at
-`e044064` — see the review reports in the `docs/` index). Deploying it is
-the next change for this instance.
+`e044064` — see the review reports in the `docs/` index). Deployed to the
+books instance on Nov 24; first run completed overnight Nov 24–25, then the
+operator stopped the daemon after most OCR'd books were wrongly quarantined
+(root cause and recovery below).
 
-Procedure (operator):
+Original deploy procedure (all steps done):
 
 1. Confirm the judge endpoint is reachable from this host:
    `curl -s http://127.0.0.1:40002/v1/models` (Gemma4 vLLM). If it is not
@@ -272,6 +277,46 @@ Expectation: ~54 documents become ACTIVE (one duplicate-sha256 expected),
 ~6–7k chunks; at `workers: 8` the OCR pass dominates — ~40–60 min per
 500-page scan, ~1–1.5 days total including the gate.
 
+**Picture-block incident (Nov 25 2026) — fixed in `0d5cde0`.** The first
+production OCR run quarantined most OCR'd books as
+`foreign_language_document (cyrillic_ratio=… < 0.15)` — false positives.
+Root cause: dots.ocr returns inline `Picture` layout blocks whose `text`
+is a base64 data URL; `include_images=false` only suppresses the
+page-level rendered image (`image_base64`), not these blocks (verified
+against the service's OpenAPI schema and a raw `/ocr/stream` probe). The
+base64 — 71–99% of the cached OCR text, and the base64 alphabet is ~80%
+"Latin" — diluted the doc-level Cyrillic ratio before any chunking or
+quality-gate run. The OCR itself was fine: cleaned-text ratios 0.65–0.93,
+all above the 0.15 gate. Post-run state (Nov 25, daemon stopped):
+93 COMPLETED / 25 QUARANTINED — 22 `foreign_language_document` (20
+incident false positives + 2 genuinely non-Russian legacy docs),
+1 `ocr_quality_gate_unavailable` (transient Gemma4 judge timeout),
+2 `duplicate_sha256`.
+
+Fix: `ocr_client._page_text` drops `Picture` blocks and, defensively, any
+block whose text is a data URL regardless of category (regression-tested,
+including an end-to-end case where an image-heavy Russian scan must pass
+the Cyrillic gate). `scripts/strip_ocr_cache_images.py` (dry run by
+default, `--apply` to rewrite; atomic per file) strips the blobs from the
+already-cached OCR text so no book is re-OCRed — validated on this
+instance: 23 of 24 cache files, 71–99% base64.
+
+Recovery procedure (daemon stopped):
+
+1. Re-deploy this branch: `./deploy.sh --clean --dir
+   /mnt/g/Translator/projects/abaspour_test/ru_books_pipeline`
+   (`feat/ocr-ingest` checked out at or after `0d5cde0`; `config.yaml` is
+   never clobbered).
+2. Clean the contaminated caches: `python scripts/strip_ocr_cache_images.py`
+   (dry run), then with `--apply`.
+3. Re-queue the false positives: `python scripts/reingest_no_text_layer.py
+   --reason-prefix foreign_language_document --apply` (the 20 OCR'd books;
+   the 2 legacy born-digital rows simply re-quarantine) and `python
+   scripts/reingest_no_text_layer.py --reason-prefix ocr_quality_gate
+   --apply` (the transient judge timeout).
+4. Start the daemon. Re-queued books are served from the cleaned OCR cache
+   (no re-OCR); the gate re-runs on the cleaned text.
+
 ---
 
 ## 4. Cross-Instance Notes
@@ -284,9 +329,10 @@ Expectation: ~54 documents become ACTIVE (one duplicate-sha256 expected),
 - **Papers instance runs older code** (`7d33769`): it predates the
   `rebuild_dataset_metrics.py` header fix (`6186bbe`), so a metrics rebuild
   on that instance would fail on the 5-column export header — deploy
-  `>=6186bbe` there before rebuilding metrics. Books runs `c493708` with all
-  fixes. Any fix shipped to one instance is **not** automatically present in
-  the other — deploy each separately.
+  `>=6186bbe` there before rebuilding metrics. Books runs
+  `feat/ocr-ingest` (Nov 25 2026 re-deploy, @ `0d5cde0`) with all fixes.
+  Any fix shipped to one instance is **not** automatically present in the
+  other — deploy each separately.
 - Both instances list the same key env-var names; whether the underlying OpenAI
   accounts are the same is not recorded here (secret material, kept in `.env`
   on the box only).
