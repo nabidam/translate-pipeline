@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pdf_ingester
 from extractors import ExtractResult
 from models import Base, Chunk, Document, DocumentStatus
-from ocr_client import OcrError, ocr_pdf
+from ocr_client import OcrError, _page_text, ocr_pdf
 from pdf_ingester import PdfIngesterWorker
 
 EMPTY_SCAN_TEXT = ""
@@ -365,6 +365,93 @@ def test_ocr_pdf_assembles_pages_in_reading_order(tmp_path):
     assert seen["request"].url.params["include_images"] == "false"
     assert b'name="file"' in seen["request"].content
     assert seen["request"].url.path == "/ocr/stream"
+
+
+def test_ocr_pdf_drops_picture_blocks_and_data_urls(tmp_path):
+    """Picture layout blocks arrive with a base64 data URL in ``text`` (the
+    service returns them even with include_images=false). They must never
+    reach the assembled page text: the base64 alphabet is ~80% "Latin", so
+    keeping them as text dilutes document-level character ratios (Russian
+    books failed the cyrillic gate as foreign_language_document) and
+    poisons downstream chunks. Data-URL text is dropped for any category,
+    as defense against schema drift."""
+    blob = "data:image/png;base64," + "iVBORw0KGgo" * 500
+    body = _ndjson(
+        {"type": "meta", "filename": "b.pdf", "total_pages": 1},
+        {
+            "type": "page",
+            "page_number": 1,
+            "source_width": 100,
+            "source_height": 100,
+            "ocr_result": [
+                {"bbox": [10, 10, 50, 20], "category": "Title", "text": "Титул"},
+                {"bbox": [10, 20, 50, 40], "category": "Picture", "text": blob},
+                {"bbox": [10, 40, 50, 60], "category": "Table",
+                 "text": "<table><tr><td>МАИ</td><td>30</td></tr></table>"},
+                {"bbox": [10, 60, 50, 80], "category": "Figure",
+                 "text": "data:image/jpeg;base64,AAAA"},
+            ],
+        },
+        {"type": "done", "completed_pages": 1},
+    )
+    transport, _ = _mock_transport(body)
+    path = tmp_path / "b.pdf"
+    _write_pdf(path)
+
+    text, pages = ocr_pdf(str(path), "http://127.0.0.1:50005", transport=transport)
+    assert pages == 1
+    assert "data:" not in text and "base64" not in text
+    # Reading order of the kept blocks is untouched.
+    assert text == "Титул\n<table><tr><td>МАИ</td><td>30</td></tr></table>"
+
+    # Raw-string passthrough and bare-string blocks are data-URL-filtered too.
+    assert _page_text(["plain", "data:image/png;base64,AAAA"]) == "plain"
+
+
+def test_ingest_ocr_picture_blobs_cannot_fake_foreign_language(tmp_path, monkeypatch):
+    """Incident regression (2026-11-25): dots.ocr inline Picture blocks
+    (base64 data URLs in ``text``) dominated the assembled OCR text of
+    image-heavy Russian scans, so the doc-level cyrillic gate quarantined
+    them as foreign_language_document before any chunk was created. The
+    client now drops those blocks, so the real OCR text reaches the gate."""
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"min_doc_cyrillic_ratio": 0.15, "ocr": ocr_cfg()},
+        cfg_over={"source_language": "ru"},
+    )
+    write_pdf(source_cfg, "scan_ru_img.pdf")
+    stub_scan(monkeypatch)
+    blob = "data:image/png;base64," + "iVBORw0KGgo" * 2000  # ~24 KB of base64
+    lines = [{"type": "meta", "filename": "scan_ru_img.pdf", "total_pages": 10}]
+    for i in range(1, 11):
+        lines.append(
+            {
+                "type": "page",
+                "page_number": i,
+                "source_width": 1,
+                "source_height": 1,
+                "ocr_result": [
+                    {"bbox": [0, 0, 1, 1], "category": "Text", "text": RU_OCR_TEXT},
+                    {"bbox": [0, 1, 1, 2], "category": "Picture", "text": blob},
+                ],
+            }
+        )
+    lines.append({"type": "done", "completed_pages": 10})
+    _real_ocr_with_transport(
+        monkeypatch, _mock_transport(_ndjson(*lines))[0]
+    )
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.ACTIVE
+        chunks = s.query(Chunk).all()
+        assert chunks
+        assert not any(
+            c.fa_text and "base64" in c.fa_text for c in chunks
+        )
+
+
 
 
 def test_ocr_pdf_stream_error_line(tmp_path):

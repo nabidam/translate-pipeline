@@ -1210,6 +1210,16 @@ client in `ocr_client.py`) via `POST /ocr/stream` with
   when the configured backend is a markdown one (books runs
   `pymupdf4llm`). Everything downstream — the Cyrillic gate, approval, chunk
   shape, export — is unchanged.
+- **Image blocks are not text.** The service's structured output contains
+  inline `Picture` layout blocks whose `text` is a `data:image/...;base64,`
+  payload — even with `include_images=false`, which only suppresses the
+  page-level rendered image (`image_base64`). `_page_text` drops every
+  `Picture` block and, defensively, any block whose text is a data URL
+  regardless of its category. Kept as text, one figure adds ~100 KB of
+  base64; the base64 alphabet is ~80% "Latin", which dilutes the
+  document-level Cyrillic ratio enough that image-heavy Russian scans failed
+  the gate as `foreign_language_document` (Nov 25 2026 incident, 20 false
+  quarantines on the books instance).
 - `timeout_seconds` is a per-stream-line gap bound, not a whole-document
   bound: a 500-page scan takes ~40–60 minutes and holds that one document's
   ingestion slot; the other workers keep running.
@@ -1222,7 +1232,12 @@ client in `ocr_client.py`) via `POST /ocr/stream` with
 same file then skips the OCR pass entirely — this is what makes retrying a
 quality-gate quarantine cheap, and it also protects against re-OCR after
 partial failures. Delete a cache file to force a fresh OCR run (e.g. after
-upgrading the OCR service or model).
+upgrading the OCR service or model). Caches written before the Picture-block
+fix (Nov 25 2026) still contain the base64 blobs:
+`scripts/strip_ocr_cache_images.py` removes them in place (dry run by
+default, `--apply` to rewrite, atomic per file, files without matches left
+byte-identical) so a re-ingest is served from the cleaned cache without
+re-OCRing.
 
 **OCR quality gate (`source.ocr.quality_gate`).** OCR text can carry
 recognition errors no deterministic check sees: confused look-alikes

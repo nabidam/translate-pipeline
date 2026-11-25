@@ -5,14 +5,21 @@ upload (field ``file``), NDJSON lines back — one ``meta`` line, one ``page``
 line per source page as each finishes, then ``done`` or ``error``. Each page's
 ``ocr_result`` is a list of layout blocks ``{"bbox": [x1, y1, x2, y2],
 "category": ..., "text": ...}`` (categories seen in the wild: Text, Title,
-Section-header, Page-header, Page-footer, Formula); formulas come back as
-LaTeX. If the model emits invalid JSON the field is the raw model text.
+Section-header, Page-header, Page-footer, Formula, Picture, Table); formulas
+come back as LaTeX, ``Picture`` blocks carry a base64 data URL instead of
+text. If the model emits invalid JSON the field is the raw model text.
 
 Only the text is consumed here: blocks are sorted by ``(y1, x1)`` (reading
 order on single-column pages, left-then-right on same-line regions) and
 joined; pages are joined the same way ``extract_plain`` does, so OCR output
 flows through the ingester's plain-text path unchanged. Page images are
 never requested (``include_images=false``) — they dominate response size.
+Note: that query param only suppresses the *page-level* rendered image
+(``image_base64``); the structured output still contains inline ``Picture``
+layout blocks whose ``text`` is a base64 data URL. Those are dropped in
+``_page_text`` — ingesting them as text would dilute document-level
+character-ratio checks (the base64 alphabet is ~80% "Latin") and poison
+downstream chunks.
 
 The read timeout is a PER-LINE gap bound (httpx applies it per socket read
 while streaming), not a whole-document bound: a 500-page scan keeps the
@@ -38,7 +45,13 @@ class OcrError(Exception):
 
 
 def _page_text(ocr_result) -> str:
-    """Flatten one page's ``ocr_result`` to plain text in reading order."""
+    """Flatten one page's ``ocr_result`` to plain text in reading order.
+
+    ``Picture`` layout blocks (and any block whose text is an inline data
+    URL) are dropped: the service returns them as ``data:image/...;base64``
+    payloads inside ``text``, and keeping them would bloat the assembled
+    page text with ~100 KB of base64 per figure.
+    """
     if isinstance(ocr_result, str):
         # Model returned invalid JSON; the API passes the raw text through.
         return ocr_result
@@ -47,12 +60,18 @@ def _page_text(ocr_result) -> str:
     blocks = []
     for block in ocr_result:
         if isinstance(block, dict):
+            if str(block.get("category", "")).lower() == "picture":
+                continue
             text = block.get("text")
             if not text:
+                continue
+            if str(text).startswith("data:"):
                 continue
             bbox = block.get("bbox") or [0, 0, 0, 0]
             blocks.append(((bbox[1], bbox[0]), str(text)))
         else:
+            if str(block).startswith("data:"):
+                continue
             blocks.append(((0, 0), str(block)))
     blocks.sort(key=lambda item: item[0])
     return "\n".join(text for _bbox, text in blocks)
