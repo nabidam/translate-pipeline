@@ -124,24 +124,44 @@ def test_empty_chunk_list_is_noop(tmp_path, monkeypatch):
     assert fake.chat.completions.count == 0
 
 
-def test_unparseable_verdict_is_a_gate_error(tmp_path, monkeypatch):
+def test_unparseable_verdict_rejects_only_that_chunk(tmp_path, monkeypatch):
+    """2026-11-29 incident regression: the judge degenerates on one
+    pathological chunk (unterminated JSON from a repetition loop). Only that
+    chunk must be rejected — the document still ingests the rest — with the
+    raw response preview kept in the verdict record."""
     gate, fake = make_gate(
         monkeypatch, [{"raw": "I cannot output JSON"}, {"clean": True}], tmp_path
     )
     kept, rejected, err = gate.judge_chunks("x.pdf", ["a", "b"])
+    assert err is None
+    assert kept == ["b"]
+    assert [r["chunk_idx"] for r in rejected] == [0]
+    assert rejected[0]["verdict"]["clean"] is None
+    assert "unparseable" in rejected[0]["verdict"]["summary"]
+    assert fake.chat.completions.count == 2
+
+
+def test_missing_required_key_rejects_that_chunk(tmp_path, monkeypatch):
+    gate, _ = make_gate(
+        monkeypatch,
+        [{"raw": json.dumps({"issues": []})}, {"clean": True}],  # no "clean"
+        tmp_path,
+    )
+    kept, rejected, err = gate.judge_chunks("x.pdf", ["a", "b"])
+    assert err is None
+    assert kept == ["b"]
+    assert [r["chunk_idx"] for r in rejected] == [0]
+
+
+def test_all_unparseable_verdicts_fail_document(tmp_path, monkeypatch):
+    """A judge degenerate on EVERY input is effectively down: fail closed at
+    document level (the caller quarantines), like a transport failure."""
+    gate, fake = make_gate(monkeypatch, [{"raw": "garble"}], tmp_path)
+    kept, rejected, err = gate.judge_chunks("x.pdf", ["a", "b", "c"])
     assert kept is None
     assert rejected == []
-    assert "unparseable" in err
-    assert fake.chat.completions.count >= 1
-
-
-def test_missing_required_key_is_a_gate_error(tmp_path, monkeypatch):
-    gate, _ = make_gate(
-        monkeypatch, [{"raw": json.dumps({"issues": []})}], tmp_path  # no "clean"
-    )
-    kept, rejected, err = gate.judge_chunks("x.pdf", ["a"])
-    assert kept is None
-    assert "unparseable" in err
+    assert "unparseable on all 3 chunks" in err
+    assert fake.chat.completions.count == 3
 
 
 def test_transport_error_fails_closed_and_trips_circuit(tmp_path, monkeypatch):
@@ -190,6 +210,60 @@ def test_concurrent_judging_keeps_order_and_verdicts(tmp_path, monkeypatch):
     assert kept == ["chunk0", "chunk2", "chunk4", "chunk6"]
     assert [r["chunk_idx"] for r in rejected] == [1, 3, 5, 7]
     assert fake.chat.completions.count == 8
+
+
+# ---------------------------------------------------------------------------
+# Output token cap (degenerate repetition-loop guard)
+# ---------------------------------------------------------------------------
+
+def test_judge_calls_are_token_capped_and_overridable(tmp_path, monkeypatch):
+    """Judge calls carry a max_tokens cap by default so a degenerate
+    repetition loop (observed 2026-11-29: 20k+ unterminated-JSON tokens on
+    one chunk) is bounded to seconds of generation; config overrides the
+    default."""
+    gate, fake = make_gate(monkeypatch, [{"clean": True}], tmp_path)
+    calls = []
+    inner = fake.chat.completions.create
+
+    def create(**kwargs):
+        calls.append(kwargs.get("max_tokens"))
+        return inner(**kwargs)
+
+    fake.chat.completions.create = create
+    kept, rejected, err = gate.judge_chunks("x.pdf", ["a"])
+    assert err is None
+    assert calls == [ocr_quality_gate._JUDGE_MAX_TOKENS]
+
+    gate2, fake2 = make_gate(monkeypatch, [{"clean": True}], tmp_path, max_tokens=250)
+    calls2 = []
+    inner2 = fake2.chat.completions.create
+
+    def create2(**kwargs):
+        calls2.append(kwargs.get("max_tokens"))
+        return inner2(**kwargs)
+
+    fake2.chat.completions.create = create2
+    kept, rejected, err = gate2.judge_chunks("y.pdf", ["b"])
+    assert err is None
+    assert calls2 == [250]
+
+
+def test_endpoint_max_tokens_defaults_by_role(monkeypatch):
+    def fake_client_factory(llm_cfg, env):
+        return types.SimpleNamespace(
+            chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=None))
+        )
+
+    monkeypatch.setattr(ocr_quality_gate, "_make_client_for_env", fake_client_factory)
+    jmt = ocr_quality_gate._JUDGE_MAX_TOKENS
+    # Verdict-producing roles: capped by default (verdicts are <150 tokens,
+    # the cap cannot truncate a legitimate one).
+    for role in ("judge", "judge2", "verify"):
+        assert ocr_quality_gate._Endpoint(LLM_CFG, role).max_tokens == jmt
+    # The repairer outputs the full corrected chunk: uncapped by default,
+    # capped only when the config says so.
+    assert ocr_quality_gate._Endpoint(LLM_CFG, "repair").max_tokens is None
+    assert ocr_quality_gate._Endpoint(dict(LLM_CFG, max_tokens=1), "repair").max_tokens == 1
 
 
 # ---------------------------------------------------------------------------

@@ -38,10 +38,17 @@ Semantics (fail-closed):
                     repair mode: one repair attempt (repair -> math-span
                     invariance check -> verifier re-judge); kept only if the
                     repaired text is verified clean, otherwise dropped
-  - primary judge call that still fails after retries -> the WHOLE document
-    is quarantined (`ocr_quality_gate_unavailable`); nothing unvetted enters
-    the corpus, and re-ingestion retries the gate (OCR itself is cacheable
-    in the ingester, so the retry is cheap)
+  - primary judge call that fails at TRANSPORT after retries -> the WHOLE
+    document is quarantined (`ocr_quality_gate_unavailable`); nothing
+    unvetted enters the corpus, and re-ingestion retries the gate (OCR
+    itself is cacheable in the ingester, so the retry is cheap)
+  - primary judge returns an UNPARSEABLE verdict on ONE chunk (degenerate
+    repetition that never closes the JSON — observed 2026-11-29 with Gemma4
+    looping 20k+ tokens on a single OCR artifact) -> only that chunk is
+    rejected (`judge_unparseable`); the raw response preview is recorded in
+    the store/reject log and the sibling chunks are judged normally. An
+    unparseable verdict on EVERY chunk fails the document like a transport
+    failure (the judge is effectively down on every input)
   - judge2 down  -> the primary verdict stands (it is an enhancement layer;
                     its absence must not block ingestion). Its verdict is
                     recorded as "unavailable" in the store.
@@ -80,6 +87,7 @@ logger = logging.getLogger("ocr_quality_gate")
 __all__ = [
     "OcrQualityGate",
     "OcrGateError",
+    "OcrGateVerdictError",
     "MATH_SPAN_RE",
     "REPAIR_SYSTEM_PROMPT",
     "resolve_gate_enabled",
@@ -88,6 +96,16 @@ __all__ = [
 # How long a failed judge endpoint stays "circuit-broken" (fail fast, no
 # retry ladder) before the next chunk attempt tries it again.
 CIRCUIT_BREAK_SECONDS = 300.0
+
+# Roles whose output is a small schema-bounded JSON verdict (vs "repair",
+# which outputs the full corrected chunk text and must stay uncapped by
+# default). Verdicts are typically <150 tokens; the cap bounds degenerate
+# repetition loops (observed 2026-11-29: gemma4 looped on one typo artifact
+# for 20k+ tokens of unterminated JSON, ~20 min of GPU time per attempt) to
+# a few seconds. The cap cannot truncate a legitimate verdict. Overridable
+# per LLM section via ``max_tokens`` in config.yaml.
+_JUDGE_ROLES = ("judge", "judge2", "verify")
+_JUDGE_MAX_TOKENS = 1000
 
 
 def resolve_gate_enabled(qg_cfg, ocr_enabled):
@@ -116,6 +134,16 @@ class OcrGateError(Exception):
     after retries). The ingester quarantines the document when the PRIMARY
     JUDGE raises this; repair/verify raise it per chunk instead (see the
     module docstring)."""
+
+
+class OcrGateVerdictError(OcrGateError):
+    """The judge returned a response that is not a usable verdict (invalid
+    JSON, missing keys, degenerate repetition that never closes). Unlike a
+    transport :class:`OcrGateError` the endpoint is healthy and the OTHER
+    chunks have valid verdicts, so the ingester rejects ONLY the affected
+    chunk(s) instead of quarantining the whole document. A judge that is
+    unparseable on EVERY chunk still fails the document (see
+    :meth:`OcrQualityGate.process_chunks`)."""
 
 
 JUDGE_SYSTEM_PROMPT = (
@@ -190,6 +218,9 @@ class _Endpoint:
         )
         self.model = str(llm_cfg.get("model", role))
         self.max_retries = int(llm_cfg.get("max_retries", 3))
+        self.max_tokens = llm_cfg.get(
+            "max_tokens", _JUDGE_MAX_TOKENS if role in _JUDGE_ROLES else None
+        )
         self._circuit_until = 0.0
         self._lock = threading.Lock()
 
@@ -218,6 +249,8 @@ class _Endpoint:
                 {"role": "user", "content": user_content},
             ],
         }
+        if self.max_tokens is not None:
+            kwargs["max_tokens"] = self.max_tokens
         if response_format is not None:
             kwargs["response_format"] = response_format
         try:
@@ -295,9 +328,10 @@ class OcrQualityGate:
     # -- judging -------------------------------------------------------------
 
     def _judge_call(self, endpoint, rel_path, idx, text):
-        """Return the verdict dict for one chunk. Raises OcrGateError when no
-        verdict can be produced (transport error after retries, or the model
-        refuses to follow the JSON contract)."""
+        """Return the verdict dict for one chunk. Raises OcrGateVerdictError
+        when the endpoint answered but the response is not a usable verdict
+        (invalid JSON, missing keys, degenerate repetition that never
+        closes); OcrGateError on transport failure after retries."""
         raw = endpoint.call(
             JUDGE_SYSTEM_PROMPT, text, JUDGE_RESPONSE_FORMAT, f"ocr-gate {rel_path}:{idx}"
         )
@@ -307,7 +341,7 @@ class OcrQualityGate:
             issues = [str(i) for i in data.get("issues", [])]
             summary = str(data.get("summary", ""))
         except Exception as e:
-            raise OcrGateError(
+            raise OcrGateVerdictError(
                 f"judge verdict unparseable ({e}): {str(raw)[:200]}"
             )
         return {"clean": clean, "issues": issues, "summary": summary}
@@ -345,6 +379,13 @@ class OcrQualityGate:
             return False, fixed, None, "verify_unconfigured"
         try:
             verdict = self._judge_call(self.verifier, rel_path, idx, fixed)
+        except OcrGateVerdictError as e:
+            # The repair happened; the verifier just could not confirm it.
+            # Chunk-level rejection, same posture as a dirty verification.
+            logger.warning(
+                f"OCR verify verdict unparseable for {rel_path}:{idx}: {e}"
+            )
+            return False, fixed, None, "verify_unparseable"
         except OcrGateError as e:
             logger.warning(f"OCR verify unavailable for {rel_path}:{idx}: {e}")
             return False, fixed, None, "verify_unavailable"
@@ -431,15 +472,25 @@ class OcrQualityGate:
         (possibly repaired) text, status, reject reason and every LLM
         verdict — the same shape persisted to the store. ``kept_chunks`` is
         the list of texts that may enter the corpus. ``error`` is a message
-        string when the PRIMARY judge was unavailable (fail-closed: the
-        caller quarantines the document).
+        string when the gate must fail closed and the caller quarantines the
+        document: a primary-judge TRANSPORT failure after retries (endpoint
+        down), or an unparseable verdict on EVERY chunk (the judge is
+        effectively degenerate on every input). An unparseable verdict on
+        SOME chunks is not an error — those chunks come back rejected with
+        reason ``judge_unparseable``.
         """
         n = len(chunks)
         if n == 0:
             return [], [], None
 
-        # Stage 1: primary judge (fail-closed on error).
+        # Stage 1: primary judge. Two failure classes, two responses:
+        #   transport OcrGateError (endpoint down after retries) -> the whole
+        #     document is undecidable, fail closed (caller quarantines);
+        #   OcrGateVerdictError (endpoint up, verdict unusable — e.g. a
+        #     degenerate repetition loop that never closes the JSON) -> reject
+        #     only that chunk; the siblings still have valid verdicts.
         verdicts = [None] * n
+        unparseable = {}  # chunk_idx -> error message
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
             futs = {
                 pool.submit(self._judge_call, self.judge, rel_path, i, t): i
@@ -449,21 +500,35 @@ class OcrQualityGate:
                 i = futs[future]
                 try:
                     verdicts[i] = future.result()
+                except OcrGateVerdictError as e:
+                    unparseable[i] = str(e)
+                    logger.error(
+                        f"OCR quality gate verdict unparseable for "
+                        f"{rel_path}:{i}: {e}"
+                    )
                 except OcrGateError as e:
                     # One undecidable chunk stops the whole document, so no
                     # unvetted sibling chunk can slip through.
                     logger.error(f"OCR quality gate failed for {rel_path}:{i}: {e}")
                     return None, [], str(e)
+        if len(unparseable) == n:
+            # No usable verdict on any chunk: the judge is effectively down
+            # on every input (degenerate repetition), fail closed.
+            first = next(iter(unparseable.values()))
+            return None, [], f"judge verdict unparseable on all {n} chunks: {first[:160]}"
 
-        # Stage 2: optional second judge (OR semantics). A downed judge2
-        # degrades to the primary verdict per chunk — it is an enhancement
-        # layer, and its absence must not block ingestion.
+        # Stage 2: optional second judge (OR semantics). A downed or
+        # unparseable judge2 degrades to the primary verdict per chunk — it
+        # is an enhancement layer, and its absence must not block ingestion.
+        # Chunks the primary could not even parse are rejected outright;
+        # judge2 (whose verdicts are not trusted alone) cannot save them.
         v2 = [None] * n
         if self.judge2 is not None:
             with ThreadPoolExecutor(max_workers=self.workers) as pool:
                 futs = {
                     pool.submit(self._judge_call, self.judge2, rel_path, i, t): i
                     for i, t in enumerate(chunks)
+                    if i not in unparseable
                 }
                 for future in futs:
                     i = futs[future]
@@ -482,7 +547,8 @@ class OcrQualityGate:
         dirty = [
             i
             for i in range(n)
-            if (not verdicts[i]["clean"]) or (v2[i] is not None and not v2[i]["clean"])
+            if i not in unparseable
+            and ((not verdicts[i]["clean"]) or (v2[i] is not None and not v2[i]["clean"]))
         ]
         repairs = {}
         if self.mode == "repair" and dirty:
@@ -502,9 +568,23 @@ class OcrQualityGate:
         kept, records = [], []
         for i, text in enumerate(chunks):
             w2 = v2[i]
-            judges = {"judge": verdicts[i]}
-            if self.judge2 is not None:
-                judges["judge2"] = w2 if w2 is not None else "unavailable"
+            if i in unparseable:
+                # Keep the raw response (truncated into the OcrGateVerdictError
+                # message) as the "verdict" so the store and reject log hold
+                # the evidence for later repair.
+                judges = {
+                    "judge": {
+                        "clean": None,
+                        "issues": [],
+                        "summary": unparseable[i],
+                    }
+                }
+                if self.judge2 is not None:
+                    judges["judge2"] = "not_run"
+            else:
+                judges = {"judge": verdicts[i]}
+                if self.judge2 is not None:
+                    judges["judge2"] = w2 if w2 is not None else "unavailable"
             rec = {
                 "ts": now,
                 "rel_path": rel_path,
@@ -517,7 +597,12 @@ class OcrQualityGate:
                 "judges": judges,
                 "verify": None,
             }
-            if i in dirty:
+            if i in unparseable:
+                rec["status"] = "rejected"
+                rec["final_text"] = None
+                rec["reject_reason"] = "judge_unparseable"
+                self._log_rejection(rel_path, doc_sha, rec)
+            elif i in dirty:
                 rep = repairs.get(i)
                 if rep is not None and rep[0]:
                     rec["status"] = "kept_repaired"

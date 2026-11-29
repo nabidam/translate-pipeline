@@ -1125,3 +1125,121 @@ def test_gate_store_written_during_ingest(tmp_path, monkeypatch):
     # Full original text persisted (not a 200-char head).
     assert all(len(line["text"]) > 0 for line in lines)
     assert all("Настоящая работа" in line["text"][:60] for line in rejected)
+
+
+def test_gate_unparseable_verdict_rejects_chunk_keeps_doc(tmp_path, monkeypatch):
+    """2026-11-29 incident regression (Architecture-of-Computers:390,
+    Aircraft-Design:683): one degenerate judge response — unterminated JSON
+    from a repetition loop on a pathological OCR chunk — must reject ONLY
+    that chunk instead of quarantining the whole document. The document
+    ingests its clean chunks; the rejected chunk's raw verdict preview is
+    kept in the store/reject log for later repair."""
+    from test_ocr_quality_gate import FakeCompletions2
+
+    import ocr_quality_gate
+
+    def handler(model, system, user):
+        if "БЛОК2" in user:
+            return '{"clean": true, "issues": ["repetition '  # never closes
+        return json.dumps({"clean": True, "issues": [], "summary": "s"})
+
+    fake = types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=FakeCompletions2(handler))
+    )
+    monkeypatch.setattr(ocr_quality_gate, "_make_client_for_env", lambda c, e: fake)
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    gcfg = {
+        "enabled": True,
+        "mode": "reject",
+        "config": "local_gemma",
+        "workers": 1,
+        "reject_log": str(tmp_path / "rej.jsonl"),
+        "store_dir": str(tmp_path / "store"),
+    }
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": ocr_cfg(quality_gate=gcfg)},
+        cfg_over={"max_chars": 200},
+    )
+    path = write_pdf(source_cfg, "scan_gate.pdf")
+    stub_scan(monkeypatch)
+    sentence = (
+        "В разделе рассматриваются основные принципы построения цифровых "
+        "вычислительных систем и их структурных элементов. "
+    )
+    text = "\n".join(f"БЛОК{i}. " + sentence * 4 for i in (1, 2, 3))
+    stub_ocr(monkeypatch, text=text)
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.ACTIVE
+        n_db = s.query(Chunk).filter_by(document_id=doc.id).count()
+    assert n_db > 0
+    sha = pdf_ingester.sha256_file(path)
+    store_file = tmp_path / "store" / f"{sha}.jsonl"
+    lines = [json.loads(line) for line in store_file.read_text().splitlines()]
+    rejected = [line for line in lines if line["status"] == "rejected"]
+    assert len(rejected) == 1
+    assert rejected[0]["reject_reason"] == "judge_unparseable"
+    assert "БЛОК2" in rejected[0]["text"]
+    assert "unparseable" in rejected[0]["judges"]["judge"]["summary"]
+    assert n_db == len(lines) - len(rejected)
+    rej = [json.loads(line) for line in (tmp_path / "rej.jsonl").read_text().splitlines()]
+    assert len(rej) == 1
+    assert rej[0]["reason"] == "judge_unparseable"
+
+
+def test_gate_all_unparseable_verdicts_quarantines(tmp_path, monkeypatch):
+    """A judge degenerate on EVERY chunk (all verdicts unparseable) is
+    effectively down: the document is quarantined fail-closed, no chunks
+    enter the corpus."""
+    from test_ocr_quality_gate import FakeCompletions2
+
+    import ocr_quality_gate
+
+    def handler(model, system, user):
+        return '{"clean": true, "issues": ["loop '  # never closes
+
+    fake = types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=FakeCompletions2(handler))
+    )
+    monkeypatch.setattr(ocr_quality_gate, "_make_client_for_env", lambda c, e: fake)
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    gcfg = {
+        "enabled": True,
+        "mode": "reject",
+        "config": "local_gemma",
+        "workers": 1,
+        "reject_log": str(tmp_path / "rej.jsonl"),
+        "store_dir": str(tmp_path / "store"),
+    }
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": ocr_cfg(quality_gate=gcfg)},
+        cfg_over={"max_chars": 200},
+    )
+    write_pdf(source_cfg, "scan_gate.pdf")
+    stub_scan(monkeypatch)
+    sentence = (
+        "В разделе рассматриваются основные принципы построения цифровых "
+        "вычислительных систем и их структурных элементов. "
+    )
+    text = "\n".join(f"БЛОК{i}. " + sentence * 4 for i in (1, 2, 3))
+    stub_ocr(monkeypatch, text=text)
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.QUARANTINED
+        assert doc.quarantine_reason.startswith("ocr_quality_gate_unavailable")
+        assert "unparseable on all" in doc.quarantine_reason
+        assert s.query(Chunk).count() == 0
