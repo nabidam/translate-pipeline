@@ -231,7 +231,7 @@ Nov 15 15:16–15:40 (drained 384,845 → 111,595 NULLs) and Nov 16 ~12:00–19:
 line 15:40:30). Restart: `nohup .venv/bin/python main.py >
 daemon_<date>.log 2>&1 &` from the instance dir.
 
-### OCR rollout (deployed Nov 24; fix `0d5cde0` re-deploy pending, daemon stopped)
+### OCR rollout (deployed Nov 24; all fixes deployed Dec 1 @ `8854929`; daemon running)
 
 The 57 `no_text_layer` quarantines are scanned books. The branch passed
 three rounds of code review (2026-11-24; round-3 report ends PASS at
@@ -317,6 +317,76 @@ Recovery procedure (daemon stopped):
 4. Start the daemon. Re-queued books are served from the cleaned OCR cache
    (no re-OCR); the gate re-runs on the cleaned text.
 
+**Judge degeneration incident (Nov 28 – Dec 1 2026) — fixed in `41973ef` +
+`8854929`.** After the Picture-block fix, the same chunk indices kept
+failing every run (e.g. `Architecture-of-Computers:390`,
+`Aircraft-Design:683`): chunks that are clean technical prose with 1–3
+subtle char-level OCR garbles (e.g. `высокоимпулданское`, `водки`) drive
+Gemma4 (temp 0) into a repetition degeneration loop *inside the verdict's
+`issues` string* — 20k+ tokens of never-closing JSON. Strict `json_schema`
+decoding permits in-string repetition and does not force-close at length.
+With `timeout: 120` the loop read as "Request timed out"; with
+`timeout: 12000` (operator change meant for long OCR runs — different
+knob: `local_gemma.timeout` bounds one judge HTTP call; OCR is bounded by
+`source.ocr.timeout_seconds`, a per-line *gap*, not total time) it
+completed and surfaced as "judge verdict unparseable"; either way the whole
+document was quarantined and the uncapped generations saturated the vLLM
+engine. The circuit breaker masked the true rate: one degenerate chunk
+tripped it and every later document failed fast as "circuit open".
+
+Fix (three parts, deployed Dec 1 @ `8854929`):
+
+1. `max_tokens` cap on verdict roles (judge/judge2/verify; code default
+   1000, live config 500) — a degenerate loop dies in ~10 s of generation
+   instead of 20 min × 12 retries. Verdicts are <150 tokens, so a
+   legitimate verdict can never be truncated. The repair role stays
+   uncapped (it outputs full chunk text).
+2. Chunk-level verdict errors: an unusable verdict no longer quarantines
+   the document — only that chunk is rejected (`judge_unparseable`), raw
+   preview kept in the store/reject log. Fail-closed quarantine remains
+   for transport failures and for no-recoverable-verdict on *every*
+   chunk.
+3. Verdict salvage: malformed JSON from a degenerate response still
+   carries the judgment — the `clean` flag is emitted before the
+   `issues` array (strict decoding fixes property order; observed in all
+   61 malformed verdicts of the Nov 29 run, within the first 30 chars).
+   `clean:false` takes the normal dirty-rejection path, `clean:true`
+   keeps the chunk (the model's own pre-loop judgment). Only flagless
+   garbage remains `judge_unparseable`.
+
+Live-verified on the pathological chunk against prod Gemma4 (Dec 1):
+loop reproduced (`'высить' -> 'высить' -> ...`), capped, salvaged
+`clean=true`, chunk kept, 41 s for two chunks — previously this chunk
+alone burned the full retry ladder every run.
+
+**Dec 1 run state.** All 15 rollout books ingested (23 ACTIVE including
+the 6 earlier gate victims). 61 chunks were rejected as
+`judge_unparseable` *before* the salvage fix deployed (13 books; worst:
+Ballistics 17, Soil-Science 11, Crystalloptics 9) — full text persisted
+in `translate_chunks/ocr_store/` for later completion without re-OCR; the
+reject log holds the raw verdict previews.
+
+**Daemon operation (Dec 1 change).** The nohup daemon does not survive
+WSL2 auto-shutdowns (the Windows host slept Nov 30 ~12:45 and Dec 1
+~00:30, killing the VM and the daemon; no traceback — a clean cut, not a
+crash). `revive_daemon.sh` in the instance dir + a cron `@reboot` entry
+(sleep 120, pgrep guard, nohup start) restarts it 2 min after every WSL
+boot. Manual restart: the same script, or `nohup .venv/bin/python main.py
+>> logs/daemon_service.log 2>&1 &` from the instance dir.
+
+**WSL2 DNS black hole (Nov 30).** The NAT resolver (10.255.255.254)
+intermittently times out, so `api.openai.com` becomes unresolvable and the
+translation submitter fails (`files.create ... Connection error`; the
+locked chunks are released to PENDING — no data loss). Self-heals on a WSL
+reboot. Permanent fix (needs sudo; apply if it recurs): `sudo rm
+/etc/resolv.conf && sudo sh -c 'printf "nameserver 8.8.8.8\nnameserver
+1.1.1.1\nnameserver 10.255.255.254\n" | tee /etc/resolv.conf' && sudo sh -c
+'printf "\n[network]\ngenerateResolvConf = false\n" | tee -a /etc/wsl.conf'`
+(keep the NAT server last as fallback for Windows-local names). OpenAI
+traffic goes through the xray socks5h proxy (10808) with remote DNS
+resolution, and judge/OCR traffic is localhost-tunneled, so a resolver
+outage only ever hits the translation submitter.
+
 ---
 
 ## 4. Cross-Instance Notes
@@ -330,7 +400,7 @@ Recovery procedure (daemon stopped):
   `rebuild_dataset_metrics.py` header fix (`6186bbe`), so a metrics rebuild
   on that instance would fail on the 5-column export header — deploy
   `>=6186bbe` there before rebuilding metrics. Books runs
-  `feat/ocr-ingest` (Nov 25 2026 re-deploy, @ `0d5cde0`) with all fixes.
+  `feat/ocr-ingest` (Dec 1 2026 re-deploy, @ `8854929`) with all fixes.
   Any fix shipped to one instance is **not** automatically present in the
   other — deploy each separately.
 - Both instances list the same key env-var names; whether the underlying OpenAI
