@@ -164,6 +164,58 @@ def test_all_unparseable_verdicts_fail_document(tmp_path, monkeypatch):
     assert fake.chat.completions.count == 3
 
 
+# -- malformed-verdict salvage ---------------------------------------------
+
+def test_malformed_verdict_salvages_clean_false(tmp_path, monkeypatch):
+    """2026-12-01 rollout pattern: degenerate loop INSIDE the issues array
+    after the clean:false judgment was emitted. The judgment is usable —
+    the chunk takes the normal dirty path, not judge_unparseable."""
+    gate, _ = make_gate(
+        monkeypatch,
+        [
+            {"raw": '{"clean": false, "issues": ["homoglyph \u0435 instead of \u044d' + ", " * 40},
+            {"clean": True},
+        ],
+        tmp_path,
+    )
+    kept, rejected, err = gate.judge_chunks("x.pdf", ["a", "b"])
+    assert err is None
+    assert kept == ["b"]
+    assert [r["chunk_idx"] for r in rejected] == [0]
+    assert rejected[0]["verdict"]["clean"] is False
+    assert "salvaged" in rejected[0]["verdict"]["summary"]
+
+
+def test_malformed_verdict_salvages_clean_true(tmp_path, monkeypatch):
+    """Same loop shape after a clean:true judgment (the Architecture:390
+    case): the chunk is KEPT on the salvaged judgment instead of being
+    dropped."""
+    gate, _ = make_gate(
+        monkeypatch,
+        [
+            {"raw": '{"clean": true, "issues": ["minor typo: \u0432\u044b\u0441\u0438\u0442\u044c -> \u0432\u044b\u0441\u0438\u0442\u044c -> \u0432\u044b\u0441\u0438\u0442\u044c -> '},
+            {"clean": True},
+        ],
+        tmp_path,
+    )
+    kept, rejected, err = gate.judge_chunks("x.pdf", ["a", "b"])
+    assert err is None
+    assert kept == ["a", "b"]
+    assert rejected == []
+
+
+def test_salvage_requires_clean_flag_in_prefix():
+    from ocr_quality_gate import _salvage_verdict
+
+    assert _salvage_verdict("I cannot output JSON", ValueError("bad")) is None
+    v = _salvage_verdict('{"clean": true, "issues": ["loop', ValueError("bad"))
+    assert v["clean"] is True
+    assert v["issues"] == []
+    assert "salvaged" in v["summary"]
+    v = _salvage_verdict('noise "clean": false more noise', ValueError("bad"))
+    assert v["clean"] is False
+
+
 def test_transport_error_fails_closed_and_trips_circuit(tmp_path, monkeypatch):
     gate, fake = make_gate(
         monkeypatch,

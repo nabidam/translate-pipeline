@@ -44,10 +44,15 @@ Semantics (fail-closed):
     itself is cacheable in the ingester, so the retry is cheap)
   - primary judge returns an UNPARSEABLE verdict on ONE chunk (degenerate
     repetition that never closes the JSON — observed 2026-11-29 with Gemma4
-    looping 20k+ tokens on a single OCR artifact) -> only that chunk is
-    rejected (`judge_unparseable`); the raw response preview is recorded in
-    the store/reject log and the sibling chunks are judged normally. An
-    unparseable verdict on EVERY chunk fails the document like a transport
+    looping 20k+ tokens on a single OCR artifact) -> first the judgment is
+    SALVAGED: the ``clean`` flag is emitted before the ``issues`` array in
+    every observed malformed verdict, and it is the load-bearing part (issues
+    are audit metadata only), so a ``"clean": true|false`` prefix makes the
+    verdict usable (clean:true -> kept, clean:false -> normal dirty
+    rejection). Only when no clean flag is recoverable is the chunk rejected
+    (`judge_unparseable`); the raw response preview is recorded in the
+    store/reject log and the sibling chunks are judged normally. An
+    unrecoverable verdict on EVERY chunk fails the document like a transport
     failure (the judge is effectively down on every input)
   - judge2 down  -> the primary verdict stands (it is an enhancement layer;
                     its absence must not block ingestion). Its verdict is
@@ -106,6 +111,35 @@ CIRCUIT_BREAK_SECONDS = 300.0
 # per LLM section via ``max_tokens`` in config.yaml.
 _JUDGE_ROLES = ("judge", "judge2", "verify")
 _JUDGE_MAX_TOKENS = 1000
+
+# Malformed verdicts (degenerate repetition loop or a formatting slip inside
+# the issues array) still carry the judgment: the clean flag is emitted
+# before the issues array in every observed case (2026-12-01 rollout: all 61
+# malformed verdicts had it within the first 30 chars), and strict
+# json_schema decoding fixes the property order. Search a bounded prefix only.
+_SALVAGE_CLEAN_RE = re.compile(r'"clean"\s*:\s*(true|false)\b')
+_SALVAGE_WINDOW = 512
+
+
+def _salvage_verdict(raw, parse_error):
+    """Recover a usable verdict from a malformed JSON response.
+
+    Returns a verdict dict (issues dropped to [] — they are audit metadata,
+    the raw prefix is kept in the summary) or None when even the clean flag
+    is absent (the response is unusable from the first byte).
+    """
+    m = _SALVAGE_CLEAN_RE.search(str(raw)[:_SALVAGE_WINDOW])
+    if m is None:
+        return None
+    clean = m.group(1) == "true"
+    return {
+        "clean": clean,
+        "issues": [],
+        "summary": (
+            f"malformed verdict JSON ({parse_error}); clean={m.group(1)} "
+            f"salvaged; raw: {str(raw)[:160]}"
+        ),
+    }
 
 
 def resolve_gate_enabled(qg_cfg, ocr_enabled):
@@ -328,10 +362,11 @@ class OcrQualityGate:
     # -- judging -------------------------------------------------------------
 
     def _judge_call(self, endpoint, rel_path, idx, text):
-        """Return the verdict dict for one chunk. Raises OcrGateVerdictError
-        when the endpoint answered but the response is not a usable verdict
-        (invalid JSON, missing keys, degenerate repetition that never
-        closes); OcrGateError on transport failure after retries."""
+        """Return the verdict dict for one chunk. A malformed JSON response
+        is salvaged when it carries the clean flag (see
+        :func:`_salvage_verdict`); OcrGateVerdictError is raised only when no
+        judgment is recoverable, OcrGateError on transport failure after
+        retries."""
         raw = endpoint.call(
             JUDGE_SYSTEM_PROMPT, text, JUDGE_RESPONSE_FORMAT, f"ocr-gate {rel_path}:{idx}"
         )
@@ -341,6 +376,13 @@ class OcrQualityGate:
             issues = [str(i) for i in data.get("issues", [])]
             summary = str(data.get("summary", ""))
         except Exception as e:
+            salvaged = _salvage_verdict(raw, e)
+            if salvaged is not None:
+                logger.warning(
+                    f"judge verdict salvaged from malformed JSON for "
+                    f"{rel_path}:{idx} ({e}); clean={salvaged['clean']}"
+                )
+                return salvaged
             raise OcrGateVerdictError(
                 f"judge verdict unparseable ({e}): {str(raw)[:200]}"
             )

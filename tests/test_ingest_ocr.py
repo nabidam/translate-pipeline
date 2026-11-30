@@ -1127,13 +1127,11 @@ def test_gate_store_written_during_ingest(tmp_path, monkeypatch):
     assert all("Настоящая работа" in line["text"][:60] for line in rejected)
 
 
-def test_gate_unparseable_verdict_rejects_chunk_keeps_doc(tmp_path, monkeypatch):
-    """2026-11-29 incident regression (Architecture-of-Computers:390,
-    Aircraft-Design:683): one degenerate judge response — unterminated JSON
-    from a repetition loop on a pathological OCR chunk — must reject ONLY
-    that chunk instead of quarantining the whole document. The document
-    ingests its clean chunks; the rejected chunk's raw verdict preview is
-    kept in the store/reject log for later repair."""
+def test_gate_malformed_verdict_salvaged_keeps_chunk(tmp_path, monkeypatch):
+    """2026-12-01 rollout pattern: a degenerate judge response on one chunk
+    (loop inside the issues array) still carries the clean flag — the chunk
+    is KEPT on the salvaged judgment: no rejection, no quarantine, the
+    salvage noted in the store record."""
     from test_ocr_quality_gate import FakeCompletions2
 
     import ocr_quality_gate
@@ -1141,6 +1139,69 @@ def test_gate_unparseable_verdict_rejects_chunk_keeps_doc(tmp_path, monkeypatch)
     def handler(model, system, user):
         if "БЛОК2" in user:
             return '{"clean": true, "issues": ["repetition '  # never closes
+        return json.dumps({"clean": True, "issues": [], "summary": "s"})
+
+    fake = types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=FakeCompletions2(handler))
+    )
+    monkeypatch.setattr(ocr_quality_gate, "_make_client_for_env", lambda c, e: fake)
+    monkeypatch.setattr(
+        PdfIngesterWorker,
+        "_load_llm_section",
+        lambda self, name: {"base_url": "http://x", "model": name, "api_key_env": "K"},
+    )
+    gcfg = {
+        "enabled": True,
+        "mode": "reject",
+        "config": "local_gemma",
+        "workers": 1,
+        "reject_log": str(tmp_path / "rej.jsonl"),
+        "store_dir": str(tmp_path / "store"),
+    }
+    w, db, source_cfg = make_worker(
+        tmp_path,
+        {"ocr": ocr_cfg(quality_gate=gcfg)},
+        cfg_over={"max_chars": 200},
+    )
+    path = write_pdf(source_cfg, "scan_gate.pdf")
+    stub_scan(monkeypatch)
+    sentence = (
+        "В разделе рассматриваются основные принципы построения цифровых "
+        "вычислительных систем и их структурных элементов. "
+    )
+    text = "\n".join(f"БЛОК{i}. " + sentence * 4 for i in (1, 2, 3))
+    stub_ocr(monkeypatch, text=text)
+
+    assert w.ingest_new_pdfs(executor=InlineExecutor()) == 1
+    with db.get_session() as s:
+        doc = s.query(Document).one()
+        assert doc.status == DocumentStatus.ACTIVE
+        n_db = s.query(Chunk).filter_by(document_id=doc.id).count()
+    assert n_db > 0
+    sha = pdf_ingester.sha256_file(path)
+    store_file = tmp_path / "store" / f"{sha}.jsonl"
+    lines = [json.loads(line) for line in store_file.read_text().splitlines()]
+    # Every chunk kept, including the one whose verdict was malformed.
+    assert n_db == len(lines)
+    assert all(line["status"] == "kept" for line in lines)
+    salv = [line for line in lines if "БЛОК2" in line["text"]]
+    assert len(salv) == 1
+    assert "salvaged" in salv[0]["judges"]["judge"]["summary"]
+    assert salv[0]["judges"]["judge"]["clean"] is True
+    assert not (tmp_path / "rej.jsonl").exists()
+
+
+def test_gate_unparseable_verdict_rejects_chunk_keeps_doc(tmp_path, monkeypatch):
+    """A judge response with NO recoverable clean flag on one chunk (garbage
+    from the first byte) rejects only that chunk; the document still ingests
+    its remaining chunks."""
+    from test_ocr_quality_gate import FakeCompletions2
+
+    import ocr_quality_gate
+
+    def handler(model, system, user):
+        if "БЛОК2" in user:
+            return "looplooploop non-json without any verdict"
         return json.dumps({"clean": True, "issues": [], "summary": "s"})
 
     fake = types.SimpleNamespace(
@@ -1195,7 +1256,7 @@ def test_gate_unparseable_verdict_rejects_chunk_keeps_doc(tmp_path, monkeypatch)
 
 
 def test_gate_all_unparseable_verdicts_quarantines(tmp_path, monkeypatch):
-    """A judge degenerate on EVERY chunk (all verdicts unparseable) is
+    """A judge degenerate on EVERY chunk (no recoverable verdict on any) is
     effectively down: the document is quarantined fail-closed, no chunks
     enter the corpus."""
     from test_ocr_quality_gate import FakeCompletions2
@@ -1203,7 +1264,7 @@ def test_gate_all_unparseable_verdicts_quarantines(tmp_path, monkeypatch):
     import ocr_quality_gate
 
     def handler(model, system, user):
-        return '{"clean": true, "issues": ["loop '  # never closes
+        return "looplooploop non-json without any verdict"
 
     fake = types.SimpleNamespace(
         chat=types.SimpleNamespace(completions=FakeCompletions2(handler))
