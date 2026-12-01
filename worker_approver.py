@@ -30,8 +30,23 @@ APPROVAL_RESPONSE_FORMAT = {
     },
 }
 
+_SOURCE_LANGUAGE_NAMES = {
+    "ru": "Russian",
+    "russian": "Russian",
+    "en": "English",
+    "english": "English",
+    "zh": "Chinese",
+    "zho": "Chinese",
+    "cmn": "Chinese",
+    "chinese": "Chinese",
+    "中文": "Chinese",
+}
+
+
 def build_approval_prompt(source_language="English", target_language="Persian"):
-    src = "Russian" if str(source_language).lower() in ("ru", "russian") else str(source_language)
+    src = _SOURCE_LANGUAGE_NAMES.get(
+        str(source_language).strip().lower(), str(source_language)
+    )
     return (
         f"You are a quality filter for academic text chunks that will be translated "
         f"from {src} to {target_language}. Evaluate the given text chunk and determine if it "

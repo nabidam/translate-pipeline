@@ -107,7 +107,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks. **On by default when `ocr.enabled` is true** — the default shape is the minimal safe one: Gemma4 alone (`config` names the judge LLM section, default `local_gemma`), `mode: reject`, no second judge; `enabled: false` runs OCR ungated. Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed, so the judge endpoint must be reachable). Opt-in extensions (measured split): `mode: repair` adds one LLM repair attempt per dirty chunk (repairer → math-span invariance → verifier re-judge; `repair_config`/`verify_config`, default `local_qwen`); `judge2_config` (e.g. `local_deepseek`) OR-rejects with a second judge that catches proper-name garbles the primary misses. Every gated chunk (kept or rejected) is persisted with its full original text to `store_dir` (default `<chunks_dir>/ocr_store`), so rejected OCR text can be completed later without re-OCR (`scripts/complete_rejected_chunks.py`). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
 | `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API) or `codex` (per-chunk via OpenAI Codex CLI). |
-| | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
+| | `source_language` | Source language code/name (`en`, `ru` or `zh`, default `en`). Parameterizes system prompts for the translation and approver workers, the script gate, and the document-level language quarantine. |
 | | `target_language` | Target language code/name (`fa`, default `fa`). |
 | `translate.codex` | `model` | OpenAI model for Codex CLI (default `gpt-6-luna`). |
 | | `reasoning_effort` | Reasoning effort: `off`/`none` (disabled) or `low` (light reasoning). |
@@ -146,7 +146,7 @@ primary defence is `source.extraction_fallback` in `config.yaml`.
 
 ### Multi-Language & Russian (`ru→fa`) Academic Ingestion
 
-The pipeline supports both English and Russian scientific literature, configured via `config.yaml` (`translate.source_language: ru`, `translate.target_language: fa`) and `preprocess_translations.yaml`.
+The pipeline supports English, Russian and Chinese scientific literature, configured via `config.yaml` (`translate.source_language: ru` / `zh`, `translate.target_language: fa`) and `preprocess_translations.yaml`. Chinese specifics are described in the section below.
 
 Key features for Russian academic ingestion (e.g., CyberLeninka papers):
 - **Dynamic Sentence Boundary Disambiguation (SBD)**: Sentence chunking automatically selects the `pysbd` Russian segmenter (`ru`) when Cyrillic prose is detected, keeping multi-token academic abbreviations intact (`т.е.`, `и т.д.`, `рис. 1`, `табл. 2`, `см.`, `с. 88–94`).
@@ -159,6 +159,39 @@ Key features for Russian academic ingestion (e.g., CyberLeninka papers):
   - `affiliation_keywords` includes Russian inflected forms (`института`, `кафедры`, `университета`, `факультета`, `лаборатории`, `академии`).
   - Publisher boilerplate detection filters CyberLeninka, Open Access, and Russian copyright stamps (`все права защищены`, `киберленинка`).
 - **Aligned Artifact Thresholds**: `max_email_count: 2` permits a single author contact footnote without triggering false post-translation rejections due to source/target duplication.
+
+### Chinese (`zh→fa`) Academic Ingestion
+
+Chinese sources are supported through the same knobs: `translate.source_language: zh`
+in `config.yaml` plus the CJK keys in `preprocess_translations.yaml`. English and
+Russian pipelines are unaffected (the zh paths are gated on the configured source
+language / detected script).
+
+- **Chinese-only corpus gate (document level)**: `source.min_doc_han_ratio`
+  (default 0.15) quarantines a PDF that is not Han-dominant, and
+  `source.max_doc_kana_share` (default 0.20) quarantines a kana-heavy document as
+  **Japanese**. This is a *document* decision: a Chinese paper quoting Japanese
+  paragraphs measures well under the kana share, while a Japanese paper sits at
+  ~0.35+. Reason recorded: `foreign_language_document (...)`.
+- **Chunk-level script gate**: `source_script_ok` requires
+  `filters.language_validation.min_source_han_ratio` (0.30, 0.20 for short text)
+  and the lingua foreign-language rule allows `Chinese` + `Japanese` for a zh
+  pipeline — lingua routinely calls a Chinese chunk with a Japanese quotation
+  "Japanese", and the document-level kana gate is the reliable Japanese filter.
+- **Word counting**: `preprocess_translations.word_count` and
+  `math_protection.meaningful_prose_word_count` count each Han character as a
+  word, so Chinese prose is not mistaken for a short/formula-only fragment.
+- **Sentence splitting**: `translate_text` detects Han-dominant text and uses the
+  `pysbd` `zh` segmenter; sentences are packed **without** inserted spaces so
+  chunks re-join to the original text.
+- **Length caps**: zh→fa expands far more than en/ru→fa (one Han character ≈ one
+  Persian word), so `filters.pair_consistency.max_fa_cjk_en_char_ratio` (8.0) and
+  `max_fa_chars` (16000) give CJK pairs the extra room.
+- **TOC / bibliography**: the TOC index rule recognizes `……` leaders, and
+  `REFERENCE_ENTRY_RE` / `REFERENCE_HEADING_RE` recognize Chinese reference
+  headings (`参考文献`, `引用文献`, `参考资料`).
+- **Prompts**: `translate_batch.build_system_prompt` and
+  `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 
 ### Mathematics and LaTex training pairs
 

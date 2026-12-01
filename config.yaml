@@ -7,6 +7,11 @@ source:
   # Minimum Cyrillic character ratio required for Russian-source pipelines (source_language: ru).
   # PDFs whose full extracted text falls below this are quarantined as foreign-language documents.
   min_doc_cyrillic_ratio: 0.15
+  # Chinese-source pipelines (source_language: zh): minimum Han character ratio,
+  # and the kana share of CJK characters above which a document is quarantined
+  # as Japanese rather than Chinese.
+  min_doc_han_ratio: 0.15
+  max_doc_kana_share: 0.20
   # Text-extraction backend (see extractors.py):
   #   plain        PyMuPDF get_text("text"). Default, zero extra deps.
   #   pymupdf4llm  layout/table-aware Markdown, light & offline (no OCR).
@@ -135,8 +140,10 @@ translate:
   # Note: text-level ingestion gating and post-translation filtering thresholds
   # (e.g. min_source_cyrillic_ratio, foreign_language_filter.allowed) are governed
   # separately by preprocess_translations.yaml.
-  source_language: ru # 'en' | 'ru' (default: 'en')
+  source_language: ru # 'en' | 'ru' | 'zh' (default: 'en')
   target_language: fa # 'fa' (default: 'fa')
+  # zh pipelines use the pysbd Chinese segmenter and a Han/kana script gate;
+  # see preprocess_translations.yaml filters.language_validation.
   # When true, each translation request carries a "context" field naming the
   # source document's taxonomy domain and, when known, its subfield (see
   # source.book_catalog), so the model can choose fitting scientific

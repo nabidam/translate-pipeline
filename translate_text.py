@@ -9,10 +9,27 @@ _segmenter = pysbd.Segmenter(language="en", clean=False)
 _SEGMENTERS = {"en": _segmenter}
 _SPAN_SEGMENTERS: dict[str, pysbd.Segmenter] = {}
 
+# Chinese has no inter-word spaces; Japanese mixes kana into Han. Detect the
+# dominant CJK script so Chinese gets the `zh` segmenter and sentences are
+# packed with no inserted spaces.
+_HAN_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]")
+_KANA_RE = re.compile(r"[\u3040-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]")
+
+
+def _detect_language(text):
+    sample = (text or "")[:2000]
+    han = len(_HAN_RE.findall(sample))
+    kana = len(_KANA_RE.findall(sample))
+    cyr = sum(1 for c in sample if "\u0400" <= c <= "\u04FF")
+    if han >= 20 and han >= kana:
+        return "zh"
+    if cyr > 20:
+        return "ru"
+    return "en"
+
 
 def _get_segmenter_for(text):
-    cyr = sum(1 for c in (text or "")[:2000] if "\u0400" <= c <= "\u04FF")
-    lang = "ru" if cyr > 20 else "en"
+    lang = _detect_language(text)
     seg = _SEGMENTERS.get(lang)
     if seg is None:
         seg = _SEGMENTERS[lang] = pysbd.Segmenter(language=lang, clean=False)
@@ -20,8 +37,7 @@ def _get_segmenter_for(text):
 
 
 def _get_span_segmenter_for(text):
-    cyr = sum(1 for c in (text or "")[:2000] if "\u0400" <= c <= "\u04FF")
-    lang = "ru" if cyr > 20 else "en"
+    lang = _detect_language(text)
     seg = _SPAN_SEGMENTERS.get(lang)
     if seg is None:
         seg = _SPAN_SEGMENTERS[lang] = pysbd.Segmenter(
@@ -198,6 +214,10 @@ def _split_paragraph(paragraph, max_chars):
     """Split an oversized paragraph on sentence boundaries (pysbd), greedily
     packing whole sentences into chunks up to ``max_chars``. A single sentence
     longer than ``max_chars`` is hard-sliced as a last resort."""
+    # Chinese sentences are not space-separated; packing them with a space
+    # would alter the source text (and add spurious tokens).
+    lang = _detect_language(paragraph)
+    sep = "" if lang == "zh" else " "
     seg = _get_segmenter_for(paragraph)
     try:
         sentences = [s.strip(" \t\r\n") for s in seg.segment(paragraph) if s.strip(" \t\r\n")]
@@ -221,7 +241,11 @@ def _split_paragraph(paragraph, max_chars):
             else:
                 sentences = [paragraph.strip(" \t\r\n")]
         except Exception:
-            sentences = [s.strip(" \t\r\n") for s in re.split(r"(?<=[.!?])\s+", paragraph) if s.strip(" \t\r\n")] or [paragraph]
+            sentences = [
+                s.strip(" \t\r\n")
+                for s in re.split(r"(?<=[.!?。！？])\s*", paragraph)
+                if s.strip(" \t\r\n")
+            ] or [paragraph]
 
     chunks = []
     current = ""
@@ -236,8 +260,8 @@ def _split_paragraph(paragraph, max_chars):
 
         if not current:
             current = sentence
-        elif len(current) + 1 + len(sentence) <= max_chars:
-            current = f"{current} {sentence}"
+        elif len(current) + len(sep) + len(sentence) <= max_chars:
+            current = f"{current}{sep}{sentence}"
         else:
             chunks.append(current)
             current = sentence

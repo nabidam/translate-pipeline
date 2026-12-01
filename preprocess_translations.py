@@ -32,6 +32,10 @@ CONSOLE = Console()
 ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
 LATIN_RE = re.compile(r"[A-Za-z]")
 CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+# CJK: Chinese source is Han-dominant. Japanese also uses Han but adds kana,
+# which is how a Chinese-only pipeline tells a Japanese document/chunk apart.
+HAN_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]")
+KANA_RE = re.compile(r"[\u3040-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]")
 ALPHA_RE = re.compile(r"[^\W\d_]", re.UNICODE)
 URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
@@ -42,13 +46,13 @@ DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGN
 # ("as shown in [41,50]") never take this shape, which is what separates a
 # reference list from a page of prose that happens to cite one.
 REFERENCE_ENTRY_RE = re.compile(
-    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F\u0401]"
+    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F\u0401\u4E00-\u9FFF]"
     r"|(?m:^\s*\d{1,3}\.\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451])"
     r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451'\-]{1,25},?\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+)"
     r"|(?m:^)[A-Z\u0410-\u042F\u0401][A-Za-z\u0410-\u044F\u0401\u0451'\-]{1,20},\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+"
 )
 REFERENCE_HEADING_RE = re.compile(
-    r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература)\b",
+    r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература|参考文献|引用文献|参考资料)\b",
     re.IGNORECASE,
 )
 CONTROL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
@@ -215,7 +219,15 @@ def alpha_ratio(text):
 
 
 def word_count(text):
-    return len(re.findall(r"\b\w+\b", text or "", re.UNICODE))
+    # Chinese has no inter-word spaces, so `\b\w+\b` would count a whole Han
+    # run as a single token and make every Chinese paragraph look "short".
+    # Count each Han character as a word and tokenize the rest normally.
+    text = text or ""
+    han = len(HAN_RE.findall(text))
+    if not han:
+        return len(re.findall(r"\b\w+\b", text, re.UNICODE))
+    rest = HAN_RE.sub(" ", text)
+    return han + len(re.findall(r"\b\w+\b", rest, re.UNICODE))
 
 
 MATH_ENVIRONMENTS = {
@@ -423,11 +435,71 @@ def reject_references(row, cfg):
     return None
 
 
+def cjk_kana_share(text):
+    """Kana share of all CJK (Han + kana) characters; 0.0 when there is no CJK.
+
+    A Chinese chunk is Han-dominant (share ~0). A Japanese chunk mixes in kana
+    (typically 30-50% of its CJK characters), so a Chinese-only pipeline rejects
+    it while keeping Chinese documents that carry a small Japanese abstract.
+    """
+    han = len(HAN_RE.findall(text or ""))
+    kana = len(KANA_RE.findall(text or ""))
+    total = han + kana
+    return (kana / total) if total else 0.0
+
+
+def source_document_language_reason(
+    full_text,
+    source_language,
+    *,
+    min_doc_cyrillic_ratio=0.15,
+    min_doc_han_ratio=0.15,
+    max_doc_kana_share=0.20,
+):
+    """Document-level foreign-language quarantine reason, or None.
+
+    Shared by the PDF ingester for ``source_language: ru`` (Cyrillic share) and
+    ``source_language: zh`` (Han share + kana share). Documents shorter than 100
+    characters are never judged (too little signal).
+    """
+    if len(full_text or "") < 100:
+        return None
+    lang = str(source_language or "").strip().lower()
+    if lang in ("ru", "russian"):
+        ratio = char_ratio(CYRILLIC_RE, full_text)
+        if ratio < min_doc_cyrillic_ratio:
+            return (
+                "foreign_language_document "
+                f"(cyrillic_ratio={ratio:.3f} < {min_doc_cyrillic_ratio:.2f})"
+            )
+        return None
+    if lang in ("zh", "chinese", "zho", "cmn", "中文"):
+        han = char_ratio(HAN_RE, full_text)
+        if han < min_doc_han_ratio:
+            return (
+                "foreign_language_document "
+                f"(han_ratio={han:.3f} < {min_doc_han_ratio:.2f})"
+            )
+        kana = cjk_kana_share(full_text)
+        if KANA_RE.search(full_text) and kana > max_doc_kana_share:
+            return (
+                "foreign_language_document "
+                f"(kana_share={kana:.3f} > {max_doc_kana_share:.2f})"
+            )
+        return None
+    return None
+
+
 def source_script_ok(text, cfg, *, short=None):
     """True when the source text carries a usable dominant script for the configured source language.
 
     - For Russian sources (source_language='ru' or when allowed contains Russian without English):
       requires Cyrillic content (char_ratio(CYRILLIC_RE) >= min_cyr). Pure Latin/English text is rejected.
+    - For Chinese sources (source_language='zh'): requires Han content
+      (char_ratio(HAN_RE) >= min_han). Japanese is quarantined at DOCUMENT level
+      (source_document_language_reason measures kana share over the whole PDF),
+      because a Chinese paper quoting Japanese fragments is indistinguishable
+      from Japanese chunk-by-chunk.
     - For English sources (source_language='en'):
       requires Latin content (char_ratio(LATIN_RE) >= min_en).
     - If unspecified, falls back to checking configured thresholds.
@@ -452,6 +524,15 @@ def source_script_ok(text, cfg, *, short=None):
             0.0,
         )
     )
+    min_han = float(
+        cfg_get(
+            cfg,
+            "filters.language_validation.short_text_min_source_han_ratio"
+            if short
+            else "filters.language_validation.min_source_han_ratio",
+            0.20 if short else 0.30,
+        )
+    )
     src_lang = str(
         cfg_get(cfg, "filters.language_validation.source_language", "")
         or cfg_get(cfg, "source_language", "")
@@ -465,12 +546,17 @@ def source_script_ok(text, cfg, *, short=None):
         ]
         if "russian" in allowed and "english" not in allowed:
             src_lang = "ru"
-        elif "english" in allowed and "russian" not in allowed:
+        elif "chinese" in allowed and "english" not in allowed:
+            src_lang = "zh"
+        elif "english" in allowed and "russian" not in allowed and "chinese" not in allowed:
             src_lang = "en"
 
     if src_lang in ("ru", "russian"):
         effective_min_cyr = min_cyr if min_cyr > 0 else (0.20 if short else 0.30)
         return char_ratio(CYRILLIC_RE, text) >= effective_min_cyr
+
+    if src_lang in ("zh", "chinese", "zho", "cmn", "中文"):
+        return char_ratio(HAN_RE, text) >= min_han
 
     if src_lang in ("en", "english"):
         return char_ratio(LATIN_RE, text) >= min_en
@@ -528,6 +614,12 @@ def reject_foreign_language(row, cfg):
 
     if src_lang in ("ru", "russian"):
         allowed_langs = {Language.RUSSIAN}
+    elif src_lang in ("zh", "chinese", "zho", "cmn", "中文"):
+        # lingua frequently labels Chinese prose containing a Japanese quote (or
+        # just a Latin abstract) as Japanese. Chinese-only filtering happens one
+        # level up, on the whole document's kana share
+        # (source_document_language_reason), where the signal is reliable.
+        allowed_langs = {Language.CHINESE, Language.JAPANESE}
     elif src_lang in ("en", "english"):
         allowed_langs = {Language.ENGLISH}
     elif not allowed_langs:
@@ -567,8 +659,9 @@ def reject_language(row, cfg):
     if cfg_get(cfg, "filters.language_validation.reject_probable_swaps", True):
         en_latin = char_ratio(LATIN_RE, row["en"])
         en_cyr = char_ratio(CYRILLIC_RE, row["en"])
+        en_han = char_ratio(HAN_RE, row["en"])
         en_arabic = char_ratio(ARABIC_RE, row["en"])
-        source_signal = max(en_latin, en_cyr)
+        source_signal = max(en_latin, en_cyr, en_han)
         fa_latin = char_ratio(LATIN_RE, row["fa"])
         fa_cyr = char_ratio(CYRILLIC_RE, row["fa"])
         fa_source_signal = max(fa_latin, fa_cyr)
@@ -589,7 +682,11 @@ def reject_length(row, cfg):
         return "fa_too_short"
     if en_len > int(cfg_get(cfg, "filters.length_filter.max_en_chars", 8000)):
         return "en_too_long"
-    if fa_len > int(cfg_get(cfg, "filters.length_filter.max_fa_chars", 10000)):
+    if char_ratio(HAN_RE, row["en"]) >= 0.20:
+        max_fa = int(cfg_get(cfg, "filters.length_filter.max_fa_cjk_chars", 16000))
+    else:
+        max_fa = int(cfg_get(cfg, "filters.length_filter.max_fa_chars", 10000))
+    if fa_len > max_fa:
         return "fa_too_long"
     return None
 
@@ -741,15 +838,29 @@ def reject_pair_consistency(row, cfg):
             0.05 if short_pair else 0.20,
         )
     )
-    max_ratio = float(
-        cfg_get(
-            cfg,
-            "filters.pair_consistency.short_text_max_fa_en_char_ratio"
-            if short_pair
-            else "filters.pair_consistency.max_fa_en_char_ratio",
-            8.00 if short_pair else 4.00,
+    # Chinese is far denser than Persian: a Han character carries roughly a
+    # Persian word, so zh->fa legitimately expands past the Latin/Cyrillic cap.
+    cjk_source = char_ratio(HAN_RE, row["en"]) >= 0.20
+    if cjk_source:
+        max_ratio = float(
+            cfg_get(
+                cfg,
+                "filters.pair_consistency.short_text_max_fa_cjk_en_char_ratio"
+                if short_pair
+                else "filters.pair_consistency.max_fa_cjk_en_char_ratio",
+                16.00 if short_pair else 8.00,
+            )
         )
-    )
+    else:
+        max_ratio = float(
+            cfg_get(
+                cfg,
+                "filters.pair_consistency.short_text_max_fa_en_char_ratio"
+                if short_pair
+                else "filters.pair_consistency.max_fa_en_char_ratio",
+                8.00 if short_pair else 4.00,
+            )
+        )
     ratio = fa_len / en_len
     if ratio < min_ratio:
         return "target_too_short_for_source"
@@ -1177,7 +1288,7 @@ def main():
     parser.add_argument(
         "--source-language",
         default=None,
-        help="Source language override ('en' or 'ru')",
+        help="Source language override ('en', 'ru', or 'zh')",
     )
     args = parser.parse_args()
 

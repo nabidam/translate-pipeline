@@ -233,6 +233,12 @@ class PdfIngesterWorker:
         self.min_doc_cyrillic_ratio = float(
             source_cfg.get("min_doc_cyrillic_ratio", 0.15)
         )
+        # Chinese document-level gate: require a Han share, and reject a
+        # kana-heavy (Japanese) document. See pp.source_document_language_reason.
+        self.min_doc_han_ratio = float(source_cfg.get("min_doc_han_ratio", 0.15))
+        self.max_doc_kana_share = float(
+            source_cfg.get("max_doc_kana_share", 0.20)
+        )
         self.chunks_dir = cfg.get("chunks_dir", "translate_chunks")
         self.max_chars = cfg["max_chars"]
         self.split_workers = max(1, int(cfg.get("split_workers", os.cpu_count() or 4)))
@@ -275,6 +281,17 @@ class PdfIngesterWorker:
                 f"without per-block gating"
             )
             return None
+        # The shared gate config does not know the pipeline source language;
+        # without this the script check falls back to its en/ru heuristic and
+        # isolates every Chinese block (huge chunk explosion). Mirror the
+        # approver, which injects the same key.
+        src_lang = str(
+            cfg.get("source_language")
+            or (cfg.get("translate") or {}).get("source_language")
+            or ""
+        ).strip()
+        if src_lang:
+            gate_config["source_language"] = src_lang
         return lambda text: source_gate_reason(
             text, gate_config, math_protection_enabled=math_enabled
         )
@@ -599,18 +616,23 @@ class PdfIngesterWorker:
                 self._quarantine(rel_path, sha, domain, page_count, reason, subfield=subfield)
                 return
 
-        if self.source_language in ("ru", "russian") and text_len >= 100:
-            cyr_ratio = pp.char_ratio(pp.CYRILLIC_RE, full_text)
-            if cyr_ratio < self.min_doc_cyrillic_ratio:
-                self._quarantine(
-                    rel_path,
-                    sha,
-                    domain,
-                    page_count,
-                    f"foreign_language_document (cyrillic_ratio={cyr_ratio:.3f} < {self.min_doc_cyrillic_ratio:.2f})",
-                    subfield=subfield,
-                )
-                return
+        language_reason = pp.source_document_language_reason(
+            full_text,
+            self.source_language,
+            min_doc_cyrillic_ratio=self.min_doc_cyrillic_ratio,
+            min_doc_han_ratio=self.min_doc_han_ratio,
+            max_doc_kana_share=self.max_doc_kana_share,
+        )
+        if language_reason:
+            self._quarantine(
+                rel_path,
+                sha,
+                domain,
+                page_count,
+                language_reason,
+                subfield=subfield,
+            )
+            return
 
         try:
             if result.is_markdown and not ocr_used:

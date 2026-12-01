@@ -60,7 +60,10 @@ GATE_REASONS = (
 
 # TOC / back-of-book index line: dotted leaders to a page number
 # ("Nominal risk coefficients . . . . 177") or a trailing "term, 41".
-_TOC_INDEX_LINE_RE = re.compile(r"(?:\.\s*){2,}\s*\d+\s*$|,\s*\d+\s*$")
+# Chinese/Japanese TOCs use a "..." / "……" leader before the page number.
+_TOC_INDEX_LINE_RE = re.compile(
+    r"(?:\.\s*){2,}\s*\d+\s*$|(?:…\s*){2,}\s*\d+\s*$|,\s*\d+\s*$"
+)
 
 
 
@@ -377,6 +380,12 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
 
                 if src_lang in ("ru", "russian"):
                     allowed_langs = {Language.RUSSIAN}
+                elif src_lang in ("zh", "chinese", "zho", "cmn", "中文"):
+                    # lingua mislabels Chinese chunks that quote Japanese or
+                    # carry a Latin abstract as Japanese. Japanese documents are
+                    # quarantined at document level by kana share instead, so the
+                    # chunk gate must not second-guess it here.
+                    allowed_langs = {Language.CHINESE, Language.JAPANESE}
                 elif src_lang in ("en", "english"):
                     allowed_langs = {Language.ENGLISH}
                 elif not allowed_langs:

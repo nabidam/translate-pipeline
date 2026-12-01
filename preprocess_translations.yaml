@@ -90,10 +90,15 @@ filters:
     enabled: true
     min_en_latin_ratio: 0.30
     min_source_cyrillic_ratio: 0.30
+    # Chinese (source_language: zh): minimum Han share of the source, plus the
+    # kana share above which a chunk is treated as Japanese rather than Chinese.
+    min_source_han_ratio: 0.30
+    max_source_kana_share: 0.20
     min_fa_arabic_ratio: 0.25
     reject_probable_swaps: true
     short_text_min_en_latin_ratio: 0.20
     short_text_min_source_cyrillic_ratio: 0.20
+    short_text_min_source_han_ratio: 0.20
     short_text_min_fa_arabic_ratio: 0.20
 
   # lingua-based foreign-language detection. The Latin-alphabet ratio in
@@ -109,6 +114,8 @@ filters:
     languages:            # candidate set; MUST include English
       - English
       - Russian
+      - Chinese
+      - Japanese
       - French
       - German
       - Spanish
@@ -116,6 +123,7 @@ filters:
     allowed:              # accepted source languages (parameterized by pipeline source_language)
       - English
       - Russian
+      - Chinese
 
   # Publisher / legal boilerplate common in standards & manuals. Reject only when
   # marker lines DOMINATE the chunk (dominance, not a naive substring drop), so a
@@ -182,6 +190,9 @@ filters:
     min_fa_chars: 1
     max_en_chars: 8000
     max_fa_chars: 10000
+    # Chinese->Persian expands more than en/ru->Persian (one Han character
+    # carries roughly a Persian word); CJK sources get the larger cap.
+    max_fa_cjk_chars: 16000
 
   short_text_policy:
     enabled: true
@@ -221,6 +232,10 @@ filters:
     max_fa_en_char_ratio: 4.00
     short_text_min_fa_en_char_ratio: 0.05
     short_text_max_fa_en_char_ratio: 8.00
+    # Chinese is much denser than Persian: one Han character carries roughly a
+    # Persian word, so zh->fa legitimately expands past the Latin/Cyrillic cap.
+    max_fa_cjk_en_char_ratio: 8.00
+    short_text_max_fa_cjk_en_char_ratio: 16.00
     # Fidelity prompt preserves Latin scientific identifiers and author metadata.
     max_source_copy_ratio: 1.00
 

@@ -86,6 +86,9 @@ def main():
         "config", "preprocess_translations.yaml"
     )
     gate_cfg = pp.load_config(gate_path)
+    # The gate config is shared across pipelines; mirror the approver by
+    # injecting this instance's source language (zh/ru/en) into it.
+    gate_cfg["source_language"] = translate_cfg.get("source_language", "en")
 
     load_dotenv()
     db = DBManager(os.environ["POSTGRES_URL"])
