@@ -66,16 +66,28 @@ _ZH_PUBLICATION_TYPE = (
     r"(?:/(?:OL|CD|DK|MT))?"
 )
 _ZH_ENTRY_EVIDENCE_RE = re.compile(
-    # A GB/T 7714 type suffix in citation context: author/title boundary full
-    # stop, title, "[CODE].", then a publication/access field. A sentence-ending
-    # matrix such as "矩阵[C]。" has no boundary stop or ASCII suffix stop.
-    r"[^.．\r\n]+[.．][^\[\r\n]*\["
-    + _ZH_PUBLICATION_TYPE
-    + r"\][^\S\r\n]*[.．][^\S\r\n]*[^\s]"
-    r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[(（]\d+[)）]"
+    # Untyped entries: a year with volume/issue or page fields ("2023, 72(10):
+    # 1-10"). Type-coded entries are validated structurally below, which avoids
+    # the unbounded prefix scan this alternation used to contain.
+    r"(?:19|20)\d{2}\s*[,，]\s*\d+\s*[(（]\d+[)）]"
     r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[:：]\s*\d+"
     r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[-–—]\s*\d+"
 )
+# A GB/T 7714 type suffix ("题名[J]." / "题名[EB/OL]。"), scanned linearly.
+_ZH_TYPE_SUFFIX_RE = re.compile(
+    r"\[" + _ZH_PUBLICATION_TYPE + r"\][^\S\r\n]*[.．。]"
+)
+# Bibliographic fields that follow the type suffix: a place/publisher pair, a
+# publication year and its delimiter, an access date, or a URL. Prose such as
+# "矩阵[C]. 这个矩阵随频率变化." supplies none of these.
+_ZH_PUBLICATION_FIELD_RE = re.compile(
+    r"[\u4e00-\u9fff]{2,20}\s*[:：]\s*[\u4e00-\u9fffA-Za-z]"
+    r"|(?:19|20)\d{2}\s*[.。，,]"
+    r"|\[\d{4}[-/年]\d{1,2}"
+    r"|https?://"
+)
+_ZH_AUTHOR_DIGIT_RE = re.compile(r"\d")
+_ZH_AUTHOR_MAX_CHARS = 40
 REFERENCE_HEADING_RE = re.compile(
     r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература|参考文献|引用文献|参考资料)\b",
     re.IGNORECASE,
@@ -427,6 +439,32 @@ def reject_artifacts(row, cfg):
     return None
 
 
+def _zh_type_suffix_evidence(entry):
+    """True when the entry has a type code in real citation context.
+
+    Each ``[CODE].`` (or ``[CODE]。``) must be preceded by a plausible author
+    field ending at the entry's first full stop and followed by a publication or
+    access field. The scan is linear in the entry length: a simple ``finditer``
+    for suffixes, then a bounded look at the head and tail. No unbounded prefix
+    retry, so ordinary Chinese prose (which mostly uses ``。``) stays cheap.
+    """
+    for match in _ZH_TYPE_SUFFIX_RE.finditer(entry):
+        head = entry[: min(match.start(), _ZH_AUTHOR_MAX_CHARS + 2)]
+        boundary = re.search(r"[.．。]", head)
+        if boundary is None:
+            continue
+        author = head[: boundary.start()]
+        if not (1 <= len(author.strip()) <= _ZH_AUTHOR_MAX_CHARS):
+            continue
+        if HAN_RE.search(author) is None or _ZH_AUTHOR_DIGIT_RE.search(author):
+            continue
+        if "[" in author or "]" in author:
+            continue
+        if _ZH_PUBLICATION_FIELD_RE.search(entry[match.end():]):
+            return True
+    return False
+
+
 def _zh_reference_entry_count(text):
     """Count line-start Chinese bibliography entries that carry entry evidence.
 
@@ -445,11 +483,10 @@ def _zh_reference_entry_count(text):
 
     def close_entry():
         nonlocal count
-        if (
-            in_entry
-            and han_start
-            and _ZH_ENTRY_EVIDENCE_RE.search(" ".join(entry_lines))
-        ):
+        if not (in_entry and han_start):
+            return
+        entry = " ".join(entry_lines)
+        if _ZH_ENTRY_EVIDENCE_RE.search(entry) or _zh_type_suffix_evidence(entry):
             count += 1
 
     for line in folded.splitlines():

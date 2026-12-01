@@ -429,7 +429,7 @@ def test_chinese_bibliography_entries_rejected():
     no_volume = [
         "[1]张伟. 材料科学基础[M]. 北京: 科学出版社.",
         "[2]李明. 结构分析方法[D]. 北京: 清华大学.",
-        "[3]王芳. 电磁理论研究[J]. 物理学报.",
+        "[3]王芳. 电磁理论研究[J]. 物理学报, 2020.",
         "[4]赵敏. 公开数据集[EB/OL]. [2020-05-01]. https://example.org/data.",
     ]
     text = "\n".join(no_volume)
@@ -540,10 +540,28 @@ ZH_SENTENCE_MATRIX_PROSE = (
     "[3]给出了局部坐标系的旋转矩阵[R]。这些矩阵共同决定了系统的响应特征。"
 )
 
+ZH_DECIMAL_MATRIX_PROSE = (
+    "研究人员需要考察阻尼、质量和坐标转换三个矩阵对结构响应的影响. 可以参考文献\n"
+    "[1]给出的模型，比例系数取0.15，并将阻尼项写成矩阵[C]. 这个矩阵随频率变化. 质量离散沿用文献\n"
+    "[2]提出的方案，计算步长取0.02秒，质量项写成矩阵[M]. 计算后还需要检查收敛性. 最后参照文献\n"
+    "[3]给出的参数，转角设为0.5弧度，坐标变换写成矩阵[R]. 这个矩阵应满足正交条件."
+)
+
+ZH_ASCII_BIBLIOGRAPHY = (
+    "[1]张伟, 李聪. 结构动力分析基础与工程案例[M]. 北京: 科学出版社, 2019.\n"
+    "[2]王丽. 有限元离散模型的时域求解方法研究[D]. 南京: 东南大学, 2022.\n"
+    "[3]赵敏. 集中参数振动系统的建模与误差分析[M]. 上海: 同济大学出版社, 2018."
+)
+ZH_IDEOGRAPHIC_BIBLIOGRAPHY = ZH_ASCII_BIBLIOGRAPHY.replace(".", "。")
+
 
 def test_matrix_names_are_not_publication_type_evidence():
     cfg = _zh_cfg()
-    for text in (ZH_MATRIX_CITATION_PROSE, ZH_SENTENCE_MATRIX_PROSE):
+    for text in (
+        ZH_MATRIX_CITATION_PROSE,
+        ZH_SENTENCE_MATRIX_PROSE,
+        ZH_DECIMAL_MATRIX_PROSE,
+    ):
         assert pp.reference_entry_count(text) == 0
         assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
         assert pp.reject_references({"en": text}, cfg) is None
@@ -576,6 +594,50 @@ def test_sentence_matrix_prose_survives_pdf_ingest(tmp_path):
     for chunk in chunks:
         assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
         assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_decimal_matrix_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "decimal-matrix.pdf", ZH_DECIMAL_MATRIX_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_ideographic_and_ascii_bibliographies_behave_the_same():
+    cfg = _zh_cfg()
+    assert pp.reference_entry_count(ZH_ASCII_BIBLIOGRAPHY) == 3
+    assert pp.reference_entry_count(ZH_IDEOGRAPHIC_BIBLIOGRAPHY) == 3
+    for text in (ZH_ASCII_BIBLIOGRAPHY, ZH_IDEOGRAPHIC_BIBLIOGRAPHY):
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": text}, cfg) == "reference_like"
+        accepted, reasons = _run_pp(
+            [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+        )
+        assert accepted == 0
+        assert reasons.get("reference_like") == 1
+
+
+def test_reference_count_stays_linear_on_prose_without_periods():
+    import time
+
+    # Starts like an entry, has no ASCII periods (so no author/title boundary),
+    # no type suffix, and no year fields. The old unanchored prefix scan was
+    # quadratic here; linear parsing is orders of magnitude faster.
+    text = "[1]给出了以下参数：" + (
+        "温度升高时测量结果发生变化，需要进一步验证。" * 380
+    )
+    assert 7000 < len(text) < 12000
+    start = time.perf_counter()
+    assert pp.reference_entry_count(text) == 0
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.25, f"reference_entry_count took {elapsed:.3f}s"
 
 
 def test_reextract_uses_the_pipeline_splitter_language():
