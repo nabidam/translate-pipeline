@@ -18,6 +18,7 @@ from domain_limits import DomainLimitPolicy
 from translate_accounts import build_accounts
 from translate_batch import build_system_prompt
 from operator_output import startup_record
+from dns_fallback import install_dns_fallback
 
 logger = logging.getLogger("translate_main")
 
@@ -87,6 +88,9 @@ def main():
 
     load_dotenv()
     setup_logging()
+    # WSL2 NAT resolver black-holes intermittently (2026-11-30, 2026-12-01):
+    # install the in-process A-record fallback before any name resolution.
+    install_dns_fallback()
     logger.info("=" * 60)
     logger.info("quick_pipeline translation daemon — PDF sources, OpenAI Batch API")
     logger.info("=" * 60)
