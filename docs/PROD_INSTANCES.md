@@ -1,7 +1,7 @@
 # Production Instances: hrms-wsl
 
-Reference document for the two `quick_pipeline` instances running on the
-production host. This is the single source of truth for *where each instance
+Reference document for the `quick_pipeline` instances on the production host
+(two Russian pipelines plus the newly prepared Chinese one). This is the single source of truth for *where each instance
 lives and what state it is in*; the root [README](../README.md) describes how
 the pipeline itself works.
 
@@ -483,7 +483,69 @@ feature work starts from `main`.
 
 ---
 
-## 4. Cross-Instance Notes
+## 4. Instance 3 — `zh_papers_pipeline` (Chinese papers, zh→fa)
+
+Prepared Dec 1 2026. **Daemon has never been started**, no OpenAI call has been
+made for this instance, and the database is empty (tables only). It exists to
+ingest Chinese papers and translate them to Persian.
+
+| | |
+|---|---|
+| Path | `/mnt/g/Translator/projects/abaspour_test/zh_papers_pipeline` |
+| Database | `zh_papers_db` (created Dec 1 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
+| Corpus | `/mnt/c/paper/chinese/downloads` (Chinese + some Japanese journals) |
+| `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
+| Code | branch `feat/chinese-support` @ `971daba` (deployed Dec 1 2026 with `./deploy.sh --clean --dir .../zh_papers_pipeline`). **Not on `main` yet.** |
+| Config backup | `config.yaml.pre-zh.bak` — the default config before the zh edits below |
+
+### Config highlights (live `config.yaml`, edited Dec 1 2026)
+
+- `source_language: zh`, `target_language: fa`, model `gpt-4o-mini`
+- `extractor: plain` + `extraction_fallback` → `pymupdf4llm`
+- `max_chars: 2000` — Chinese is dense; 4000 source chars would produce a
+  Persian target beyond `filters.length_filter.max_fa_cjk_chars` (16000)
+- `min_doc_han_ratio: 0.15`, `max_doc_kana_share: 0.20` (document-level
+  Chinese/Japanese quarantine, reason `foreign_language_document (...)` or
+  `no_text_layer (…)` when the fallback keeps almost no text)
+- `domain_dirs` maps the corpus directory names as-is:
+  `Aerospace` → Aerospace Engineering, `Energy` → Energy Engineering,
+  `Interdisciplinary` → Interdisciplinary Domains, plus the Chinese-named
+  directories kept for future drops (`航空航天`, `能源科学`, `物理学`,
+  `电气与电子工程`, `计算机科学` → their taxonomy domains) and the default
+  English keys
+- `api_key_envs: [OPENAI_API_KEY_1, OPENAI_API_KEY_2]`,
+  `disabled_keys: [OPENAI_API_KEY_1]` (inherited default; only KEY_2 submits —
+  enable KEY_1 deliberately if twice the throughput is wanted)
+- approval: `llm.enabled: false`, `source_gate.enabled: true`
+- `math_protection.enabled: true`, `domain_clean_limits` inherited defaults
+
+### Validation performed (Dec 1 2026, no paid calls)
+
+- `tests/test_chinese_ingestion.py` (18 tests) passes on the instance venv
+  (Python 3.14.5, `pysbd` 0.3.4, `lingua` installed).
+- Full-corpus PyMuPDF scan (2048 PDFs at scan time): document-level gate
+  would keep 1994, quarantine 53 as kana-heavy Japanese and 1 as non-Han —
+  i.e. the Chinese/Japanese split matches the corpus.
+- Ingester smoke test over 17 symlinked corpus PDFs in a throwaway database
+  (`zh_ingest_check`, dropped afterwards): 17 documents ingested, 0 errors,
+  kana-heavy docs quarantined with `kana_share=0.31–0.43`, one
+  glyph-exploded document quarantined `no_text_layer`, duplicate SHAs caught
+  across `Interdisciplinary`/`interdisciplinary`, all chunks ≤ `max_chars`,
+  and the approval gate rejects the English title/abstract blocks of Chinese
+  papers (`low_english_latin_signal`) — the instance translates Chinese only.
+  Result: PASS.
+
+### Before the first (paid) run
+
+1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
+2. `./deploy.sh --clean --dir .../zh_papers_pipeline` after merging
+   `feat/chinese-support` (or keep deploying the branch commit).
+3. Start the daemon in the background; the first cycle submits batches
+   (cost). A canary (a few documents, then `--poll-only`) is the cheap path.
+
+---
+
+## 5. Cross-Instance Notes
 
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
@@ -504,8 +566,13 @@ feature work starts from `main`.
 - The dataset catalog (`docs/DATASET_CATALOG.md`) is the intended way to
   aggregate rows from both instances with stable, dedup-safe splits; document
   identity via `source_sha256` works across instances.
+- `zh_papers_pipeline` is the only instance running `feat/chinese-support`
+  (merged into `main` only after review). Its `preprocess_translations.yaml`
+  is deployed from that branch, so redeploying it from an older commit would
+  silently drop Chinese support; redeploying either Russian instance from this
+  branch is safe (all zh paths key off `source_language`).
 
-## 5. Refreshing This Snapshot
+## 6. Refreshing This Snapshot
 
 Read-only checks (run from this repo):
 
