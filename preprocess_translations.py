@@ -460,9 +460,9 @@ def source_document_language_reason(
 
     Shared by the PDF ingester for ``source_language: ru`` (Cyrillic share) and
     ``source_language: zh`` (Han share + kana share). Documents shorter than 100
-    characters are never judged (too little signal).
+    non-whitespace characters are never judged (too little signal).
     """
-    if len(full_text or "") < 100:
+    if len((full_text or "").strip()) < 100:
         return None
     lang = str(source_language or "").strip().lower()
     if lang in ("ru", "russian"):

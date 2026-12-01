@@ -241,9 +241,14 @@ def _split_paragraph(paragraph, max_chars):
             else:
                 sentences = [paragraph.strip(" \t\r\n")]
         except Exception:
+            # zh: no inter-word spaces, so a zero-width break is legitimate.
+            # en/ru keep the original `\s+` pattern byte-for-byte.
+            fallback_pattern = (
+                r"(?<=[.!?。！？])\s*" if lang == "zh" else r"(?<=[.!?])\s+"
+            )
             sentences = [
                 s.strip(" \t\r\n")
-                for s in re.split(r"(?<=[.!?。！？])\s*", paragraph)
+                for s in re.split(fallback_pattern, paragraph)
                 if s.strip(" \t\r\n")
             ] or [paragraph]
 
