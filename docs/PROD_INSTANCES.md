@@ -493,20 +493,24 @@ ingest Chinese papers and translate them to Persian.
 |---|---|
 | Path | `/mnt/g/Translator/projects/abaspour_test/zh_papers_pipeline` |
 | Database | `zh_papers_db` (created Dec 1 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
-| Corpus | `/mnt/c/paper/chinese/downloads` (Chinese + some Japanese journals) in preparation; **currently pointed at the instance dir for a test/investigation run** (`input_root: .`) |
+| Corpus | `/mnt/c/paper/chinese/downloads` (Chinese + some Japanese journals) in preparation; **currently pointed at `./pdfs` inside the instance for a test/investigation run** (`input_root: ./pdfs`) |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
 | Code | branch `feat/chinese-support` @ `fd29313` (deployed Dec 1 2026 with `./deploy.sh --clean --dir .../zh_papers_pipeline`). **Not on `main` yet.** |
-| Config backups | `config.yaml.pre-zh.bak` (default config before the zh edits), `config.yaml.pre-testdir.bak` (before `input_root: .`) |
+| Config backups | `config.yaml.pre-zh.bak` (default, before the zh edits), `config.yaml.pre-testdir.bak` (before `input_root: .`), `config.yaml.pre-pdfs.bak` (before `input_root: ./pdfs`) |
 
 ### Config highlights (live `config.yaml`, edited Dec 1 2026)
 
 - `source_language: zh`, `target_language: fa`, model `gpt-4o-mini`
-- `input_root: .` (test/investigation): documents are copied into the instance
-  dir. Only subdirectories **named in `source.domain_dirs`** are walked —
-  `Aerospace/`, `Energy/`, `Interdisciplinary/`, the Chinese-named dirs, or the
-  default English keys. Any other directory, and loose PDFs at the instance
-  root, are skipped with a log line. Point `input_root` back at
-  `/mnt/c/paper/chinese/downloads` for the real corpus.
+- `input_root: ./pdfs` (test/investigation): documents are copied into
+  `pdfs/` inside the instance. Only subdirectories **named in
+  `source.domain_dirs`** are walked — `pdfs/Aerospace/`, `pdfs/Energy/`,
+  `pdfs/Interdisciplinary/`, the Chinese-named dirs, or the default English
+  keys. Any other directory, and loose PDFs directly in `pdfs/`, are skipped
+  (a log line for the directory, nothing for the loose files).
+  `pdfs/README.md` lists the accepted subdirectory names. Point `input_root`
+  back at `/mnt/c/paper/chinese/downloads` for the real corpus. `./deploy.sh`
+  never deletes `pdfs/` or the `translate_*` runtime dirs, so a redeploy leaves
+  test documents and the chunk cache in place.
 - `extractor: plain` + `extraction_fallback` → `pymupdf4llm`
 - `max_chars: 2000` — Chinese is dense; 4000 source chars would produce a
   Persian target beyond `filters.length_filter.max_fa_cjk_chars` (16000)
@@ -527,6 +531,10 @@ ingest Chinese papers and translate them to Persian.
 
 ### Validation performed (Dec 1 2026, no paid calls)
 
+- `./.venv/bin/python main.py --once --poll-only` (zero-cost startup check,
+  Dec 1 22:34) with `input_root: ./pdfs`: config loads, ingester sees
+  `root=./pdfs, 18 domain dir(s)`, 0 PDFs discovered, 0 chunks pending,
+  submission phase skipped, exit 0. Nothing was sent to OpenAI.
 - `tests/test_chinese_ingestion.py` (18 tests) passes on the instance venv
   (Python 3.14.5, `pysbd` 0.3.4, `lingua` installed).
 - Full-corpus PyMuPDF scan (2048 PDFs at scan time; the corpus kept growing
