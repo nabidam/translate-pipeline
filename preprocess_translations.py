@@ -86,20 +86,26 @@ _ZH_TYPE_SUFFIX_RE = re.compile(
 _ZH_PUBLISHER_NAME = (
     r"出版社|印书馆|印書館|书局|書局|书店|書店|报社|報社|大学|大學|学院|學院"
     r"|研究院|研究所|科学院|科學院|工程院|公司|集团|集團|学会|學會|协会|協會"
-    r"|委员会|委員會|图书馆|圖書館|博物馆|博物館|出版"
+    r"|委员会|委員會|图书馆|圖書館|博物馆|博物館"
 )
 # Bibliographic fields that can follow a type suffix in a real entry. Each is
 # anchored to its citation context, so a free-standing date or an organisation
 # substring in a new sentence does not corroborate the type marker:
 #   - "北京: 科学出版社," / "香港: 三聯書店,": a complete place/publisher field
+#   - "臺北: 五南圖書出版, 2017年": a publisher ending in 出版, corroborated by
+#     its publication year (出版 is also an ordinary verb, e.g. 尚未正式出版。)
+#   - "人民日报。2021-03-15(08).": a newspaper name, a comma or full stop, and
+#     a full publication date
 #   - "工程力学, 2023," / "物理学报, 2020." / "三民書局, 2018年。": a name
-#     followed by a comma and a publication year (or a full newspaper date)
+#     followed by a comma and a publication year whose field ends cleanly
 #   - "[2020-05-01]" / "https://…": access date and URL
 _ZH_ENTRY_FIELD_RE = re.compile(
     r"[\u4e00-\u9fff]{2,12}\s*[:：]\s*[\u4e00-\u9fff]{0,24}(?:"
     + _ZH_PUBLISHER_NAME
     + r")\s*(?:[,，.。;；、]|$)"
-    r"|[,，]\s*(?:19|20)\d{2}\s*(?:[.。，,年]|[-–—/]\s*\d{1,2}\s*[-–—/]\s*\d{1,2})"
+    r"|[\u4e00-\u9fff]{2,12}\s*[:：]\s*[\u4e00-\u9fff]{0,24}出版\s*[,，]\s*(?:19|20)\d{2}"
+    r"|[\u4e00-\u9fff]{2,12}\s*[,，.。;；]\s*(?:19|20)\d{2}\s*[-–—/]\s*\d{1,2}\s*[-–—/]\s*\d{1,2}"
+    r"|[,，]\s*(?:19|20)\d{2}\s*(?:[.。，,]|年\s*(?:[.。，,；;]|$)|[-–—/]\s*\d{1,2}\s*[-–—/]\s*\d{1,2})"
     r"|\[\s*\d{4}\s*[-/年]\s*\d{1,2}"
     r"|https?://"
 )
@@ -467,10 +473,13 @@ def _zh_type_suffix_evidence(entry):
     those fields: a complete place/publisher pair, a name followed by a comma
     and a publication year or newspaper date, an access date, or a URL.
     """
+    suffix_matches = list(_ZH_TYPE_SUFFIX_RE.finditer(entry))
+    if not suffix_matches:
+        return False
     field_positions = [m.start() for m in _ZH_ENTRY_FIELD_RE.finditer(entry)]
     if not field_positions:
         return False
-    for match in _ZH_TYPE_SUFFIX_RE.finditer(entry):
+    for match in suffix_matches:
         head = entry[: min(match.start(), _ZH_AUTHOR_MAX_CHARS + 2)]
         boundary = re.search(r"[.．。]", head)
         if boundary is None:

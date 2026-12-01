@@ -592,6 +592,26 @@ ZH_TRADITIONAL_BIBLIOGRAPHY = (
     "[3]王芳, 孫磊. 區域人口流動與公共交通資源配置研究[M]. 臺北: 三民書局, 2018年。"
 )
 
+ZH_MEASUREMENT_DATE_PROSE = (
+    "为了复现结构动力学实验，我们汇总了三组公开数据及其采集过程。已有研究\n"
+    "[1]建立了状态模型。阻尼项写为矩阵[C]。为记录误差，2021年3月15日完成第一组试验，后续研究\n"
+    "[2]调整了边界条件。质量项写为矩阵[M]。为验证重复性，2022年6月21日完成第二组试验，近期工作\n"
+    "[3]补充了第三组数据。旋转项写为矩阵[R]。在相同条件下，2023年9月27日完成第三组试验。"
+)
+
+ZH_PUBLISHING_VERB_PROSE = (
+    "为了比较三份实验报告采用的符号，我们对照了各版本的模型和配套资料。早期工作\n"
+    "[1]给出了校准模型。阻尼项写为矩阵[C]。教材说明：相关内容尚未正式出版。后续研究\n"
+    "[2]提出了离散方案。质量项写为矩阵[M]。版本说明：修订手册已在去年出版。近期工作\n"
+    "[3]改进了转换算法。旋转项写为矩阵[R]。资料说明：补充说明将于明年正式出版。"
+)
+
+ZH_NEWSPAPER_FULL_STOP_BIBLIOGRAPHY = (
+    "[1]张伟. 优化城市公共交通网络提升通勤效率[N]. 人民日报。2021-03-15(08).\n"
+    "[2]赵敏. 科学规划助力可持续城市交通体系建设[N]. 光明日报。2022-06-21(05).\n"
+    "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报。2023-09-27(07)."
+)
+
 ZH_ASCII_BIBLIOGRAPHY = (
     "[1]张伟, 李聪. 结构动力分析基础与工程案例[M]. 北京: 科学出版社, 2019.\n"
     "[2]王丽. 有限元离散模型的时域求解方法研究[D]. 南京: 东南大学, 2022.\n"
@@ -806,6 +826,72 @@ def test_traditional_publishers_and_year_forms_count():
 def test_traditional_bibliography_rejected_through_pdf_ingest(tmp_path):
     doc, chunks = _ingest_pdf_chunk_texts(
         tmp_path, "traditional.pdf", ZH_TRADITIONAL_BIBLIOGRAPHY, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_measurement_dates_and_publishing_verbs_are_not_evidence():
+    cfg = _zh_cfg()
+    for text in (ZH_MEASUREMENT_DATE_PROSE, ZH_PUBLISHING_VERB_PROSE):
+        assert pp.reference_entry_count(text) == 0
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": text}, cfg) is None
+        accepted, reasons = _run_pp(
+            [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+        )
+        assert accepted == 1
+        assert "reference_like" not in reasons
+
+
+def test_measurement_date_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "measurement-date.pdf", ZH_MEASUREMENT_DATE_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_publishing_verb_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "publishing-verb.pdf", ZH_PUBLISHING_VERB_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_newspaper_comma_and_full_stop_separators_are_rejected():
+    cfg = _zh_cfg()
+    # Both separators inside a validated name/date field reject; the
+    # measurement-date prose above (a prose comma before 年月日) stays approved.
+    for text in (ZH_NEWSPAPER_BIBLIOGRAPHY, ZH_NEWSPAPER_FULL_STOP_BIBLIOGRAPHY):
+        assert pp.reference_entry_count(text) == 3
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": text}, cfg) == "reference_like"
+
+
+def test_newspaper_full_stop_separator_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "newspaper-full-stop.pdf",
+        ZH_NEWSPAPER_FULL_STOP_BIBLIOGRAPHY,
+        "china-s",
     )
     assert doc.status.name == "ACTIVE"
     assert chunks

@@ -207,13 +207,15 @@ language / detected script).
   point before the title, names a matrix `[XYZ]`, ends a sentence with a matrix
   `[C]。`, follows one with a colon label such as `需要注意：…`, or carries an
   experiment date or organisation word such as `大学生` stays eligible. Publisher
-  names must be complete (`出版社`, `大学出版社`, `書店`, `書局`, `出版`, `公司`,
-  `研究院`, …), and fields are matched in their citation context, so a
-  free-standing date or an organisation substring is not evidence. Both `.` and
-  `。` delimiters and wrapped dates are accepted, and the whole entry is scanned
-  once for fields, so long journal names and repeated suffixes keep the check
-  near-linear. Full-width markers (`［１］`, `［Ｊ］`) are recognized at approval
-  and postprocessing alike.
+  names must be complete (`出版社`, `大学出版社`, `書店`, `書局`, `公司`,
+  `研究院`, …); `出版` alone counts only with a publication year, since it is
+  also a verb (`尚未正式出版。`). A publication year must end its field
+  (`2023,`, `2020.`, `2021年。`), so a measurement date such as `2021年3月15日`
+  is not evidence. Newspaper name/date fields accept a comma or a full stop
+  separator. Both `.` and `。` delimiters and wrapped dates are accepted, and the
+  whole entry is scanned once for fields, so long journal names and repeated
+  suffixes keep the check near-linear. Full-width markers (`［１］`, `［Ｊ］`) are
+  recognized at approval and postprocessing alike.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 
