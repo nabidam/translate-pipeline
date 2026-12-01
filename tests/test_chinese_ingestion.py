@@ -424,6 +424,21 @@ def test_chinese_bibliography_entries_rejected():
             pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
         ), type_code
 
+    # A type suffix with a publisher/journal or access field but no volume or
+    # page range is still an entry (the type branch must carry these alone).
+    no_volume = [
+        "[1]张伟. 材料科学基础[M]. 北京: 科学出版社.",
+        "[2]李明. 结构分析方法[D]. 北京: 清华大学.",
+        "[3]王芳. 电磁理论研究[J]. 物理学报.",
+        "[4]赵敏. 公开数据集[EB/OL]. [2020-05-01]. https://example.org/data.",
+    ]
+    text = "\n".join(no_volume)
+    assert pp.reference_entry_count(text) == 4
+    assert source_gate_reason(text, _zh_cfg(), math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
+
 
 ZH_WRAPPED_CITATION_PROSE = (
     "近年来科研人员通过多种实验方法研究材料结构与性能之间的关系，已有研究\n"
@@ -518,23 +533,42 @@ ZH_MATRIX_CITATION_PROSE = (
     "[3]利用传递矩阵[ABC]研究模型误差的累积过程，并讨论步长变化对结果的影响。"
 )
 
+ZH_SENTENCE_MATRIX_PROSE = (
+    "当结构受到周期激励时，需要区分三个矩阵在动力方程中的作用。已有研究\n"
+    "[1]提出的等效模型将阻尼项记为矩阵[C]。集中质量的计算可以参考文献\n"
+    "[2]提出的离散化方案，质量项记为矩阵[M]。关于坐标约束的处理，后续工作\n"
+    "[3]给出了局部坐标系的旋转矩阵[R]。这些矩阵共同决定了系统的响应特征。"
+)
+
 
 def test_matrix_names_are_not_publication_type_evidence():
     cfg = _zh_cfg()
-    text = ZH_MATRIX_CITATION_PROSE
-    assert pp.reference_entry_count(text) == 0
-    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
-    assert pp.reject_references({"en": text}, cfg) is None
-    accepted, reasons = _run_pp(
-        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
-    )
-    assert accepted == 1
-    assert "reference_like" not in reasons
+    for text in (ZH_MATRIX_CITATION_PROSE, ZH_SENTENCE_MATRIX_PROSE):
+        assert pp.reference_entry_count(text) == 0
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": text}, cfg) is None
+        accepted, reasons = _run_pp(
+            [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+        )
+        assert accepted == 1
+        assert "reference_like" not in reasons
 
 
 def test_matrix_citation_prose_survives_pdf_ingest(tmp_path):
     doc, chunks = _ingest_pdf_chunk_texts(
         tmp_path, "matrix.pdf", ZH_MATRIX_CITATION_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_sentence_matrix_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "sentence-matrix.pdf", ZH_SENTENCE_MATRIX_PROSE, "china-s"
     )
     assert doc.status.name == "ACTIVE"
     assert chunks

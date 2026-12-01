@@ -198,11 +198,13 @@ language / detected script).
   standalone Chinese heading (`参考文献`, `引用文献`, `参考资料`) is rejected
   regardless of the word-count limit. A Chinese entry counts toward the density
   thresholds only when a line-start `[n]` marker is followed by Han **and** the
-  whole entry (continuation lines joined) carries bibliographic evidence: a real
-  GB/T 7714 type suffix such as `[J].`, `[M].` or `[EB/OL].`, or a year with
-  volume/page fields. Prose that wraps before a citation marker, or that names a
-  matrix `[XYZ]`, stays eligible. Full-width markers (`［１］`, `［Ｊ］`) are
-  recognized at approval and postprocessing alike.
+  whole entry (continuation lines joined) carries bibliographic evidence: a
+  GB/T 7714 type suffix in citation context (author/title boundary, `[J].` /
+  `[M].` / `[EB/OL].`, then a publication or access field), or a year with
+  volume/page fields. Prose that wraps before a citation marker, names a matrix
+  `[XYZ]`, or ends a sentence with a matrix `[C]。` stays eligible. Full-width
+  markers (`［１］`, `［Ｊ］`) are recognized at approval and postprocessing
+  alike.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 

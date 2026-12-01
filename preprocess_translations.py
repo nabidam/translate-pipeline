@@ -66,7 +66,12 @@ _ZH_PUBLICATION_TYPE = (
     r"(?:/(?:OL|CD|DK|MT))?"
 )
 _ZH_ENTRY_EVIDENCE_RE = re.compile(
-    r"\[" + _ZH_PUBLICATION_TYPE + r"\][^\S\r\n]*[.．。]"
+    # A GB/T 7714 type suffix in citation context: author/title boundary full
+    # stop, title, "[CODE].", then a publication/access field. A sentence-ending
+    # matrix such as "矩阵[C]。" has no boundary stop or ASCII suffix stop.
+    r"[^.．\r\n]+[.．][^\[\r\n]*\["
+    + _ZH_PUBLICATION_TYPE
+    + r"\][^\S\r\n]*[.．][^\S\r\n]*[^\s]"
     r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[(（]\d+[)）]"
     r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[:：]\s*\d+"
     r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[-–—]\s*\d+"
