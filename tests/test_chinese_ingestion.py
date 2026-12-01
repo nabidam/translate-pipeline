@@ -559,6 +559,38 @@ ZH_NEWSPAPER_BIBLIOGRAPHY = (
     "[2]赵敏. 科学规划助力可持续城市交通体系建设[N]. 光明日报, 2022-06-21(05).\n"
     "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报, 2023-09-27(07)."
 )
+# PDF extraction can wrap inside the date; entry joining inserts a space.
+ZH_WRAPPED_NEWSPAPER_BIBLIOGRAPHY = ZH_NEWSPAPER_BIBLIOGRAPHY.replace(
+    "-03-", "-\n03-"
+).replace("-06-", "-\n06-").replace("-09-", "-\n09-")
+
+ZH_EXPERIMENT_DATE_PROSE = (
+    "为了复现结构动力学实验，我们汇总了三组公开数据及其采集过程。已有研究\n"
+    "[1]公布了第一组校准数据。阻尼项写为矩阵[C]。第一组样品在2021-03-15测量，后续研究\n"
+    "[2]公布了第二组校准数据。质量项写为矩阵[M]。第二组样品在2022-06-21测量，近期工作\n"
+    "[3]补充了第三组校准数据。旋转项写为矩阵[R]。第三组样品在2023-09-27测量，结果具有良好重复性。"
+)
+
+ZH_ORG_WORD_PROSE = (
+    "为了评估教学实验的重复性，研究小组整理了三份结构动力学报告。早期工作\n"
+    "[1]给出了第一套方案。阻尼项写成矩阵[C]。实验对象：大学生志愿者参加了第一轮测量，后续研究\n"
+    "[2]调整了边界条件。质量项写成矩阵[M]。数据来源：研究院的公开试验记录用于比对，近期工作\n"
+    "[3]增加了外部测试。旋转项写成矩阵[R]。协作单位：学院的实验人员按照同一流程完成校准。"
+)
+
+ZH_LONG_JOURNAL_BIBLIOGRAPHY = (
+    "[1]张伟, 李明. 针对高频载荷工况的非线性壳体有限元时域误差估计方法及试验结果对比[J]. "
+    "Proceedings of the Institution of Mechanical Engineers, Part C: Journal of Mechanical "
+    "Engineering Science, 2024.\n"
+    "[2]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[3]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
+)
+
+ZH_TRADITIONAL_BIBLIOGRAPHY = (
+    "[1]張偉, 王明. 城市交通網絡的設計與通勤效率研究[M]. 香港: 三聯書店, 2003年。\n"
+    "[2]趙敏, 王強. 都市軌道交通中的結構振動建模與控制[M]. 臺北: 五南圖書出版, 2017年。\n"
+    "[3]王芳, 孫磊. 區域人口流動與公共交通資源配置研究[M]. 臺北: 三民書局, 2018年。"
+)
 
 ZH_ASCII_BIBLIOGRAPHY = (
     "[1]张伟, 李聪. 结构动力分析基础与工程案例[M]. 北京: 科学出版社, 2019.\n"
@@ -652,6 +684,128 @@ def test_newspaper_references_with_full_date_rejected():
 def test_newspaper_references_rejected_through_pdf_ingest(tmp_path):
     doc, chunks = _ingest_pdf_chunk_texts(
         tmp_path, "newspaper.pdf", ZH_NEWSPAPER_BIBLIOGRAPHY, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_wrapped_newspaper_date_still_detected():
+    cfg = _zh_cfg()
+    for text in (ZH_NEWSPAPER_BIBLIOGRAPHY, ZH_WRAPPED_NEWSPAPER_BIBLIOGRAPHY):
+        assert pp.reference_entry_count(text) == 3
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": text}, cfg) == "reference_like"
+
+
+def test_wrapped_newspaper_date_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "newspaper-wrapped.pdf",
+        ZH_WRAPPED_NEWSPAPER_BIBLIOGRAPHY,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_experiment_dates_and_org_words_are_not_evidence():
+    cfg = _zh_cfg()
+    for text in (ZH_EXPERIMENT_DATE_PROSE, ZH_ORG_WORD_PROSE):
+        assert pp.reference_entry_count(text) == 0
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": text}, cfg) is None
+        accepted, reasons = _run_pp(
+            [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+        )
+        assert accepted == 1
+        assert "reference_like" not in reasons
+
+
+def test_experiment_date_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "experiment-date.pdf", ZH_EXPERIMENT_DATE_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_org_word_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "org-word.pdf", ZH_ORG_WORD_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_publication_year_past_the_old_window_still_counts():
+    cfg = _zh_cfg()
+    text = ZH_LONG_JOURNAL_BIBLIOGRAPHY
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 0
+    assert reasons.get("reference_like") == 1
+
+
+def test_long_journal_bibliography_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "long-journal.pdf", ZH_LONG_JOURNAL_BIBLIOGRAPHY, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_traditional_publishers_and_year_forms_count():
+    cfg = _zh_cfg()
+    text = ZH_TRADITIONAL_BIBLIOGRAPHY
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 0
+    assert reasons.get("reference_like") == 1
+
+
+def test_traditional_bibliography_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "traditional.pdf", ZH_TRADITIONAL_BIBLIOGRAPHY, "china-s"
     )
     assert doc.status.name == "ACTIVE"
     assert chunks

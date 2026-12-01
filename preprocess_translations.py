@@ -7,6 +7,7 @@ import re
 import statistics
 import time
 import unicodedata
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import datetime
 
@@ -77,30 +78,31 @@ _ZH_ENTRY_EVIDENCE_RE = re.compile(
 _ZH_TYPE_SUFFIX_RE = re.compile(
     r"\[" + _ZH_PUBLICATION_TYPE + r"\][^\S\r\n]*[.．。]"
 )
-# Organisation names that close a place/publisher field ("北京: 科学出版社",
-# "上海: 同济大学出版社", "南京: 东南大学"). A generic colon label is not
-# publisher evidence: prose such as "需要注意：该矩阵不满足对称性" or
-# "实验结果：三个矩阵…均表现稳定" has the same shape as a place/publisher pair.
+# Organisation names that close a publisher field ("北京: 科学出版社",
+# "上海: 同济大学出版社", "南京: 东南大学", "香港: 三聯書店"). Both simplified
+# and traditional forms are listed. A generic colon label is not publisher
+# evidence, and the name must be complete: "实验对象：大学生志愿者" does not end
+# at the "大学" substring.
 _ZH_PUBLISHER_NAME = (
-    r"出版社|印书馆|书局|报社|大学|学院|研究院|研究所|科学院|工程院"
-    r"|公司|集团|学会|协会|委员会|图书馆|博物馆"
+    r"出版社|印书馆|印書館|书局|書局|书店|書店|报社|報社|大学|大學|学院|學院"
+    r"|研究院|研究所|科学院|科學院|工程院|公司|集团|集團|学会|學會|协会|協會"
+    r"|委员会|委員會|图书馆|圖書館|博物馆|博物館|出版"
 )
-# Bibliographic fields that follow the type suffix: a place/publisher pair, a
-# publication year and its delimiter, a newspaper's full publication date, an
-# access date, or a URL. Prose such as "矩阵[C]. 这个矩阵随频率变化." supplies
-# none of these.
-_ZH_PUBLICATION_FIELD_RE = re.compile(
+# Bibliographic fields that can follow a type suffix in a real entry. Each is
+# anchored to its citation context, so a free-standing date or an organisation
+# substring in a new sentence does not corroborate the type marker:
+#   - "北京: 科学出版社," / "香港: 三聯書店,": a complete place/publisher field
+#   - "工程力学, 2023," / "物理学报, 2020." / "三民書局, 2018年。": a name
+#     followed by a comma and a publication year (or a full newspaper date)
+#   - "[2020-05-01]" / "https://…": access date and URL
+_ZH_ENTRY_FIELD_RE = re.compile(
     r"[\u4e00-\u9fff]{2,12}\s*[:：]\s*[\u4e00-\u9fff]{0,24}(?:"
     + _ZH_PUBLISHER_NAME
-    + r")"
-    r"|(?:19|20)\d{2}\s*[.。，,]"
-    r"|(?:19|20)\d{2}[-–—/]\d{1,2}[-–—/]\d{1,2}"
-    r"|\[\d{4}[-/年]\d{1,2}"
+    + r")\s*(?:[,，.。;；、]|$)"
+    r"|[,，]\s*(?:19|20)\d{2}\s*(?:[.。，,年]|[-–—/]\s*\d{1,2}\s*[-–—/]\s*\d{1,2})"
+    r"|\[\s*\d{4}\s*[-/年]\s*\d{1,2}"
     r"|https?://"
 )
-# Only a bounded window after each suffix is inspected, so repeated suffixes
-# cannot rescan the rest of the entry (quadratic in entry length).
-_ZH_FIELD_WINDOW = 96
 _ZH_AUTHOR_DIGIT_RE = re.compile(r"\d")
 _ZH_AUTHOR_MAX_CHARS = 40
 REFERENCE_HEADING_RE = re.compile(
@@ -455,15 +457,19 @@ def reject_artifacts(row, cfg):
 
 
 def _zh_type_suffix_evidence(entry):
-    """True when the entry has a type code in real citation context.
+    """True when a type code in the entry sits in real citation context.
 
-    Each ``[CODE].`` (or ``[CODE]。``) must be preceded by a plausible author
-    field ending at the entry's first full stop and followed by a real
-    bibliographic field: a place/publisher pair, a publication year, a newspaper
-    date, an access date, or a URL. The suffix scan is linear and the tail is
-    inspected through a fixed window, so repeated type suffixes cannot rescan
-    the rest of the entry.
+    Bibliographic field candidates are located once for the whole entry, so the
+    publication metadata after a long journal name is still found and repeated
+    type suffixes cannot rescan the same text (near-linear in entry length).
+    Each ``[CODE].`` (or ``[CODE]。``) must then be preceded by a plausible
+    author field ending at the entry's first full stop and followed by one of
+    those fields: a complete place/publisher pair, a name followed by a comma
+    and a publication year or newspaper date, an access date, or a URL.
     """
+    field_positions = [m.start() for m in _ZH_ENTRY_FIELD_RE.finditer(entry)]
+    if not field_positions:
+        return False
     for match in _ZH_TYPE_SUFFIX_RE.finditer(entry):
         head = entry[: min(match.start(), _ZH_AUTHOR_MAX_CHARS + 2)]
         boundary = re.search(r"[.．。]", head)
@@ -476,8 +482,7 @@ def _zh_type_suffix_evidence(entry):
             continue
         if "[" in author or "]" in author:
             continue
-        tail = entry[match.end(): match.end() + _ZH_FIELD_WINDOW]
-        if _ZH_PUBLICATION_FIELD_RE.search(tail):
+        if bisect_left(field_positions, match.end()) < len(field_positions):
             return True
     return False
 
@@ -502,7 +507,7 @@ def _zh_reference_entry_count(text):
         nonlocal count
         if not (in_entry and han_start):
             return
-        entry = " ".join(entry_lines)
+        entry = " ".join(entry_lines).strip()
         if _ZH_ENTRY_EVIDENCE_RE.search(entry) or _zh_type_suffix_evidence(entry):
             count += 1
 
