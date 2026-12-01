@@ -416,6 +416,71 @@ Permanent restore of the original architecture (needs sudo; optional now):
 uncomment the `proxy:` line in the instance `config.yaml` and restart the
 daemon.
 
+### Corpus exhaustion audit + recovery (Dec 1, 12:45–18:20)
+
+After both rollout batches finished (~10:38), the open question was
+whether the instance is "exhausted" (all docs ingested/OCRed/translated).
+Audit of all 118 chunk-cache files (555,355 chunks, 147 unique books):
+
+- **Operationally drained, content-wise not.** All 22,272 approved
+  chunks were terminal (22,194 DONE + 78 FAILED); 0 active batches; the
+  533,083 "pending" rows were all `approved=False` — gate-rejected and
+  permanently unsubmittable, not queued work.
+- **Three loss classes hidden under COMPLETED documents:**
+  1. *Raw-glyph books* (~12, e.g. docs 53/43/52/41/21/12/27/11): the
+     font has no Unicode CMap; every extraction backend returns control
+     chars / PUA garbage (`\x00\x02\x03…`). Unrecoverable from the text
+     layer — OCR only. They slipped past the `extraction_exploded`
+     quarantine because the markdown backend emitted plausible-looking
+     U+FFFD soup instead of failing the explosion-ratio check, so these
+     books completed with ~96% garbage chunks and a full cycle of
+     wasted gate rejections.
+  2. *cp1251-mojibake book* (doc 51, Oscillations & Waves, 496 p): the
+     markdown backend destroyed the reversible form into U+FFFD in the
+     cache, but plain `get_text` still yields the reversible
+     cp1251-as-Latin-1 form.
+  3. *No text layer* (31 scanned books): earlier OCR attempts died on a
+     downed OCR server (`Connection refused` against 127.0.0.1:50005).
+- Clean books (86): ~14% of chunks translated; the rest are legitimate
+  gate rejections (TOC/refs/tables/math-only — normal for technical
+  books).
+
+Recovery executed the same day (daemon left running; no restarts):
+
+1. **Doc 51 re-extraction** — new `scripts/reextract_corrupt_doc.py`
+   (`5c385c0`): plain `get_text` → `repair_cp1251_text` → the pipeline's
+   own splitter at the configured `max_chars` → atomic cache replace
+   (old file kept as `.bak_<stamp>`) → single-transaction chunk-row swap
+   (fresh PENDING/approved=NULL rows with new `source_hash`s), document
+   set back to ACTIVE. Refuses to touch a doc with any non-PENDING chunk
+   or translation_requests row (re-chunking would orphan finished work).
+   Dry-run gate preview: 4,130 chunks, 1,557 (37.7%) passing. Applied
+   17:49; the approver re-evaluated all 4,130 in ~90 s (1,557 approved —
+   exactly the preview — 2,573 gate-rejected, 0 errors) and the
+   extractor had them in a new active batch by 18:17. Caveat: this PDF's
+   text layer breaks words mid-word (`ар\nмониче\nские`), so the LLM
+   reads spaced syllables — usable but below clean-scan quality. A
+   forced-OCR re-ingest of doc 51 remains an option if the output
+   disappoints.
+2. **31 no-text-layer books re-queued** — OCR server (127.0.0.1:50005,
+   ssh-tunneled) verified up (FastAPI `/docs` → 200);
+   `scripts/reingest_no_text_layer.py --apply` deleted the 31 quarantine
+   rows (~17:58); the running ingester found all 31 in its 17:58 cycle
+   and OCRs them sequentially — 10,478 pages total, ~15–25 h including
+   the quality gate. Rejected OCR chunks persist to `ocr_store/` as
+   before.
+
+Still pending (user decisions): OCR pass for the ~12 raw-glyph books
+(needs a forced-OCR re-ingest path for docs whose text layer exists but
+is unusable — small new code); re-judge the 61 stored
+`judge_unparseable` chunks; re-queue the 78 FAILED; the ~216 Latin-1
+mojibake chunks in PARTIAL books can go through
+`scripts/repair_cp1251_mojibake.py --apply` (dry run first).
+
+**Merge note:** `feat/ocr-ingest` was merged fast-forward into `main`
+and pushed Dec 1 (102 commits; `main` @ `38e8de2`, then `5c385c0`). New
+feature work starts from `main`.
+
 ---
 
 ## 4. Cross-Instance Notes
@@ -428,8 +493,9 @@ daemon.
 - **Papers instance runs older code** (`7d33769`): it predates the
   `rebuild_dataset_metrics.py` header fix (`6186bbe`), so a metrics rebuild
   on that instance would fail on the 5-column export header — deploy
-  `>=6186bbe` there before rebuilding metrics. Books runs
-  `feat/ocr-ingest` (Dec 1 2026 re-deploy, @ `702b26d`) with all fixes.
+  `>=6186bbe` there before rebuilding metrics. Books runs `main`
+  (Dec 1 2026 re-deploy @ `5c385c0`, after the `feat/ocr-ingest` merge)
+  with all fixes.
   Any fix shipped to one instance is **not** automatically present in the
   other — deploy each separately.
 - Both instances list the same key env-var names; whether the underlying OpenAI
