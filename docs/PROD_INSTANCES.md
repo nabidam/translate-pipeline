@@ -493,14 +493,20 @@ ingest Chinese papers and translate them to Persian.
 |---|---|
 | Path | `/mnt/g/Translator/projects/abaspour_test/zh_papers_pipeline` |
 | Database | `zh_papers_db` (created Dec 1 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
-| Corpus | `/mnt/c/paper/chinese/downloads` (Chinese + some Japanese journals) |
+| Corpus | `/mnt/c/paper/chinese/downloads` (Chinese + some Japanese journals) in preparation; **currently pointed at the instance dir for a test/investigation run** (`input_root: .`) |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
-| Code | branch `feat/chinese-support` @ `971daba` (deployed Dec 1 2026 with `./deploy.sh --clean --dir .../zh_papers_pipeline`). **Not on `main` yet.** |
-| Config backup | `config.yaml.pre-zh.bak` — the default config before the zh edits below |
+| Code | branch `feat/chinese-support` @ `fd29313` (deployed Dec 1 2026 with `./deploy.sh --clean --dir .../zh_papers_pipeline`). **Not on `main` yet.** |
+| Config backups | `config.yaml.pre-zh.bak` (default config before the zh edits), `config.yaml.pre-testdir.bak` (before `input_root: .`) |
 
 ### Config highlights (live `config.yaml`, edited Dec 1 2026)
 
 - `source_language: zh`, `target_language: fa`, model `gpt-4o-mini`
+- `input_root: .` (test/investigation): documents are copied into the instance
+  dir. Only subdirectories **named in `source.domain_dirs`** are walked —
+  `Aerospace/`, `Energy/`, `Interdisciplinary/`, the Chinese-named dirs, or the
+  default English keys. Any other directory, and loose PDFs at the instance
+  root, are skipped with a log line. Point `input_root` back at
+  `/mnt/c/paper/chinese/downloads` for the real corpus.
 - `extractor: plain` + `extraction_fallback` → `pymupdf4llm`
 - `max_chars: 2000` — Chinese is dense; 4000 source chars would produce a
   Persian target beyond `filters.length_filter.max_fa_cjk_chars` (16000)
@@ -523,9 +529,21 @@ ingest Chinese papers and translate them to Persian.
 
 - `tests/test_chinese_ingestion.py` (18 tests) passes on the instance venv
   (Python 3.14.5, `pysbd` 0.3.4, `lingua` installed).
-- Full-corpus PyMuPDF scan (2048 PDFs at scan time): document-level gate
+- Full-corpus PyMuPDF scan (2048 PDFs at scan time; the corpus kept growing
+  afterwards — 977 at first look → 2490 at re-verification, newest source-file
+  mtime 08:36, mostly `Interdisciplinary/` 10 → 1047): document-level gate
   would keep 1994, quarantine 53 as kana-heavy Japanese and 1 as non-Han —
-  i.e. the Chinese/Japanese split matches the corpus.
+  i.e. the Chinese/Japanese split matches the corpus. Re-run the scan before
+  trusting the per-document counts; the gate thresholds are what the run
+  actually applies.
+- **en/ru regression, old vs new code** (differential probe: `main` `0bbef4b`
+  vs this branch over 373 ru/en paragraphs + whole documents, plus the full
+  postprocess chain over 4000 real en→fa rows): identical word counts, script
+  checks, source-gate reasons (zero differences), chunk counts and chunk
+  hashes; the shared document-language helper reproduces the old inline
+  Russian decision exactly (0 mismatches, including 47 quarantine cases); the
+  4000-row postprocess run accepts the same 3982 rows with identical reasons
+  and a byte-identical output CSV.
 - Ingester smoke test over 17 symlinked corpus PDFs in a throwaway database
   (`zh_ingest_check`, dropped afterwards): 17 documents ingested, 0 errors,
   kana-heavy docs quarantined with `kana_share=0.31–0.43`, one
