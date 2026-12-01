@@ -200,12 +200,16 @@ language / detected script).
   thresholds only when a line-start `[n]` marker is followed by Han **and** the
   whole entry (continuation lines joined) carries bibliographic evidence: a
   GB/T 7714 type suffix in citation context (a plausible author field, then
-  `[J].` / `[M]。` / `[EB/OL]`, then a publisher, publication year, access date
-  or URL), or a year with volume/page fields. Prose that wraps before a citation
-  marker, has a decimal point before the title, names a matrix `[XYZ]`, or ends a
-  sentence with a matrix `[C]。` stays eligible. Both `.` and `。` delimiters are
-  accepted, and the scan is linear in the entry length. Full-width markers
-  (`［１］`, `［Ｊ］`) are recognized at approval and postprocessing alike.
+  `[J].` / `[M]。` / `[EB/OL]`, then place:publisher, a publication year, a
+  newspaper `YYYY-MM-DD` date, an access date, or a URL), or a year with
+  volume/page fields. Prose that wraps before a citation marker, has a decimal
+  point before the title, names a matrix `[XYZ]`, ends a sentence with a matrix
+  `[C]。`, or follows one with a colon label such as `需要注意：…` stays
+  eligible; a place/publisher field needs a real publisher name (出版社,
+  大学出版社, 公司, 研究院, …). Both `.` and `。` delimiters are accepted, and
+  the suffix scan plus a bounded field window keep the check linear in the entry
+  length. Full-width markers (`［１］`, `［Ｊ］`) are recognized at approval and
+  postprocessing alike.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 
