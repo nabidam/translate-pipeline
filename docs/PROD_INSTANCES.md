@@ -231,7 +231,7 @@ Nov 15 15:16–15:40 (drained 384,845 → 111,595 NULLs) and Nov 16 ~12:00–19:
 line 15:40:30). Restart: `nohup .venv/bin/python main.py >
 daemon_<date>.log 2>&1 &` from the instance dir.
 
-### OCR rollout (deployed Nov 24; all fixes deployed Dec 1 @ `8854929`; daemon running)
+### OCR rollout (deployed Nov 24; all fixes deployed Dec 1 @ `702b26d`; daemon running)
 
 The 57 `no_text_layer` quarantines are scanned books. The branch passed
 three rounds of code review (2026-11-24; round-3 report ends PASS at
@@ -374,18 +374,47 @@ crash). `revive_daemon.sh` in the instance dir + a cron `@reboot` entry
 boot. Manual restart: the same script, or `nohup .venv/bin/python main.py
 >> logs/daemon_service.log 2>&1 &` from the instance dir.
 
-**WSL2 DNS black hole (Nov 30).** The NAT resolver (10.255.255.254)
-intermittently times out, so `api.openai.com` becomes unresolvable and the
-translation submitter fails (`files.create ... Connection error`; the
-locked chunks are released to PENDING — no data loss). Self-heals on a WSL
-reboot. Permanent fix (needs sudo; apply if it recurs): `sudo rm
-/etc/resolv.conf && sudo sh -c 'printf "nameserver 8.8.8.8\nnameserver
-1.1.1.1\nnameserver 10.255.255.254\n" | tee /etc/resolv.conf' && sudo sh -c
-'printf "\n[network]\ngenerateResolvConf = false\n" | tee -a /etc/wsl.conf'`
-(keep the NAT server last as fallback for Windows-local names). OpenAI
-traffic goes through the xray socks5h proxy (10808) with remote DNS
-resolution, and judge/OCR traffic is localhost-tunneled, so a resolver
-outage only ever hits the translation submitter.
+**WSL2 DNS black hole (Nov 30; recurred Dec 1 05:41).** The NAT resolver
+(10.255.255.254) intermittently times out, so `api.openai.com` becomes
+unresolvable and every OpenAI call fails with "Connection error" (locked
+chunks / active batches are safe — retries and releases, no data loss).
+
+Dec 1 05:41, the same host-level network event also made xray **drop its
+loopback 10808 listener** (the process stayed alive; no log, no OOM — WSL2
+network-layer event, Docker bridge recreation visible in the journal
+minutes later). The daemon, proxied through 10808, then hard-failed on
+batch polling for the rest of the morning. Even the surviving `*:1080`
+SOCKS port of the same xray went flaky (2/5 requests, 4–11 s) because
+xray's own remote-DNS resolution rides on the same black-holed system
+resolver. The daemon user cannot fix any of this at the OS level
+(`/etc/resolv.conf`, `/etc/hosts` root-owned; no passwordless sudo; glibc
+ignores `RESOLV_CONF`), and xray cannot be restarted without sudo.
+
+Fix (deployed Dec 1 @ `702b26d`, daemon restarted 06:09):
+
+1. `dns_fallback.py` — the daemon installs an in-process `getaddrinfo`
+   wrapper at startup: system resolver first, and only on
+   EAI_NONAME/AGAIN/FAIL a minimal A-record query goes straight to
+   8.8.8.8 / 1.1.1.1 over UDP (2 s timeout). Healthy systems see a plain
+   pass-through. WARNING `system DNS unavailable for 'api.openai.com';
+   fallback resolver answered ...` in the log is the fallback working,
+   not an incident.
+2. Prod `config.yaml`: the `proxy:` line for the OpenAI accounts is
+   commented out — the daemon connects **direct** (verified 5/5 at
+   ~0.5 s while the proxy path was 2/5). The config comment on the line
+   says when to re-enable it.
+
+Net effect: the translation path no longer depends on xray or the WSL NAT
+resolver. Judge/OCR traffic is localhost-tunneled (unaffected either way).
+
+Permanent restore of the original architecture (needs sudo; optional now):
+`sudo sh -c 'printf "nameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserver
+10.255.255.254\n" > /etc/resolv.conf' && sudo sh -c 'printf
+"\n[network]\ngenerateResolvConf = false\n" | tee -a /etc/wsl.conf'`
+(keep the NAT server last as fallback for Windows-local names) and
+`sudo systemctl restart xray` (restores the 10808 listener), then
+uncomment the `proxy:` line in the instance `config.yaml` and restart the
+daemon.
 
 ---
 
@@ -400,7 +429,7 @@ outage only ever hits the translation submitter.
   `rebuild_dataset_metrics.py` header fix (`6186bbe`), so a metrics rebuild
   on that instance would fail on the 5-column export header — deploy
   `>=6186bbe` there before rebuilding metrics. Books runs
-  `feat/ocr-ingest` (Dec 1 2026 re-deploy, @ `8854929`) with all fixes.
+  `feat/ocr-ingest` (Dec 1 2026 re-deploy, @ `702b26d`) with all fixes.
   Any fix shipped to one instance is **not** automatically present in the
   other — deploy each separately.
 - Both instances list the same key env-var names; whether the underlying OpenAI
