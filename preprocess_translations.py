@@ -47,6 +47,7 @@ DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGN
 # reference list from a page of prose that happens to cite one.
 REFERENCE_ENTRY_RE = re.compile(
     r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F\u0401\u4E00-\u9FFF]"
+    r"|(?m:^\s*\[\d{1,3}\]\s*[\u4E00-\u9FFF])"
     r"|(?m:^\s*\d{1,3}\.\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451])"
     r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451'\-]{1,25},?\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+)"
     r"|(?m:^)[A-Z\u0410-\u042F\u0401][A-Za-z\u0410-\u044F\u0401\u0451'\-]{1,20},\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+"
@@ -55,6 +56,10 @@ REFERENCE_HEADING_RE = re.compile(
     r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература|参考文献|引用文献|参考资料)\b",
     re.IGNORECASE,
 )
+# A Chinese bibliography heading is the whole line ("参考文献", "参考文献：").
+# Han-aware word counting sees that as 4+ words, past the heading word limit,
+# so it is matched standalone instead of going through that limit.
+REFERENCE_HEADING_ZH_RE = re.compile(r"^(?:参考文献|引用文献|参考资料)\s*[:：]?\s*$")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
 CORRUPT_C0_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x15\x17-\x19\x1B-\x1F\x7F]")
 INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
@@ -419,6 +424,9 @@ def reject_references(row, cfg):
         return None
     en_text = row["en"]
 
+    if REFERENCE_HEADING_ZH_RE.match(en_text.strip()):
+        return "reference_like"
+
     if REFERENCE_HEADING_RE.match(en_text.strip()) and word_count(en_text) <= int(
         cfg_get(cfg, "filters.reference_filter.heading_only_max_words", 3)
     ):
@@ -459,14 +467,20 @@ def source_document_language_reason(
     """Document-level foreign-language quarantine reason, or None.
 
     Shared by the PDF ingester for ``source_language: ru`` (Cyrillic share) and
-    ``source_language: zh`` (Han share + kana share). Documents shorter than 100
-    non-whitespace characters are never judged (too little signal).
+    ``source_language: zh`` (Han share + kana share).
+
+    Russian documents shorter than 100 non-whitespace characters are never
+    judged (too little signal). Chinese uses the thresholds at any length that
+    passed the ingester's minimum-text check: a short Japanese PDF (below the
+    100-character guard) would otherwise be admitted, and the chunk gate allows
+    Japanese classification by design, leaving no later document-level veto.
     """
-    if len((full_text or "").strip()) < 100:
-        return None
+    text = full_text or ""
     lang = str(source_language or "").strip().lower()
     if lang in ("ru", "russian"):
-        ratio = char_ratio(CYRILLIC_RE, full_text)
+        if len(text.strip()) < 100:
+            return None
+        ratio = char_ratio(CYRILLIC_RE, text)
         if ratio < min_doc_cyrillic_ratio:
             return (
                 "foreign_language_document "
@@ -474,14 +488,14 @@ def source_document_language_reason(
             )
         return None
     if lang in ("zh", "chinese", "zho", "cmn", "中文"):
-        han = char_ratio(HAN_RE, full_text)
+        han = char_ratio(HAN_RE, text)
         if han < min_doc_han_ratio:
             return (
                 "foreign_language_document "
                 f"(han_ratio={han:.3f} < {min_doc_han_ratio:.2f})"
             )
-        kana = cjk_kana_share(full_text)
-        if KANA_RE.search(full_text) and kana > max_doc_kana_share:
+        kana = cjk_kana_share(text)
+        if KANA_RE.search(text) and kana > max_doc_kana_share:
             return (
                 "foreign_language_document "
                 f"(kana_share={kana:.3f} > {max_doc_kana_share:.2f})"

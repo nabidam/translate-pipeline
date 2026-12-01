@@ -12,8 +12,7 @@ import csv
 import os
 import sys
 import tempfile
-
-import pytest
+import types
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
@@ -165,6 +164,109 @@ def test_document_language_gate_russian_unchanged():
     ).startswith("foreign_language_document")
 
 
+def test_document_language_gate_short_japanese_quarantined():
+    """The 100-char guard is Russian-only: a short Japanese PDF above the
+    ingester's text minimum must still be rejected by the document gate."""
+    assert len(JA_PROSE.strip()) < 100
+    reason = pp.source_document_language_reason(JA_PROSE, "zh")
+    assert reason and reason.startswith("foreign_language_document")
+    assert "kana_share" in reason
+
+
+def test_document_language_gate_short_chinese_and_russian_pass():
+    assert len(ZH_PROSE.strip()) < 100
+    assert pp.source_document_language_reason(ZH_PROSE, "zh") is None
+    short_ru = "Русский текст."
+    assert pp.source_document_language_reason(short_ru, "ru") is None
+
+
+def test_document_kana_threshold_allows_chinese_with_japanese_quote():
+    text = (ZH_PROSE + "\n") * 10 + "（引用：本稿では分析した。）"
+    assert pp.source_document_language_reason(text, "zh") is None
+
+
+class _FakeDB:
+    def __init__(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from models import Base
+
+        self.engine = create_engine("sqlite://")
+        Base.metadata.create_all(self.engine)
+        self._factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+
+    def get_session(self):
+        return self._factory()
+
+
+class _InlineExecutor:
+    def submit(self, fn, *args):
+        return types.SimpleNamespace(result=lambda: fn(*args))
+
+    def shutdown(self):
+        pass
+
+
+def _cjk_pdf(root, name, text, fontname):
+    import pymupdf
+
+    path = os.path.join(root, name)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(
+        pymupdf.Rect(50, 50, 545, 750), text, fontname=fontname, fontsize=8
+    )
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def _ingest_one_pdf(tmp_path, filename, text, fontname):
+    from models import Chunk, Document
+    from pdf_ingester import PdfIngesterWorker
+
+    root = os.path.join(str(tmp_path), "pdfs")
+    os.makedirs(os.path.join(root, "Energy"))
+    _cjk_pdf(os.path.join(root, "Energy"), filename, text, fontname)
+    db = _FakeDB()
+    worker = PdfIngesterWorker(
+        db,
+        {
+            "chunks_dir": os.path.join(str(tmp_path), "chunks"),
+            "max_chars": 4000,
+            "split_workers": 1,
+            "source_language": "zh",
+        },
+        {
+            "input_root": root,
+            "min_chars_per_page": 40,
+            "domain_dirs": {"Energy": "Energy Engineering"},
+            "max_doc_kana_share": 0.20,
+        },
+    )
+    assert worker.ingest_new_pdfs(executor=_InlineExecutor()) == 1
+    with db.get_session() as session:
+        return session.query(Document).one(), session.query(Chunk).count()
+
+
+def test_short_japanese_pdf_quarantined_without_chunks(tmp_path):
+    from models import DocumentStatus
+
+    doc, chunks = _ingest_one_pdf(tmp_path, "ja.pdf", JA_PROSE, "japan")
+    assert doc.status == DocumentStatus.QUARANTINED
+    assert "kana_share" in (doc.quarantine_reason or "")
+    assert chunks == 0
+
+
+def test_short_chinese_pdf_still_ingests(tmp_path):
+    from models import DocumentStatus
+
+    doc, chunks = _ingest_one_pdf(tmp_path, "zh.pdf", ZH_PROSE, "china-s")
+    assert doc.status == DocumentStatus.ACTIVE
+    assert chunks >= 1
+
+
 # -------------------------------------------------------------- chunk split
 
 
@@ -181,6 +283,96 @@ def test_chinese_split_uses_zh_segmenter_and_no_space_join():
     # Chinese sentences are packed without inserted spaces.
     assert "".join(chunks) == text
     assert not any("。 " in chunk or "！ " in chunk or "？ " in chunk for chunk in chunks)
+
+
+def test_chinese_split_preserves_existing_whitespace():
+    from translate_text import split_into_chunks
+
+    source = (
+        "本文采用标准测量方法。\n"
+        "ASTM E8 describes the test. Apply ISO 6892 next."
+        "最后比较两种方法的测量数据。"
+    )
+    chunks = split_into_chunks(source, 70)
+    assert "".join(chunks) == source
+    assert all(len(chunk) <= 70 for chunk in chunks)
+    assert any("\n" in chunk for chunk in chunks)
+
+
+def test_chinese_split_hard_slices_oversized_sentence():
+    from translate_text import split_into_chunks
+
+    sentence = "本" * 45 + "。" + "文" * 30
+    chunks = split_into_chunks(sentence, 40)
+    assert "".join(chunks) == sentence
+    assert all(len(chunk) <= 40 for chunk in chunks)
+
+
+def test_markdown_packing_gate_language_is_chinese_only():
+    """The block-gate language override must not change ru/en Markdown packing."""
+    from pdf_ingester import PdfIngesterWorker
+    from translate_text import split_markdown_into_chunks
+
+    base = {
+        "math_protection": {"enabled": False},
+        "approval": {
+            "source_gate": {
+                "config": os.path.join(REPO_ROOT, "preprocess_translations.yaml")
+            }
+        },
+    }
+
+    class _Stub:
+        pass
+
+    def gate_for(language):
+        cfg = dict(base, source_language=language)
+        return PdfIngesterWorker._build_block_gate(_Stub(), cfg)
+
+    ru_md = (
+        "При увеличении давления в камере происходит изменение фазового состава "
+        "вещества. Результаты подтверждают теоретическую модель процесса.\n\n"
+        "The results of the experiment show that the material expands as the "
+        "temperature increases."
+    )
+    assert split_markdown_into_chunks(ru_md, 4000, block_gate=gate_for("ru")) == [ru_md]
+
+    zh_md = (
+        "本文研究了人口流动与城市化的关系。结果表明这一现象对经济发展具有显著影响。"
+        "\n\n"
+        "第二段进一步分析了区域劳动力结构的变化，并给出了相应的政策建议。"
+    )
+    assert split_markdown_into_chunks(zh_md, 4000, block_gate=gate_for("zh")) == [zh_md]
+
+
+def test_chinese_bibliography_heading_rejected_without_word_limit():
+    heading = "参考文献"
+    assert pp.word_count(heading) > 3
+    assert source_gate_reason(heading, _zh_cfg(), math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": heading}, _zh_cfg()) == "reference_like"
+
+
+def test_chinese_bibliography_entries_rejected():
+    text = (
+        "[1]张伟. 电磁理论研究[J]. 物理学报, 2023, 72(10): 1-10.\n"
+        "[2]李明. 材料结构分析[J]. 科学通报, 2022, 67(5): 2-12.\n"
+        "[3]王芳. 城市发展模式[J]. 地理研究, 2021, 40(8): 3-13."
+    )
+    assert source_gate_reason(text, _zh_cfg(), math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
+
+
+def test_chinese_prose_with_citations_not_treated_as_references():
+    cfg = _zh_cfg()
+    inline = "已有研究[1]表明该方法有效，参考文献[2]也支持这一结论，并在[3]中进一步验证。"
+    heading_sentence = "参考文献[1]指出该方法在高温下不稳定，需要进一步验证其适用范围。"
+    for text in (inline, heading_sentence):
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": text}, cfg) is None
 
 
 # ----------------------------------------------------------------- prompts

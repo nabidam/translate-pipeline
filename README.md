@@ -172,7 +172,9 @@ language / detected script).
   `source.max_doc_kana_share` (default 0.20) quarantines a kana-heavy document as
   **Japanese**. This is a *document* decision: a Chinese paper quoting Japanese
   paragraphs measures well under the kana share, while a Japanese paper sits at
-  ~0.35+. Reason recorded: `foreign_language_document (...)`.
+  ~0.35+. It applies to every Chinese PDF that passes the ingester's
+  `min_chars_per_page` check, including short ones (the 100-character guard is
+  Russian-only). Reason recorded: `foreign_language_document (...)`.
 - **Chunk-level script gate**: `source_script_ok` requires
   `filters.language_validation.min_source_han_ratio` (0.30, 0.20 for short text)
   and the lingua foreign-language rule allows `Chinese` + `Japanese` for a zh
@@ -182,14 +184,16 @@ language / detected script).
   `math_protection.meaningful_prose_word_count` count each Han character as a
   word, so Chinese prose is not mistaken for a short/formula-only fragment.
 - **Sentence splitting**: `translate_text` detects Han-dominant text and uses the
-  `pysbd` `zh` segmenter; sentences are packed **without** inserted spaces so
-  chunks re-join to the original text.
+  `pysbd` `zh` segmenter, slicing the original paragraph at sentence boundaries
+  (no re-join). Existing spaces and line breaks around Latin spans survive, and
+  the chunks re-join to the original text byte for byte.
 - **Length caps**: zh→fa expands far more than en/ru→fa (one Han character ≈ one
   Persian word), so `filters.pair_consistency.max_fa_cjk_en_char_ratio` (8.0) and
   `max_fa_chars` (16000) give CJK pairs the extra room.
-- **TOC / bibliography**: the TOC index rule recognizes `……` leaders, and
-  `REFERENCE_ENTRY_RE` / `REFERENCE_HEADING_RE` recognize Chinese reference
-  headings (`参考文献`, `引用文献`, `参考资料`).
+- **TOC / bibliography**: the TOC index rule recognizes `……` leaders; a
+  standalone Chinese heading (`参考文献`, `引用文献`, `参考资料`) is rejected
+  regardless of the word-count limit, and numbered entries (`[1]张伟…`, no space
+  after `]`) count toward the bibliography density thresholds.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 

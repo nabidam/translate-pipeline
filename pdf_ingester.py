@@ -283,14 +283,16 @@ class PdfIngesterWorker:
             return None
         # The shared gate config does not know the pipeline source language;
         # without this the script check falls back to its en/ru heuristic and
-        # isolates every Chinese block (huge chunk explosion). Mirror the
-        # approver, which injects the same key.
+        # isolates every Chinese block (huge chunk explosion). Only Chinese
+        # needs the override: injecting it for en/ru would change Markdown
+        # packing (chunk indices/hashes) for sources that already work, and the
+        # Russian books instance extracts Markdown by default.
         src_lang = str(
             cfg.get("source_language")
             or (cfg.get("translate") or {}).get("source_language")
             or ""
-        ).strip()
-        if src_lang:
+        ).strip().lower()
+        if src_lang in ("zh", "chinese", "zho", "cmn", "中文"):
             gate_config["source_language"] = src_lang
         return lambda text: source_gate_reason(
             text, gate_config, math_protection_enabled=math_enabled

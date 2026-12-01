@@ -90,10 +90,10 @@ filters:
     enabled: true
     min_en_latin_ratio: 0.30
     min_source_cyrillic_ratio: 0.30
-    # Chinese (source_language: zh): minimum Han share of the source, plus the
-    # kana share above which a chunk is treated as Japanese rather than Chinese.
+    # Chinese (source_language: zh): minimum Han share of a source chunk.
+    # Japanese-vs-Chinese is decided once per document by the ingester
+    # (source.min_doc_han_ratio / source.max_doc_kana_share), not per chunk.
     min_source_han_ratio: 0.30
-    max_source_kana_share: 0.20
     min_fa_arabic_ratio: 0.25
     reject_probable_swaps: true
     short_text_min_en_latin_ratio: 0.20
