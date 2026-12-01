@@ -111,11 +111,9 @@ filters:
     enabled: true
     min_words: 5          # skip very short chunks (headings / symbol strings)
     min_confidence: 0.65  # lingua relative confidence for the top language
-    languages:            # candidate set; MUST include English
+    languages:            # candidate set; MUST include English. zh adds Chinese/Japanese at runtime.
       - English
       - Russian
-      - Chinese
-      - Japanese
       - French
       - German
       - Spanish
@@ -123,7 +121,6 @@ filters:
     allowed:              # accepted source languages (parameterized by pipeline source_language)
       - English
       - Russian
-      - Chinese
 
   # Publisher / legal boilerplate common in standards & manuals. Reject only when
   # marker lines DOMINATE the chunk (dominance, not a naive substring drop), so a

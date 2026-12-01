@@ -46,8 +46,8 @@ DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGN
 # ("as shown in [41,50]") never take this shape, which is what separates a
 # reference list from a page of prose that happens to cite one.
 REFERENCE_ENTRY_RE = re.compile(
-    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F\u0401\u4E00-\u9FFF]"
-    r"|(?m:^\s*\[\d{1,3}\]\s*[\u4E00-\u9FFF])"
+    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F\u0401]"
+    r"|(?m:^[^\S\r\n]*\[\d{1,3}\][^\S\r\n]*[\u4E00-\u9FFF])"
     r"|(?m:^\s*\d{1,3}\.\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451])"
     r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451'\-]{1,25},?\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+)"
     r"|(?m:^)[A-Z\u0410-\u042F\u0401][A-Za-z\u0410-\u044F\u0401\u0451'\-]{1,20},\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+"
@@ -580,6 +580,70 @@ def source_script_ok(text, cfg, *, short=None):
     return char_ratio(LATIN_RE, text) >= min_en or char_ratio(CYRILLIC_RE, text) >= min_cyr
 
 
+ZH_SOURCE_ALIASES = ("zh", "chinese", "zho", "cmn", "中文")
+# Pre-Chinese-support lingua candidate set. Chinese/Japanese are added only for
+# a zh pipeline (see foreign_language_candidates): with them enabled for every
+# pipeline, a Russian chunk quoting Han could be classified Chinese and rejected.
+FOREIGN_LANGUAGE_BASELINE = [
+    "English",
+    "Russian",
+    "French",
+    "German",
+    "Spanish",
+    "Italian",
+]
+
+
+def source_language_of(cfg):
+    """Configured pipeline source language, lowercased ('' when unset)."""
+    return str(
+        cfg_get(cfg, "source_language", "")
+        or cfg_get(cfg, "filters.language_validation.source_language", "")
+        or cfg_get(cfg, "translate.source_language", "")
+    ).strip().lower()
+
+
+def foreign_language_candidates(cfg, src_lang):
+    """lingua candidate languages for this pipeline.
+
+    The YAML list is the en/ru baseline; Chinese and Japanese are appended for a
+    zh pipeline. Scoping them keeps a non-Chinese pipeline's detector identical
+    to the pre-Chinese-support one.
+    """
+    names = [
+        str(name).strip()
+        for name in cfg_get(
+            cfg,
+            "filters.foreign_language_filter.languages",
+            FOREIGN_LANGUAGE_BASELINE,
+        )
+    ]
+    if src_lang in ZH_SOURCE_ALIASES:
+        present = {name.upper() for name in names}
+        for extra in ("Chinese", "Japanese"):
+            if extra.upper() not in present:
+                names.append(extra)
+    return names
+
+
+def foreign_language_allowed(cfg, src_lang):
+    """Accepted lingua language names for this pipeline."""
+    if src_lang in ("ru", "russian"):
+        return ["Russian"]
+    if src_lang in ZH_SOURCE_ALIASES:
+        # lingua frequently labels Chinese prose containing a Japanese quote (or
+        # just a Latin abstract) as Japanese. Chinese-only filtering happens one
+        # level up, on the whole document's kana share
+        # (source_document_language_reason), where the signal is reliable.
+        return ["Chinese", "Japanese"]
+    if src_lang in ("en", "english"):
+        return ["English"]
+    return [
+        str(name).strip()
+        for name in cfg_get(cfg, "filters.foreign_language_filter.allowed", ["English"])
+    ]
+
+
 def reject_foreign_language(row, cfg):
     """Rejects chunks whose dominant source language is confidently not in the allowed list."""
     if not is_enabled(cfg, "filters.foreign_language_filter"):
@@ -597,46 +661,20 @@ def reject_foreign_language(row, cfg):
     if Language is None:
         return None
 
-    languages = cfg_get(
-        cfg,
-        "filters.foreign_language_filter.languages",
-        ["English", "Russian", "French", "German", "Spanish", "Italian"],
-    )
-    detector = _get_detector(languages)
+    src_lang = source_language_of(cfg)
+    detector = _get_detector(foreign_language_candidates(cfg, src_lang))
     if detector is None:
         return None
 
     min_conf = float(
         cfg_get(cfg, "filters.foreign_language_filter.min_confidence", 0.65)
     )
-    allowed_names = [
-        str(name).strip().upper()
-        for name in cfg_get(
-            cfg, "filters.foreign_language_filter.allowed", ["English"]
-        )
-    ]
     allowed_langs = {
-        getattr(Language, name)
-        for name in allowed_names
-        if hasattr(Language, name)
+        getattr(Language, name.strip().upper())
+        for name in foreign_language_allowed(cfg, src_lang)
+        if hasattr(Language, name.strip().upper())
     }
-    src_lang = str(
-        cfg_get(cfg, "source_language", "")
-        or cfg_get(cfg, "filters.language_validation.source_language", "")
-        or cfg_get(cfg, "translate.source_language", "")
-    ).strip().lower()
-
-    if src_lang in ("ru", "russian"):
-        allowed_langs = {Language.RUSSIAN}
-    elif src_lang in ("zh", "chinese", "zho", "cmn", "中文"):
-        # lingua frequently labels Chinese prose containing a Japanese quote (or
-        # just a Latin abstract) as Japanese. Chinese-only filtering happens one
-        # level up, on the whole document's kana share
-        # (source_document_language_reason), where the signal is reliable.
-        allowed_langs = {Language.CHINESE, Language.JAPANESE}
-    elif src_lang in ("en", "english"):
-        allowed_langs = {Language.ENGLISH}
-    elif not allowed_langs:
+    if not allowed_langs:
         allowed_langs = {Language.ENGLISH}
 
     ranked = detector.compute_language_confidence_values(src_text)

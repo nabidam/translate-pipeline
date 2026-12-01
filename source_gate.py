@@ -349,46 +349,22 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
             pp.cfg_get(cfg, "filters.foreign_language_filter.min_words", 5)
         )
         if pp.word_count(en) >= min_words:
-            languages = pp.cfg_get(
-                cfg,
-                "filters.foreign_language_filter.languages",
-                ["English", "French", "German", "Spanish", "Italian"],
+            src_lang = pp.source_language_of(cfg)
+            detector = _get_detector(
+                pp.foreign_language_candidates(cfg, src_lang)
             )
-            detector = _get_detector(languages)
             if detector is not None:
                 min_conf = float(
                     pp.cfg_get(
                         cfg, "filters.foreign_language_filter.min_confidence", 0.65
                     )
                 )
-                allowed_names = [
-                    str(name).strip().upper()
-                    for name in pp.cfg_get(
-                        cfg, "filters.foreign_language_filter.allowed", ["English"]
-                    )
-                ]
                 allowed_langs = {
-                    getattr(Language, name)
-                    for name in allowed_names
-                    if hasattr(Language, name)
+                    getattr(Language, name.strip().upper())
+                    for name in pp.foreign_language_allowed(cfg, src_lang)
+                    if hasattr(Language, name.strip().upper())
                 }
-                src_lang = str(
-                    pp.cfg_get(cfg, "source_language", "")
-                    or pp.cfg_get(cfg, "filters.language_validation.source_language", "")
-                    or pp.cfg_get(cfg, "translate.source_language", "")
-                ).strip().lower()
-
-                if src_lang in ("ru", "russian"):
-                    allowed_langs = {Language.RUSSIAN}
-                elif src_lang in ("zh", "chinese", "zho", "cmn", "中文"):
-                    # lingua mislabels Chinese chunks that quote Japanese or
-                    # carry a Latin abstract as Japanese. Japanese documents are
-                    # quarantined at document level by kana share instead, so the
-                    # chunk gate must not second-guess it here.
-                    allowed_langs = {Language.CHINESE, Language.JAPANESE}
-                elif src_lang in ("en", "english"):
-                    allowed_langs = {Language.ENGLISH}
-                elif not allowed_langs:
+                if not allowed_langs:
                     allowed_langs = {Language.ENGLISH}
 
                 ranked = detector.compute_language_confidence_values(en)

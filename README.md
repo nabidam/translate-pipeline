@@ -176,17 +176,21 @@ language / detected script).
   `min_chars_per_page` check, including short ones (the 100-character guard is
   Russian-only). Reason recorded: `foreign_language_document (...)`.
 - **Chunk-level script gate**: `source_script_ok` requires
-  `filters.language_validation.min_source_han_ratio` (0.30, 0.20 for short text)
-  and the lingua foreign-language rule allows `Chinese` + `Japanese` for a zh
-  pipeline — lingua routinely calls a Chinese chunk with a Japanese quotation
+  `filters.language_validation.min_source_han_ratio` (0.30, 0.20 for short text).
+  The shared lingua candidate list stays the en/ru baseline; `Chinese` +
+  `Japanese` are added only for a zh pipeline, where the foreign-language rule
+  allows both — lingua routinely calls a Chinese chunk with a Japanese quotation
   "Japanese", and the document-level kana gate is the reliable Japanese filter.
+  A Russian chunk that quotes Han is still judged with the Russian baseline.
 - **Word counting**: `preprocess_translations.word_count` and
   `math_protection.meaningful_prose_word_count` count each Han character as a
   word, so Chinese prose is not mistaken for a short/formula-only fragment.
-- **Sentence splitting**: `translate_text` detects Han-dominant text and uses the
-  `pysbd` `zh` segmenter, slicing the original paragraph at sentence boundaries
-  (no re-join). Existing spaces and line breaks around Latin spans survive, and
-  the chunks re-join to the original text byte for byte.
+- **Sentence splitting**: the configured `translate.source_language` selects the
+  splitter: a zh pipeline uses the `pysbd` `zh` segmenter and slices the original
+  paragraph at sentence boundaries (no re-join), so spaces and line breaks around
+  Latin spans survive and the chunks re-join byte for byte. en/ru pipelines keep
+  the legacy per-paragraph English/Russian choice even when a paragraph quotes
+  Han, so their chunk boundaries are unchanged.
 - **Length caps**: zh→fa expands far more than en/ru→fa (one Han character ≈ one
   Persian word), so `filters.pair_consistency.max_fa_cjk_en_char_ratio` (8.0) and
   `max_fa_chars` (16000) give CJK pairs the extra room.

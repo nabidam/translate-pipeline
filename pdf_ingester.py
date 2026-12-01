@@ -644,13 +644,19 @@ class PdfIngesterWorker:
                 # when the configured backend is a markdown one, so it always takes
                 # the plain path below.
                 chunks = split_markdown_into_chunks(
-                    full_text, self.max_chars, block_gate=self._block_gate
+                    full_text,
+                    self.max_chars,
+                    block_gate=self._block_gate,
+                    source_language=self.source_language,
                 )
             else:
                 # Plain text: pysbd splitting is the CPU-heavy part; hand it to the
                 # process pool. Unchanged from the original behavior.
                 chunks = executor.submit(
-                    split_into_chunks, full_text, self.max_chars
+                    split_into_chunks,
+                    full_text,
+                    self.max_chars,
+                    self.source_language,
                 ).result()
         except Exception as e:
             if _is_executor_lifecycle_error(executor, e):

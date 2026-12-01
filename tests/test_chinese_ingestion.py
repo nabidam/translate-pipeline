@@ -355,24 +355,78 @@ def test_chinese_bibliography_heading_rejected_without_word_limit():
 
 
 def test_chinese_bibliography_entries_rejected():
-    text = (
-        "[1]张伟. 电磁理论研究[J]. 物理学报, 2023, 72(10): 1-10.\n"
-        "[2]李明. 材料结构分析[J]. 科学通报, 2022, 67(5): 2-12.\n"
-        "[3]王芳. 城市发展模式[J]. 地理研究, 2021, 40(8): 3-13."
-    )
-    assert source_gate_reason(text, _zh_cfg(), math_protection_enabled=False) == (
-        "reference_like"
-    )
-    assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
+    lines = [
+        "[1]{gap}张伟. 电磁理论研究[J]. 物理学报, 2023, 72(10): 1-10.",
+        "[2]{gap}李明. 材料结构分析[J]. 科学通报, 2022, 67(5): 2-12.",
+        "[3]{gap}王芳. 城市发展模式[J]. 地理研究, 2021, 40(8): 3-13.",
+    ]
+    for gap in ("", " ", "\u3000"):
+        text = "\n".join(line.format(gap=gap) for line in lines)
+        assert source_gate_reason(text, _zh_cfg(), math_protection_enabled=False) == (
+            "reference_like"
+        ), gap
+        assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like", gap
 
 
 def test_chinese_prose_with_citations_not_treated_as_references():
     cfg = _zh_cfg()
     inline = "已有研究[1]表明该方法有效，参考文献[2]也支持这一结论，并在[3]中进一步验证。"
+    spaced = "已有研究 [1] 表明该方法有效，后续实验 [2] 验证了这一结论，近期工作 [3] 扩展了其适用范围。"
+    line_broken = (
+        "已有研究\n[1]\n表明该方法有效，后续实验\n[2]\n验证了这一结论，"
+        "近期工作\n[3]\n扩展了其适用范围。"
+    )
     heading_sentence = "参考文献[1]指出该方法在高温下不稳定，需要进一步验证其适用范围。"
-    for text in (inline, heading_sentence):
+    for text in (inline, spaced, line_broken, heading_sentence):
         assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
         assert pp.reject_references({"en": text}, cfg) is None
+
+
+RU_MIXED_HAN_QUOTE = (
+    "Результаты измерений приведены на рис. 1. Полученные значения "
+    "согласуются с предложенной моделью. Авторы приводят в качестве примера "
+    "цитату: «在实验条件下测量结果显示该方法适用于不同类型的材料». Этот пример "
+    "иллюстрирует связь между независимыми наблюдениями. Подробное описание "
+    "процедуры дано в приложении к статье."
+)
+RU_MIXED_CHUNKS = [
+    "Результаты измерений приведены на рис. 1. Полученные значения "
+    "согласуются с предложенной моделью.",
+    "Авторы приводят в качестве примера цитату: «在实验条件下测量结果显示该方法适用于不同类型的材料». "
+    "Этот пример иллюстрирует связь между независимыми наблюдениями.",
+    "Подробное описание процедуры дано в приложении к статье.",
+]
+
+
+def test_russian_mixed_script_chunking_matches_baseline():
+    """A Han quotation must not switch a Russian paragraph to zh splitting."""
+    from translate_text import split_into_chunks
+
+    for language in ("ru", None):
+        chunks = split_into_chunks(
+            RU_MIXED_HAN_QUOTE, 165, source_language=language
+        )
+        assert chunks == RU_MIXED_CHUNKS, language
+        assert [len(chunk) for chunk in chunks] == [97, 135, 56]
+
+    cfg = pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    cfg["source_language"] = "ru"
+    for chunk in RU_MIXED_CHUNKS:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_foreign_language({"en": chunk}, cfg) is None
+
+
+def test_lingua_candidates_are_scoped_to_the_chinese_pipeline():
+    zh_cfg = _zh_cfg()
+    ru_cfg = pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    ru_cfg["source_language"] = "ru"
+
+    zh_candidates = pp.foreign_language_candidates(zh_cfg, "zh")
+    ru_candidates = pp.foreign_language_candidates(ru_cfg, "ru")
+    assert "Chinese" in zh_candidates and "Japanese" in zh_candidates
+    assert "Chinese" not in ru_candidates and "Japanese" not in ru_candidates
+    assert pp.foreign_language_allowed(ru_cfg, "ru") == ["Russian"]
+    assert set(pp.foreign_language_allowed(zh_cfg, "zh")) == {"Chinese", "Japanese"}
 
 
 # ----------------------------------------------------------------- prompts
