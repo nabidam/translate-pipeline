@@ -250,6 +250,37 @@ def _ingest_one_pdf(tmp_path, filename, text, fontname):
         return session.query(Document).one(), session.query(Chunk).count()
 
 
+def _ingest_pdf_chunk_texts(tmp_path, filename, text, fontname):
+    from chunk_cache import cache_path, load_chunk_texts
+    from models import Document
+    from pdf_ingester import PdfIngesterWorker
+
+    root = os.path.join(str(tmp_path), "pdfs")
+    os.makedirs(os.path.join(root, "Energy"))
+    _cjk_pdf(os.path.join(root, "Energy"), filename, text, fontname)
+    db = _FakeDB()
+    chunks_dir = os.path.join(str(tmp_path), "chunks")
+    worker = PdfIngesterWorker(
+        db,
+        {
+            "chunks_dir": chunks_dir,
+            "max_chars": 4000,
+            "split_workers": 1,
+            "source_language": "zh",
+        },
+        {
+            "input_root": root,
+            "min_chars_per_page": 100,
+            "domain_dirs": {"Energy": "Energy Engineering"},
+            "max_doc_kana_share": 0.20,
+        },
+    )
+    assert worker.ingest_new_pdfs(executor=_InlineExecutor()) == 1
+    with db.get_session() as session:
+        doc = session.query(Document).one()
+        return doc, next(iter(load_chunk_texts(cache_path(chunks_dir, doc.id)).values()))
+
+
 def test_short_japanese_pdf_quarantined_without_chunks(tmp_path):
     from models import DocumentStatus
 
@@ -367,6 +398,27 @@ def test_chinese_bibliography_entries_rejected():
         ), gap
         assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like", gap
 
+    # Without a publication-type marker, a year plus page range still counts,
+    # including when the evidence wraps onto the entry's continuation line.
+    page_only = [
+        "[1]张伟. 材料科学基础. 2版. 北京: 高等教育出版社, 2019, 12-45.",
+        "[2]李明. 结构分析方法. 北京: 科学出版社,\n2021, 33-51.",
+        "[3]王芳. 区域发展模式. 上海: 同济大学出版社, 2020, 7-19.",
+    ]
+    text = "\n".join(page_only)
+    assert source_gate_reason(text, _zh_cfg(), math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
+
+
+ZH_WRAPPED_CITATION_PROSE = (
+    "近年来科研人员通过多种实验方法研究材料结构与性能之间的关系，已有研究\n"
+    "[1]表明温度变化会显著影响测量结果。新发布的测量规范对环境作出明确要求，后续实验\n"
+    "[2]验证了这一结论并提出新的估算方法。这些改进减少了操作的随机误差，近期工作\n"
+    "[3]扩展了其适用范围，进一步提高了数据分析的准确性。"
+)
+
 
 def test_chinese_prose_with_citations_not_treated_as_references():
     cfg = _zh_cfg()
@@ -377,9 +429,73 @@ def test_chinese_prose_with_citations_not_treated_as_references():
         "近期工作\n[3]\n扩展了其适用范围。"
     )
     heading_sentence = "参考文献[1]指出该方法在高温下不稳定，需要进一步验证其适用范围。"
-    for text in (inline, spaced, line_broken, heading_sentence):
+    wrapped = ZH_WRAPPED_CITATION_PROSE
+    wrapped_spaced = wrapped.replace("]", "] ")
+    for text in (inline, spaced, line_broken, heading_sentence, wrapped, wrapped_spaced):
         assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
         assert pp.reject_references({"en": text}, cfg) is None
+
+
+def test_wrapped_citation_prose_survives_pdf_ingest(tmp_path):
+    """PDF line wrapping before a marker must not turn prose into a bibliography."""
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "wrapped.pdf", ZH_WRAPPED_CITATION_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_fullwidth_chinese_bibliography_rejected_at_gate_and_postprocess():
+    text = "\n".join(
+        f"［{n}］姓名{n}. 题名[J]. 期刊, 2023, 72({n}): {n}-{n + 9}."
+        for n in (1, 2, 3)
+    )
+    assert source_gate_reason(text, _zh_cfg(), math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 0
+    assert reasons.get("reference_like") == 1
+
+
+def test_reextract_uses_the_pipeline_splitter_language():
+    """Recovery must re-chunk with the same language the ingester used."""
+    from scripts import reextract_corrupt_doc as rec
+    from source_gate import en_dedup_hash
+    from translate_text import split_into_chunks
+
+    mixed = (
+        "Результаты измерений приведены ниже. Авторы цитируют первоначальный отчёт:\n"
+        "本实验分为三个阶段，首先制备不同厚度的材料样品并测量其质量与体积。\n"
+        "随后在受控条件下改变温度和压力，记录系统达到平衡时的各个测量参数。\n"
+        "通过独立重复实验检验数据的一致性，并与理论预测的变化趋势进行比较。\n"
+        "这些结果表明，所提出的模型能在不同条件下准确描述材料的力学行为。\n"
+        "最后讨论测量中不确定性的主要来源以及模型在其他条件下的适用范围。\n"
+        "Затем авторы сравнивают обе модели. Подробности приведены в приложении."
+    )
+    assert rec.split_language({"source_language": "ru"}) == "ru"
+    assert rec.split_language({}) == "en"
+    for max_chars in (165, 142):
+        recovered = split_into_chunks(
+            mixed, max_chars, rec.split_language({"source_language": "ru"})
+        )
+        ingested = split_into_chunks(mixed, max_chars, "ru")
+        script_detected = split_into_chunks(mixed, max_chars)
+        assert recovered == ingested
+        assert [en_dedup_hash(c) for c in recovered] == [
+            en_dedup_hash(c) for c in ingested
+        ]
+        # The pre-fix behavior (script detection) picked zh and moved split
+        # points; recovery must not reproduce that.
+        assert recovered != script_detected
+
 
 
 RU_MIXED_HAN_QUOTE = (
@@ -427,6 +543,32 @@ def test_lingua_candidates_are_scoped_to_the_chinese_pipeline():
     assert "Chinese" not in ru_candidates and "Japanese" not in ru_candidates
     assert pp.foreign_language_allowed(ru_cfg, "ru") == ["Russian"]
     assert set(pp.foreign_language_allowed(zh_cfg, "zh")) == {"Chinese", "Japanese"}
+
+
+def test_gate_without_languages_key_keeps_its_legacy_fallback():
+    """A custom gate config that omits `languages` must approve as it did on main.
+
+    The source gate's fallback never included Russian; postprocessing's did.
+    """
+    mixed = (
+        "Measurements were taken in the laboratory under controlled conditions. "
+        "Русский перевод приведён в приложении. Точность определения параметров "
+        "зависит от объёма выборки. Измеренные результаты согласуются с "
+        "теоретической моделью."
+    )
+    cfg = _en_cfg()
+    cfg["filters"]["foreign_language_filter"].pop("languages", None)
+
+    assert source_gate_reason(mixed, cfg, math_protection_enabled=False) is None
+    assert pp.reject_foreign_language({"en": mixed}, cfg) == "non_english_language"
+
+    # A zh gate without `languages` still gets the Chinese/Japanese candidates.
+    zh_cfg = _zh_cfg()
+    zh_cfg["filters"]["foreign_language_filter"].pop("languages", None)
+    zh_candidates = pp.foreign_language_candidates(
+        zh_cfg, "zh", default=pp.SOURCE_GATE_FOREIGN_LANGUAGE_BASELINE
+    )
+    assert "Chinese" in zh_candidates and "Japanese" in zh_candidates
 
 
 # ----------------------------------------------------------------- prompts

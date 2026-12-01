@@ -47,10 +47,22 @@ DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGN
 # reference list from a page of prose that happens to cite one.
 REFERENCE_ENTRY_RE = re.compile(
     r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F\u0401]"
-    r"|(?m:^[^\S\r\n]*\[\d{1,3}\][^\S\r\n]*[\u4E00-\u9FFF])"
     r"|(?m:^\s*\d{1,3}\.\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451])"
     r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451'\-]{1,25},?\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+)"
     r"|(?m:^)[A-Z\u0410-\u042F\u0401][A-Za-z\u0410-\u044F\u0401\u0451'\-]{1,20},\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+"
+)
+# A Chinese bibliography ENTRY starts a line with "[n]" then Han, and carries
+# bibliographic evidence: a GB/T 7714 publication-type marker ("[J]", "[M]",
+# "[EB/OL]", ...) or a year with volume/issue or page fields ("2023, 72(10):
+# 1-10"). The marker alone is not enough: PDF extraction wraps prose mid-line,
+# so ordinary text can start a line with "[1]表明…". Evidence may sit on a
+# continuation line of the same entry.
+_ZH_ENTRY_MARKER_RE = re.compile(r"^[^\S\r\n]*\[\d{1,3}\][^\S\r\n]*")
+_ZH_ENTRY_EVIDENCE_RE = re.compile(
+    r"\[[A-Z]{1,3}(?:/[A-Z]{1,3})?\]"
+    r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[(（]\d+[)）]"
+    r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[:：]\s*\d+"
+    r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[-–—]\s*\d+"
 )
 REFERENCE_HEADING_RE = re.compile(
     r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература|参考文献|引用文献|参考资料)\b",
@@ -403,14 +415,52 @@ def reject_artifacts(row, cfg):
     return None
 
 
+def _zh_reference_entry_count(text):
+    """Count line-start Chinese bibliography entries that carry entry evidence.
+
+    Width-folded (NFKC) so full-width markers (［１］, ［Ｊ］) match the ASCII
+    patterns. The fold is local to this count; en/ru text has no Han-initial
+    entries, so their count is unaffected.
+    """
+    folded = unicodedata.normalize("NFKC", text or "")
+    count = 0
+    in_entry = False
+    han_start = False
+    has_evidence = False
+
+    def close_entry():
+        nonlocal count
+        if in_entry and han_start and has_evidence:
+            count += 1
+
+    for line in folded.splitlines():
+        marker = _ZH_ENTRY_MARKER_RE.match(line)
+        if marker:
+            close_entry()
+            rest = line[marker.end():]
+            in_entry = True
+            han_start = bool(HAN_RE.match(rest))
+            has_evidence = bool(_ZH_ENTRY_EVIDENCE_RE.search(rest))
+        elif not line.strip():
+            close_entry()
+            in_entry = False
+        elif in_entry and not has_evidence:
+            # Continuation line of the entry in progress.
+            has_evidence = bool(_ZH_ENTRY_EVIDENCE_RE.search(line))
+    close_entry()
+    return count
+
+
 def reference_entry_count(text):
     """Count bibliography ENTRIES: "[12] A. Author" or a "Surname, I." line.
 
     Deliberately not a count of citation *mentions*. Review prose cites in
     every paragraph, so mentions cannot distinguish a page of physics from the
     reference list at its end; entry shape can. See `reject_references`.
+    Chinese line-start entries are counted separately because their evidence
+    test (marker or year/volume fields) is stricter than a bare "[n]" line.
     """
-    return len(REFERENCE_ENTRY_RE.findall(text))
+    return len(REFERENCE_ENTRY_RE.findall(text)) + _zh_reference_entry_count(text)
 
 
 def reject_references(row, cfg):
@@ -584,9 +634,18 @@ ZH_SOURCE_ALIASES = ("zh", "chinese", "zho", "cmn", "中文")
 # Pre-Chinese-support lingua candidate set. Chinese/Japanese are added only for
 # a zh pipeline (see foreign_language_candidates): with them enabled for every
 # pipeline, a Russian chunk quoting Han could be classified Chinese and rejected.
+# The two callers had different fallbacks before this feature; each passes its
+# own so a gate config that omits `languages` keeps its original verdict.
 FOREIGN_LANGUAGE_BASELINE = [
     "English",
     "Russian",
+    "French",
+    "German",
+    "Spanish",
+    "Italian",
+]
+SOURCE_GATE_FOREIGN_LANGUAGE_BASELINE = [
+    "English",
     "French",
     "German",
     "Spanish",
@@ -603,19 +662,20 @@ def source_language_of(cfg):
     ).strip().lower()
 
 
-def foreign_language_candidates(cfg, src_lang):
+def foreign_language_candidates(cfg, src_lang, default=None):
     """lingua candidate languages for this pipeline.
 
     The YAML list is the en/ru baseline; Chinese and Japanese are appended for a
     zh pipeline. Scoping them keeps a non-Chinese pipeline's detector identical
-    to the pre-Chinese-support one.
+    to the pre-Chinese-support one. ``default`` is the caller's legacy fallback
+    for a gate config without a ``languages`` key.
     """
     names = [
         str(name).strip()
         for name in cfg_get(
             cfg,
             "filters.foreign_language_filter.languages",
-            FOREIGN_LANGUAGE_BASELINE,
+            FOREIGN_LANGUAGE_BASELINE if default is None else default,
         )
     ]
     if src_lang in ZH_SOURCE_ALIASES:

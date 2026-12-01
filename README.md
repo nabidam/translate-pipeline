@@ -196,8 +196,12 @@ language / detected script).
   `max_fa_chars` (16000) give CJK pairs the extra room.
 - **TOC / bibliography**: the TOC index rule recognizes `……` leaders; a
   standalone Chinese heading (`参考文献`, `引用文献`, `参考资料`) is rejected
-  regardless of the word-count limit, and numbered entries (`[1]张伟…`, no space
-  after `]`) count toward the bibliography density thresholds.
+  regardless of the word-count limit. A Chinese entry counts toward the density
+  thresholds only when a line-start `[n]` marker is followed by Han **and** the
+  entry carries bibliographic evidence (a GB/T 7714 type marker such as `[J]` or
+  `[M]`, or a year with volume/page fields), so prose that wraps before a
+  citation marker stays eligible. Full-width markers (`［１］`, `［Ｊ］`) are
+  recognized at approval and postprocessing alike.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 

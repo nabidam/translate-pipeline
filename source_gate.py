@@ -351,7 +351,11 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
         if pp.word_count(en) >= min_words:
             src_lang = pp.source_language_of(cfg)
             detector = _get_detector(
-                pp.foreign_language_candidates(cfg, src_lang)
+                pp.foreign_language_candidates(
+                    cfg,
+                    src_lang,
+                    default=pp.SOURCE_GATE_FOREIGN_LANGUAGE_BASELINE,
+                )
             )
             if detector is not None:
                 min_conf = float(

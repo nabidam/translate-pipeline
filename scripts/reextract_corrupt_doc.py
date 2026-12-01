@@ -103,6 +103,17 @@ def load_gate_config(cfg: dict, gate_cfg_path: str) -> tuple[dict, bool]:
     return gate_config, math_enabled
 
 
+def split_language(cfg: dict) -> str:
+    """Splitter language: ``translate.source_language`` or the ingester's ``en``.
+
+    The ingester defaults an unset language to ``en`` (which keeps the legacy
+    per-paragraph English/Russian choice) and never lets script detection pick
+    the segmenter. Recovery must do the same or it re-chunks a Russian document
+    with the Chinese segmenter and rewrites the cache under different hashes.
+    """
+    return str(cfg.get("source_language", "") or "en").strip().lower()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Re-extract a corrupted document via the plain backend "
@@ -129,6 +140,8 @@ def main() -> None:
     source_cfg = full_cfg["source"]
     chunks_dir = cfg.get("chunks_dir", "translate_chunks")
     max_chars = cfg["max_chars"]
+    # Same language the ingester would pass; see split_language.
+    source_language = split_language(cfg)
     input_root = args.input_root or source_cfg["input_root"]
 
     gate_cfg_path = (
@@ -192,7 +205,7 @@ def main() -> None:
     fffd_after = repaired.count(FFFD)
     cyr_ratio = pp.char_ratio(pp.CYRILLIC_RE, repaired)
     explosion = glyph_explosion_ratio(repaired)
-    chunks = split_into_chunks(repaired, max_chars)
+    chunks = split_into_chunks(repaired, max_chars, source_language)
     passing = sum(
         1
         for c in chunks
