@@ -52,14 +52,21 @@ REFERENCE_ENTRY_RE = re.compile(
     r"|(?m:^)[A-Z\u0410-\u042F\u0401][A-Za-z\u0410-\u044F\u0401\u0451'\-]{1,20},\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+"
 )
 # A Chinese bibliography ENTRY starts a line with "[n]" then Han, and carries
-# bibliographic evidence: a GB/T 7714 publication-type marker ("[J]", "[M]",
-# "[EB/OL]", ...) or a year with volume/issue or page fields ("2023, 72(10):
-# 1-10"). The marker alone is not enough: PDF extraction wraps prose mid-line,
-# so ordinary text can start a line with "[1]表明…". Evidence may sit on a
-# continuation line of the same entry.
+# bibliographic evidence: a GB/T 7714 publication-type code used as a title
+# suffix ("题名[J]." / "题名[EB/OL].") or a year with volume/issue or page
+# fields ("2023, 72(10): 1-10"). Neither the marker alone nor any bracketed
+# token is enough: PDF extraction wraps prose mid-line, so ordinary text can
+# start a line with "[1]表明…" or name a matrix "[XYZ]". Evidence may span the
+# entry's continuation lines.
 _ZH_ENTRY_MARKER_RE = re.compile(r"^[^\S\r\n]*\[\d{1,3}\][^\S\r\n]*")
+# Real document-type codes (GB/T 7714-2015), optionally with a carrier suffix
+# ("[J/OL]", "[M/CD]"). A matrix name such as "[XYZ]" is deliberately not one.
+_ZH_PUBLICATION_TYPE = (
+    r"(?:DB|CP|EB|CM|DS|J|M|C|G|N|D|R|S|P|A|Z)"
+    r"(?:/(?:OL|CD|DK|MT))?"
+)
 _ZH_ENTRY_EVIDENCE_RE = re.compile(
-    r"\[[A-Z]{1,3}(?:/[A-Z]{1,3})?\]"
+    r"\[" + _ZH_PUBLICATION_TYPE + r"\][^\S\r\n]*[.．。]"
     r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[(（]\d+[)）]"
     r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[:：]\s*\d+"
     r"|(?:19|20)\d{2}\s*[,，]\s*\d+\s*[-–—]\s*\d+"
@@ -418,19 +425,26 @@ def reject_artifacts(row, cfg):
 def _zh_reference_entry_count(text):
     """Count line-start Chinese bibliography entries that carry entry evidence.
 
-    Width-folded (NFKC) so full-width markers (［１］, ［Ｊ］) match the ASCII
-    patterns. The fold is local to this count; en/ru text has no Han-initial
-    entries, so their count is unaffected.
+    Each candidate entry is its continuation lines joined with a space, so a
+    year or page range wrapped by PDF extraction still matches; the candidate
+    ends at the next "[n]" marker or a blank line, so evidence cannot leak into
+    a neighbouring entry. Width-folded (NFKC) so full-width markers (［１］,
+    ［Ｊ］) match the ASCII patterns. The fold is local to this count; en/ru
+    text has no Han-initial entries, so their count is unaffected.
     """
     folded = unicodedata.normalize("NFKC", text or "")
     count = 0
     in_entry = False
     han_start = False
-    has_evidence = False
+    entry_lines = []
 
     def close_entry():
         nonlocal count
-        if in_entry and han_start and has_evidence:
+        if (
+            in_entry
+            and han_start
+            and _ZH_ENTRY_EVIDENCE_RE.search(" ".join(entry_lines))
+        ):
             count += 1
 
     for line in folded.splitlines():
@@ -440,13 +454,13 @@ def _zh_reference_entry_count(text):
             rest = line[marker.end():]
             in_entry = True
             han_start = bool(HAN_RE.match(rest))
-            has_evidence = bool(_ZH_ENTRY_EVIDENCE_RE.search(rest))
+            entry_lines = [rest] if rest else []
         elif not line.strip():
             close_entry()
             in_entry = False
-        elif in_entry and not has_evidence:
-            # Continuation line of the entry in progress.
-            has_evidence = bool(_ZH_ENTRY_EVIDENCE_RE.search(line))
+            entry_lines = []
+        elif in_entry:
+            entry_lines.append(line.strip())
     close_entry()
     return count
 

@@ -411,6 +411,19 @@ def test_chinese_bibliography_entries_rejected():
     )
     assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
 
+    # Real GB/T 7714 type suffixes all count.
+    for type_code in ("J", "M", "EB/OL", "J/OL", "DB"):
+        text = "\n".join(
+            f"[{n}]姓名{n}. 题名[{type_code}]. 期刊, 2023, 72(10): {n}-{n + 9}."
+            for n in (1, 2, 3)
+        )
+        assert source_gate_reason(text, _zh_cfg(), math_protection_enabled=False) == (
+            "reference_like"
+        ), type_code
+        assert (
+            pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
+        ), type_code
+
 
 ZH_WRAPPED_CITATION_PROSE = (
     "近年来科研人员通过多种实验方法研究材料结构与性能之间的关系，已有研究\n"
@@ -463,6 +476,72 @@ def test_fullwidth_chinese_bibliography_rejected_at_gate_and_postprocess():
     )
     assert accepted == 0
     assert reasons.get("reference_like") == 1
+
+
+def test_split_year_bibliography_rejected_at_gate_and_postprocess():
+    """PDF wraps year and volume onto separate lines; the whole entry is evidence."""
+    text = (
+        "[1]张伟, 王明. 关于脉冲电磁场在多层介质中传播问题的实验研究. 物理学报, 2023,\n"
+        "72(10): 405-419.\n"
+        "[2]李明, 周楠. 金属材料内部微观结构变化对断裂韧性的影响分析. 科学通报, 2022,\n"
+        "67(5): 512-524.\n"
+        "[3]王芳, 郑华. 城市交通网络对区域人口分布和经济活动的影响研究. 地理研究, 2021,\n"
+        "40(8): 963-976."
+    )
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, _zh_cfg(), math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, _zh_cfg()) == "reference_like"
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 0
+    assert reasons.get("reference_like") == 1
+
+
+def test_entry_evidence_does_not_cross_an_entry_boundary():
+    text = (
+        "[1]张伟. 题名. 期刊,\n"
+        "[2]李明. 题名. 期刊,\n"
+        "[3]王芳. 题名. 期刊,\n"
+        "2023, 72(10): 405-419."
+    )
+    # Only the last entry inherits the year fields; the first two must not.
+    assert pp.reference_entry_count(text) == 1
+
+
+ZH_MATRIX_CITATION_PROSE = (
+    "为了比较三种离散算法的误差传播特征，我们依据不同的离散格式构造计算模型。已有研究\n"
+    "[1]通过系数矩阵[XYZ]确定了稳定条件，并利用边界条件推导出收敛速度。后续工作\n"
+    "[2]借助状态矩阵[PQR]验证了这些条件在非均匀网格上的适用性。近期文献\n"
+    "[3]利用传递矩阵[ABC]研究模型误差的累积过程，并讨论步长变化对结果的影响。"
+)
+
+
+def test_matrix_names_are_not_publication_type_evidence():
+    cfg = _zh_cfg()
+    text = ZH_MATRIX_CITATION_PROSE
+    assert pp.reference_entry_count(text) == 0
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+    assert pp.reject_references({"en": text}, cfg) is None
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 1
+    assert "reference_like" not in reasons
+
+
+def test_matrix_citation_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "matrix.pdf", ZH_MATRIX_CITATION_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
 
 
 def test_reextract_uses_the_pipeline_splitter_language():
