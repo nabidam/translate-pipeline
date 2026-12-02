@@ -121,14 +121,21 @@ _ZH_FULL_DATE = (
     r"(?:(?:19|20)\d{2}\s*[-–—/]\s*\d{1,2}\s*[-–—/]\s*\d{1,2}"
     r"|(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)"
 )
-# A publication date closes its field: an optional edition "(08)" followed by
-# end-of-field punctuation or the end of the entry. A prose date that runs into
-# a verb ("2021-03-15完成了…") does not close.
-_ZH_FIELD_CLOSE = r"(?:\s*[（(]\s*\d{1,3}\s*[)）])?\s*(?:[.。;；]|$)"
+# A publication date closes its field: an optional edition "(08)", "(A08)" or
+# "（第08版）" followed by end-of-field punctuation or the end of the entry. A
+# prose date that runs into a verb ("2021-03-15完成了…") does not close. A
+# comma closes a journal field when it introduces the attached DOI ("…12,
+# DOI: …"); the newspaper branch requires the entry itself to end at the close.
+_ZH_EDITION = (
+    r"(?:[（(]\s*(?:\d{1,3}|[A-Za-z]\d{1,3}|第\s*[A-Za-z0-9]{1,6}\s*版)\s*[)）]"
+    r"|第\s*[A-Za-z0-9]{1,6}\s*版)"
+)
+_ZH_FIELD_CLOSE = r"(?:\s*" + _ZH_EDITION + r")?\s*(?:[.。;；,，]|$)"
 # A newspaper field ("人民日报, 2021-03-15(08)." / "光明日报。2022年6月21日(05).").
 # Only [N] / [N/OL] entries may use it, and only when the masthead starts right
 # after the type suffix. Both hyphenated and Chinese date forms are accepted,
-# with either separator.
+# with either separator. The field must also close the entry: a prose label
+# ("校准日期，2021-03-15。…") that keeps running past the date is not one.
 _ZH_NEWSPAPER_FIELD_RE = re.compile(
     r"\s*"
     + _ZH_NEWSPAPER_NAME
@@ -138,11 +145,19 @@ _ZH_NEWSPAPER_FIELD_RE = re.compile(
 )
 # An online-first journal entry has a journal name and a full date but no
 # volume/issue ("工程力学, 2024-09-12. DOI: …", "J. Bridge Eng., 2024-09-12.").
-# A DOI or URL after the date must corroborate the field, so a loose date in
-# prose is not enough. Abbreviation periods and internal commas are allowed in
-# the name, but sentence punctuation is not.
+# A DOI or URL directly after the date's field close must corroborate the
+# field, so a loose date in prose is not enough. The name is a run of words:
+# a period is allowed only in abbreviation syntax ("J.", "Eng." — letter,
+# period, then space or the field separator), so it cannot absorb a sentence
+# full stop and cross into the next clause.
+_ZH_JOURNAL_WORD = r"[A-Za-z][A-Za-z0-9&'\-]*(?:\.(?=[\s,，]))?"
+_ZH_JOURNAL_NAME = (
+    r"(?:[\u4e00-\u9fff][\u4e00-\u9fff:：·\- ]{0,39}"
+    r"(?:\s+" + _ZH_JOURNAL_WORD + r"(?:\s+" + _ZH_JOURNAL_WORD + r"){0,12})?"
+    r"|" + _ZH_JOURNAL_WORD + r"(?:\s+" + _ZH_JOURNAL_WORD + r"){0,12})"
+)
 _ZH_JOURNAL_FIELD_RE = re.compile(
-    r"\s*[^\n。；;]{2,120}?[,，]\s*" + _ZH_FULL_DATE + _ZH_FIELD_CLOSE
+    r"\s*" + _ZH_JOURNAL_NAME + r"\s*[,，]\s*" + _ZH_FULL_DATE + _ZH_FIELD_CLOSE
 )
 _ZH_AUTHOR_DIGIT_RE = re.compile(r"\d")
 _ZH_AUTHOR_MAX_CHARS = 40
@@ -507,9 +522,10 @@ def _zh_type_suffix_evidence(entry):
     author field ending at the entry's first full stop and followed by one of
     those fields: a complete place/publisher pair, a name followed by a comma
     and a publication year, an access date, or a URL. A newspaper field
-    (masthead + full date) must be attached to ``[N]`` / ``[N/OL]``, and an
-    online-first journal field (name + full date) to ``[J]`` / ``[J/OL]`` with
-    a DOI or URL; elsewhere the same shape is prose.
+    (masthead + full date) must be attached to ``[N]`` / ``[N/OL]`` and close
+    the entry, and an online-first journal field (name + full date) to
+    ``[J]`` / ``[J/OL]`` with a DOI or URL starting directly after the date's
+    field close; elsewhere the same shape is prose.
     """
     suffix_matches = list(_ZH_TYPE_SUFFIX_RE.finditer(entry))
     if not suffix_matches:
@@ -531,15 +547,24 @@ def _zh_type_suffix_evidence(entry):
             return True
         field_type = match.group(1).split("/", 1)[0]
         if field_type == "N":
-            if _ZH_NEWSPAPER_FIELD_RE.match(entry, match.end()):
+            newspaper = _ZH_NEWSPAPER_FIELD_RE.match(entry, match.end())
+            # A masthead + full date is entry evidence only when it closes the
+            # entry: a prose label ("校准日期，2021-03-15。第一组试验…") keeps
+            # running past the date and is not a bibliography line.
+            if newspaper is not None and entry[newspaper.end():].strip() == "":
                 return True
         elif field_type == "J":
             journal = _ZH_JOURNAL_FIELD_RE.match(entry, match.end())
-            if journal and (
-                DOI_RE.search(entry[journal.end():])
-                or URL_RE.search(entry[journal.end():])
-            ):
-                return True
+            # The corroborating identifier must start directly after the
+            # field's date close ("…2024-09-12. DOI: …" / "…2024-09-12, DOI:
+            # …"): an identifier buried in a later sentence belongs to that
+            # sentence, not to the field. The anchored check also keeps the
+            # suffix loop linear instead of rescanning the entry's tail for
+            # every candidate.
+            if journal is not None:
+                tail = entry[journal.end():].lstrip()
+                if DOI_RE.match(tail) or URL_RE.match(tail):
+                    return True
     return False
 
 

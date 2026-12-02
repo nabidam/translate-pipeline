@@ -683,6 +683,40 @@ ZH_ABBREVIATED_JOURNAL_BIBLIOGRAPHY = (
     "[3]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
 )
 
+# Round 13: a lab date label after a [N] unit is not a newspaper masthead
+# when the sentence keeps running past the date.
+ZH_LAB_DATE_LABEL_PROSE = (
+    "为了追溯载荷测量的配置与记录，本文核对了三份早期实验报告。前人工作\n"
+    "[1]建立了校准模型。输出变量为作用力[N]。校准日期，2021-03-15。第一组试验在恒温环境下进行，后续研究\n"
+    "[2]更新了网格配置。图中纵轴表示纵向载荷[N]。复测日期，2022年6月21日。第二组试验采用相同流程，近期工作\n"
+    "[3]分析了支座受力。仿真直接输出支座反力[N]。归档日期，2023-09-27。第三组试验使用同一组标样。"
+)
+
+# Round 13: the journal field must not cross a sentence boundary into an
+# unrelated data DOI; only the two real [1]/[2] entries count.
+ZH_JOURNAL_CROSS_SENTENCE_PROSE = (
+    "为比较隔振装置的能量损失，我们采用已有研究的试验方法。文献\n"
+    "[33]建立了校准模型。纵轴表示能量[J]。 Preload remained constant. "
+    "Load case A, 2024-09-12. 原始波形已另行公开，数据编号为 DOI: 10.5281/zenodo.11111111。\n"
+    "[1]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[2]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131。"
+)
+
+# Round 13: lettered and 第…版 newspaper editions.
+ZH_LETTERED_EDITION_BIBLIOGRAPHY = (
+    "[1]张伟. 优化城市公共交通网络提升通勤效率[N]. 新京报, 2021-03-15(A08).\n"
+    "[2]赵敏. 科学规划助力可持续城市交通体系建设[N]. 光明日报, 2022年6月21日(05).\n"
+    "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报, 2023-09-27(07)."
+)
+
+# Round 13: a comma after the date introduces the attached DOI.
+ZH_JOURNAL_COMMA_DOI_BIBLIOGRAPHY = (
+    "[1]张伟, 李明. 基于多源观测数据融合的桥梁结构状态识别方法[J/OL]. 工程力学, "
+    "2024-09-12, DOI: 10.6052/j.issn.1000-4750.2024.09.012.\n"
+    "[2]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[3]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
+)
+
 ZH_ASCII_BIBLIOGRAPHY = (
     "[1]张伟, 李聪. 结构动力分析基础与工程案例[M]. 北京: 科学出版社, 2019.\n"
     "[2]王丽. 有限元离散模型的时域求解方法研究[D]. 南京: 东南大学, 2022.\n"
@@ -1267,6 +1301,124 @@ def test_abbreviated_journal_rejected_through_pdf_ingest(tmp_path):
         assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
 
 
+def test_lab_date_label_after_newton_unit_is_not_newspaper_evidence():
+    cfg = _zh_cfg()
+    text = ZH_LAB_DATE_LABEL_PROSE
+    # [N] is the force unit; each labelled date keeps running into prose, so
+    # none of the three candidates carries entry evidence.
+    assert pp.reference_entry_count(text) == 0
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+    assert pp.reject_references({"en": text}, cfg) is None
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 1
+    assert "reference_like" not in reasons
+
+
+def test_lab_date_label_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "lab-date-label.pdf", ZH_LAB_DATE_LABEL_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_closed_lab_date_field_still_counts():
+    cfg = _zh_cfg()
+    # The masthead + full date only needs to close the entry; a genuine entry
+    # that ends exactly at the labelled date still counts.
+    text = (
+        "[1]张伟. 载荷测量配置与记录核对[N]. 实验简报, 2021-03-15。\n"
+        "[2]赵敏. 网格配置更新说明[N]. 学报快讯, 2022-06-21。\n"
+        "[3]王芳. 支座受力分析摘要[N]. 工程通讯, 2023-09-27。"
+    )
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+
+
+def test_journal_field_crossing_a_sentence_is_not_evidence():
+    cfg = _zh_cfg()
+    text = ZH_JOURNAL_CROSS_SENTENCE_PROSE
+    # [33] is body prose: its "field" ends at the date, and the DOI belongs to
+    # the later data sentence, so only the two real entries count.
+    assert pp.reference_entry_count(text) == 2
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+    assert pp.reject_references({"en": text}, cfg) is None
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 1
+    assert "reference_like" not in reasons
+
+
+def test_journal_cross_sentence_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "journal-cross-sentence.pdf",
+        ZH_JOURNAL_CROSS_SENTENCE_PROSE,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_lettered_newspaper_editions_rejected():
+    cfg = _zh_cfg()
+    text = ZH_LETTERED_EDITION_BIBLIOGRAPHY
+    for variant in (text, text.replace("(A08)", "（第08版）")):
+        assert pp.reference_entry_count(variant) == 3
+        assert source_gate_reason(variant, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": variant}, cfg) == "reference_like"
+
+
+def test_lettered_newspaper_editions_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "lettered-edition.pdf",
+        ZH_LETTERED_EDITION_BIBLIOGRAPHY,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_journal_comma_doil_full_date_rejected():
+    cfg = _zh_cfg()
+    text = ZH_JOURNAL_COMMA_DOI_BIBLIOGRAPHY
+    # A comma after the date closes the field when it introduces the attached
+    # DOI.
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 0
+    assert reasons.get("reference_like") == 1
+
+
 def test_ideographic_and_ascii_bibliographies_behave_the_same():
     cfg = _zh_cfg()
     assert pp.reference_entry_count(ZH_ASCII_BIBLIOGRAPHY) == 3
@@ -1306,6 +1458,22 @@ def test_repeated_type_suffixes_do_not_rescan_the_entry():
     # old code searched the whole remaining string for each one. The bounded
     # window keeps this linear; at 8k chars the quadratic version took ~0.3 s.
     unit = "阻尼项记为矩阵[C]。质量项记为矩阵[M]。"
+    text = ("[1]给出对称模型。" + unit * 400)[:8000]
+    assert len(text) == 8000
+    start = time.perf_counter()
+    assert pp.reference_entry_count(text) == 0
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.25, f"reference_entry_count took {elapsed:.3f}s"
+
+
+def test_repeated_journal_date_fields_do_not_rescan_the_entry():
+    import time
+
+    # Every [J] field carries a full date but no DOI, so the old code searched
+    # the rest of the entry for an identifier per candidate (quadratic: ~47 ms
+    # at 8k chars). The DOI check is anchored at the field's date close, so
+    # each candidate does constant extra work.
+    unit = "测量输出能量[J]。 Phase A, 2024-09-12。"
     text = ("[1]给出对称模型。" + unit * 400)[:8000]
     assert len(text) == 8000
     start = time.perf_counter()

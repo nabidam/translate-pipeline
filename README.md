@@ -212,10 +212,17 @@ language / detected script).
   also a verb (`尚未正式出版。`). A publication year must end its field
   (`2023,`, `2020.`, `2021年。`), so a measurement date such as `2021年3月15日`
   is not evidence. Newspaper name/date fields accept a comma or a full stop
-  separator. Both `.` and `。` delimiters and wrapped dates are accepted, and the
-  whole entry is scanned once for fields, so long journal names and repeated
-  suffixes keep the check near-linear. Full-width markers (`［１］`, `［Ｊ］`) are
-  recognized at approval and postprocessing alike.
+  separator and an optional edition after the date (`(08)`, `(A08)`,
+  `（第08版）`), with both `.` and `。` delimiters and wrapped dates. The
+  masthead+date field must close the entry: a prose label that keeps running
+  past the date (`校准日期，2021-03-15。第一组试验…`) is not evidence. An
+  online-first journal field (name + full date after `[J]`) needs the DOI or URL
+  to start directly after the date's close (period or comma), and periods in the
+  name are limited to abbreviation syntax (`J. Bridge Eng.`), so the field cannot
+  cross a sentence boundary into an unrelated DOI. Each entry is scanned once
+  for fields, so long journal names and repeated suffixes keep the check
+  near-linear. Full-width markers (`［１］`, `［Ｊ］`) are recognized at
+  approval and postprocessing alike.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 
