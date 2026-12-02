@@ -717,6 +717,44 @@ ZH_JOURNAL_COMMA_DOI_BIBLIOGRAPHY = (
     "[3]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
 )
 
+# Round 14: an English sentence period after a lowercase word must not read as
+# a journal abbreviation and swallow the next clause up to the data DOI.
+ZH_JOURNAL_SENTENCE_PERIOD_PROSE = (
+    "为比较隔振装置的能量损失，我们采用已有研究的试验方法。文献\n"
+    "[33]建立了校准模型。纵轴表示能量[J]。 Preload remained constant. "
+    "Load case A, 2024-09-12, DOI: 10.5281/zenodo.11111111。\n"
+    "[1]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[2]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131。"
+)
+
+# Round 14: real journal titles carry punctuation (a colon, an internal comma,
+# or a standalone "&") that the name grammar must accept.
+ZH_PUNCTUATED_JOURNAL_NAMES = (
+    "Transportation Research Part C: Emerging Technologies",
+    "Earth, Planets and Space",
+    "Materials & Design",
+)
+ZH_PUNCTUATED_JOURNAL_BIBLIOGRAPHY = (
+    "[1]张伟, 李明. 基于多源观测数据融合的桥梁结构状态识别方法[J/OL]. {name}, "
+    "2024-09-12. DOI: 10.6052/j.issn.1000-4750.2024.09.012.\n"
+    "[2]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[3]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
+)
+
+# Round 14: a newspaper entry may end in structured trailing metadata: an
+# attached www. URL or a language note after the date/edition field.
+ZH_ONLINE_NEWSPAPER_URL_BIBLIOGRAPHY = (
+    "[1]张伟. 优化城市公共交通网络提升通勤效率[N/OL]. 新京报, 2021-03-15(08). "
+    "www.bjnews.com.cn/detail/1615770000.html.\n"
+    "[2]赵敏. 科学规划助力可持续城市交通体系建设[N]. 光明日报, 2022年6月21日(05).\n"
+    "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报, 2023-09-27(07)."
+)
+ZH_ONLINE_NEWSPAPER_LANGUAGE_NOTE_BIBLIOGRAPHY = (
+    "[1]张伟. 优化城市公共交通网络提升通勤效率[N]. 新京报, 2021-03-15(08). (in Chinese).\n"
+    "[2]赵敏. 科学规划助力可持续城市交通体系建设[N]. 光明日报, 2022年6月21日(05).\n"
+    "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报, 2023-09-27(07)."
+)
+
 ZH_ASCII_BIBLIOGRAPHY = (
     "[1]张伟, 李聪. 结构动力分析基础与工程案例[M]. 北京: 科学出版社, 2019.\n"
     "[2]王丽. 有限元离散模型的时域求解方法研究[D]. 南京: 东南大学, 2022.\n"
@@ -1419,6 +1457,109 @@ def test_journal_comma_doil_full_date_rejected():
     assert reasons.get("reference_like") == 1
 
 
+def test_journal_field_does_not_cross_a_sentence_period():
+    cfg = _zh_cfg()
+    text = ZH_JOURNAL_SENTENCE_PERIOD_PROSE
+    # The period after the lowercase word "constant" is a sentence full stop,
+    # not a journal abbreviation: the data DOI belongs to the later sentence,
+    # so only the two real entries count.
+    assert pp.reference_entry_count(text) == 2
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+    assert pp.reject_references({"en": text}, cfg) is None
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 1
+    assert "reference_like" not in reasons
+
+
+def test_journal_sentence_period_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "journal-sentence-period.pdf",
+        ZH_JOURNAL_SENTENCE_PERIOD_PROSE,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_journal_titles_with_punctuation_are_rejected():
+    cfg = _zh_cfg()
+    for name in ZH_PUNCTUATED_JOURNAL_NAMES:
+        text = ZH_PUNCTUATED_JOURNAL_BIBLIOGRAPHY.format(name=name)
+        assert pp.reference_entry_count(text) == 3, name
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        ), name
+        assert pp.reject_references({"en": text}, cfg) == "reference_like", name
+        accepted, reasons = _run_pp(
+            [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+        )
+        assert accepted == 0, name
+        assert reasons.get("reference_like") == 1, name
+
+
+def test_punctuated_journal_title_rejected_through_pdf_ingest(tmp_path):
+    text = ZH_PUNCTUATED_JOURNAL_BIBLIOGRAPHY.format(
+        name=ZH_PUNCTUATED_JOURNAL_NAMES[0]
+    )
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "punctuated-journal.pdf", text, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_newspaper_trailing_url_and_language_note_are_rejected():
+    cfg = _zh_cfg()
+    variants = (
+        ZH_ONLINE_NEWSPAPER_URL_BIBLIOGRAPHY,
+        ZH_ONLINE_NEWSPAPER_URL_BIBLIOGRAPHY.replace(
+            " www.", " https://www."
+        ),
+        ZH_ONLINE_NEWSPAPER_LANGUAGE_NOTE_BIBLIOGRAPHY,
+    )
+    for text in variants:
+        assert pp.reference_entry_count(text) == 3
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": text}, cfg) == "reference_like"
+        accepted, reasons = _run_pp(
+            [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+        )
+        assert accepted == 0
+        assert reasons.get("reference_like") == 1
+
+
+def test_newspaper_trailing_url_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "online-newspaper.pdf",
+        ZH_ONLINE_NEWSPAPER_URL_BIBLIOGRAPHY,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
 def test_ideographic_and_ascii_bibliographies_behave_the_same():
     cfg = _zh_cfg()
     assert pp.reference_entry_count(ZH_ASCII_BIBLIOGRAPHY) == 3
@@ -1480,6 +1621,72 @@ def test_repeated_journal_date_fields_do_not_rescan_the_entry():
     assert pp.reference_entry_count(text) == 0
     elapsed = time.perf_counter() - start
     assert elapsed < 0.25, f"reference_entry_count took {elapsed:.3f}s"
+
+
+def _fastest_reference_count(text, repeats=3):
+    import time
+
+    best = float("inf")
+    for _ in range(repeats):
+        start = time.perf_counter()
+        assert pp.reference_entry_count(text) == 0
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def test_repeated_fields_grow_linearly_with_input_size():
+    # The pre-round-13 suffix loop searched the entry tail per candidate, so 4x
+    # the input meant ~16x the work. Offset checks make the cost track input
+    # length; a threshold between linear (4x) and quadratic (16x) fails it.
+    probes = (
+        "测量输出能量[J]。 Phase A, 2024-09-12。",
+        "输出变量为作用力[N]。校准日期，2021-03-15。",
+    )
+    for unit in probes:
+        def build(size):
+            return ("[1]给出对称模型。" + unit * (size // len(unit) + 1))[:size]
+
+        small = _fastest_reference_count(build(4000))
+        large = _fastest_reference_count(build(16000))
+        growth = large / max(small, 1e-6)
+        assert growth < 12, (
+            f"{unit!r}: 4x input grew cost {growth:.1f}x "
+            f"({small * 1000:.2f} ms -> {large * 1000:.2f} ms)"
+        )
+
+
+class _SlicedText(str):
+    """A str that records how many characters slicing copies."""
+
+    def __new__(cls, value):
+        instance = super().__new__(cls, value)
+        instance.sliced = 0
+        return instance
+
+    def __getitem__(self, key):
+        result = super().__getitem__(key)
+        if isinstance(key, slice):
+            self.sliced += len(result)
+        return result
+
+
+def test_suffix_evidence_does_not_copy_entry_tails():
+    # The round-14 code still sliced `entry[match.end():]` per candidate, so
+    # copied volume grew quadratically (1.0M chars at 8k). Bounded slices only
+    # (the author window) keep the copied volume proportional to input size.
+    probes = (
+        "测量输出能量[J]。 Phase A, 2024-09-12。",
+        "输出变量为作用力[N]。校准日期，2021-03-15。",
+    )
+    for unit in probes:
+        for size in (2000, 4000, 8000, 16000):
+            text = ("[1]给出对称模型。" + unit * (size // len(unit) + 1))[:size]
+            probe = _SlicedText(text)
+            assert pp._zh_type_suffix_evidence(probe) is False
+            assert probe.sliced < 8 * len(text), (
+                f"{unit!r} at {size}: copied {probe.sliced} chars for "
+                f"{len(text)} input chars"
+            )
 
 
 def test_reextract_uses_the_pipeline_splitter_language():

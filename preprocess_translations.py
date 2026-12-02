@@ -143,18 +143,38 @@ _ZH_NEWSPAPER_FIELD_RE = re.compile(
     + _ZH_FULL_DATE
     + _ZH_FIELD_CLOSE
 )
+# Metadata that may legitimately trail a newspaper field and still end the
+# entry: an attached URL ("www.bjnews.com.cn/…", "https://…") or a language
+# note ("(in Chinese)."). Prose that keeps running after the date is not one,
+# so the entry-end check in _zh_type_suffix_evidence still applies.
+_ZH_NEWSPAPER_TRAILER_RE = re.compile(
+    r"\s*(?:(?:https?://|www\.)[^\s,，;；。]+|\([^()]{0,40}\)|[.。;；,，])*"
+)
+# Entry end and leading whitespace are checked by offset, so no candidate
+# copies the entry's remaining text (keeps the suffix scan near-linear).
+_ZH_ENTRY_END_RE = re.compile(r"\s*\Z")
+_ZH_LEADING_SPACE_RE = re.compile(r"\s*")
 # An online-first journal entry has a journal name and a full date but no
 # volume/issue ("工程力学, 2024-09-12. DOI: …", "J. Bridge Eng., 2024-09-12.").
 # A DOI or URL directly after the date's field close must corroborate the
-# field, so a loose date in prose is not enough. The name is a run of words:
-# a period is allowed only in abbreviation syntax ("J.", "Eng." — letter,
-# period, then space or the field separator), so it cannot absorb a sentence
-# full stop and cross into the next clause.
-_ZH_JOURNAL_WORD = r"[A-Za-z][A-Za-z0-9&'\-]*(?:\.(?=[\s,，]))?"
+# field, so a loose date in prose is not enough. A Latin journal title is a run
+# of words that may carry title punctuation: a colon, an internal comma, or a
+# standalone "&" ("Transportation Research Part C: Emerging Technologies",
+# "Earth, Planets and Space", "Materials & Design").
+# A period is an abbreviation marker only on a short capitalized token that is
+# followed by another capitalized word or the field separator ("J. Bridge
+# Eng.,"), so a sentence full stop after a lowercase prose word ("constant.")
+# cannot absorb the next clause into the journal name.
+_ZH_JOURNAL_ABBREV_WORD = r"[A-Z](?:[A-Za-z]{1,4})?\.(?=\s+[A-Z]|[,，:：])"
+_ZH_JOURNAL_PLAIN_WORD = r"[A-Za-z&][A-Za-z0-9&'\-]*"
+_ZH_JOURNAL_WORD = (
+    r"(?:" + _ZH_JOURNAL_ABBREV_WORD + r"|" + _ZH_JOURNAL_PLAIN_WORD + r")"
+)
+_ZH_JOURNAL_SEP = r"(?:\s+|[,，:：]\s*)"
 _ZH_JOURNAL_NAME = (
     r"(?:[\u4e00-\u9fff][\u4e00-\u9fff:：·\- ]{0,39}"
-    r"(?:\s+" + _ZH_JOURNAL_WORD + r"(?:\s+" + _ZH_JOURNAL_WORD + r"){0,12})?"
-    r"|" + _ZH_JOURNAL_WORD + r"(?:\s+" + _ZH_JOURNAL_WORD + r"){0,12})"
+    r"(?:\s+" + _ZH_JOURNAL_WORD + r"(?:" + _ZH_JOURNAL_SEP + _ZH_JOURNAL_WORD + r"){0,12})?"
+    r"|" + _ZH_JOURNAL_WORD + r"(?:" + _ZH_JOURNAL_SEP + _ZH_JOURNAL_WORD + r"){0,12})"
 )
 _ZH_JOURNAL_FIELD_RE = re.compile(
     r"\s*" + _ZH_JOURNAL_NAME + r"\s*[,，]\s*" + _ZH_FULL_DATE + _ZH_FIELD_CLOSE
@@ -549,21 +569,23 @@ def _zh_type_suffix_evidence(entry):
         if field_type == "N":
             newspaper = _ZH_NEWSPAPER_FIELD_RE.match(entry, match.end())
             # A masthead + full date is entry evidence only when it closes the
-            # entry: a prose label ("校准日期，2021-03-15。第一组试验…") keeps
-            # running past the date and is not a bibliography line.
-            if newspaper is not None and entry[newspaper.end():].strip() == "":
-                return True
+            # entry, allowing just structured trailing metadata (an attached
+            # URL or a language note). A prose label ("校准日期，2021-03-15。
+            # 第一组试验…") keeps running past the date and is not one.
+            if newspaper is not None:
+                trailer = _ZH_NEWSPAPER_TRAILER_RE.match(entry, newspaper.end())
+                if _ZH_ENTRY_END_RE.match(entry, trailer.end()):
+                    return True
         elif field_type == "J":
             journal = _ZH_JOURNAL_FIELD_RE.match(entry, match.end())
             # The corroborating identifier must start directly after the
             # field's date close ("…2024-09-12. DOI: …" / "…2024-09-12, DOI:
             # …"): an identifier buried in a later sentence belongs to that
-            # sentence, not to the field. The anchored check also keeps the
-            # suffix loop linear instead of rescanning the entry's tail for
-            # every candidate.
+            # sentence, not to the field. Offset matching keeps the suffix
+            # loop linear: no candidate copies the entry's remaining text.
             if journal is not None:
-                tail = entry[journal.end():].lstrip()
-                if DOI_RE.match(tail) or URL_RE.match(tail):
+                tail_start = _ZH_LEADING_SPACE_RE.match(entry, journal.end()).end()
+                if DOI_RE.match(entry, tail_start) or URL_RE.match(entry, tail_start):
                     return True
     return False
 

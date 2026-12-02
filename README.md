@@ -215,14 +215,18 @@ language / detected script).
   separator and an optional edition after the date (`(08)`, `(A08)`,
   `（第08版）`), with both `.` and `。` delimiters and wrapped dates. The
   masthead+date field must close the entry: a prose label that keeps running
-  past the date (`校准日期，2021-03-15。第一组试验…`) is not evidence. An
-  online-first journal field (name + full date after `[J]`) needs the DOI or URL
-  to start directly after the date's close (period or comma), and periods in the
-  name are limited to abbreviation syntax (`J. Bridge Eng.`), so the field cannot
-  cross a sentence boundary into an unrelated DOI. Each entry is scanned once
-  for fields, so long journal names and repeated suffixes keep the check
-  near-linear. Full-width markers (`［１］`, `［Ｊ］`) are recognized at
-  approval and postprocessing alike.
+  past the date (`校准日期，2021-03-15。第一组试验…`) is not evidence, while an
+  attached URL (`www.bjnews.com.cn/…`, `https://…`) or a language note
+  (`(in Chinese).`) after the date/edition still counts. An online-first
+  journal field (name + full date after `[J]`) needs the DOI or URL to start
+  directly after the date's close (period or comma). Latin journal titles keep
+  title punctuation (a colon, an internal comma, a standalone `&`:
+  `Transportation Research Part C: Emerging Technologies`, `Earth, Planets and
+  Space`, `Materials & Design`), and a period is an abbreviation marker only on
+  a short capitalized token (`J.`, `Eng.`), so a sentence full stop such as
+  `constant. Load case A` cannot drag the next clause into the field. Entry-end
+  and identifier checks use match offsets rather than tail slices, so long
+  entries and repeated fields keep the check near-linear.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 
