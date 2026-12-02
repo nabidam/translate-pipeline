@@ -108,16 +108,37 @@ _ZH_ENTRY_FIELD_RE = re.compile(
     r"|\[\s*\d{4}\s*[-/年]\s*\d{1,2}"
     r"|https?://"
 )
+# A newspaper name: a Chinese masthead ending in 报/報 (excluding report/bulletin
+# words such as 报告/简报/通报), or a Latin/mixed-script masthead ("The New York
+# Times", "China Daily"). Prose before a date is not a masthead.
+_ZH_NEWSPAPER_NAME = (
+    r"(?:[\u4e00-\u9fff]{1,12}(?<![告简簡通汇匯])[报報]"
+    r"(?:\s+[A-Za-z][A-Za-z0-9.'’\-]*)*"
+    r"|[A-Za-z][A-Za-z0-9\u4e00-\u9fff&.'’\-]*"
+    r"(?:\s+[A-Za-z0-9\u4e00-\u9fff&.'’\-]+){0,6})"
+)
+_ZH_FULL_DATE = (
+    r"(?:(?:19|20)\d{2}\s*[-–—/]\s*\d{1,2}\s*[-–—/]\s*\d{1,2}"
+    r"|(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)"
+)
 # A newspaper field ("人民日报, 2021-03-15(08)." / "光明日报。2022年6月21日(05).").
-# Only [N] / [N/OL] entries may use it: a full publication date also appears in
-# prose ("…进行。2021-03-15完成了重复测量", "…误差，2021年3月15日完成…"),
-# where the separator ends a sentence rather than a newspaper field. Both
-# hyphenated and Chinese date forms are accepted, with either separator.
+# Only [N] / [N/OL] entries may use it, and only when the masthead starts right
+# after the type suffix: a full publication date also appears in prose
+# ("…作用力[N]。第一组试验…。2021-03-15完成了…"), where a sentence ends before
+# the date. Both hyphenated and Chinese date forms are accepted, with either
+# separator.
 _ZH_NEWSPAPER_FIELD_RE = re.compile(
-    r"[\u4e00-\u9fff]{2,12}\s*[,，.。;；、]\s*(?:"
-    r"(?:19|20)\d{2}\s*[-–—/]\s*\d{1,2}\s*[-–—/]\s*\d{1,2}"
-    r"|(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日"
-    r")"
+    _ZH_NEWSPAPER_NAME
+    + r"\s*[,，.。;；、]\s*"
+    + _ZH_FULL_DATE
+)
+# An online-first journal entry has a journal name and a full date but no
+# volume/issue ("工程力学, 2024-09-12. DOI: …"). A DOI or URL must corroborate
+# the field, so a loose date in prose is not enough. The name may contain
+# commas (a Latin journal title with a "Part C:" section) but not sentence
+# punctuation.
+_ZH_JOURNAL_FIELD_RE = re.compile(
+    r"[^\n。．.;；]{2,120}?[,，]\s*" + _ZH_FULL_DATE
 )
 _ZH_AUTHOR_DIGIT_RE = re.compile(r"\d")
 _ZH_AUTHOR_MAX_CHARS = 40
@@ -472,6 +493,16 @@ def reject_artifacts(row, cfg):
     return None
 
 
+def _zh_field_attached(entry, suffix_end, field_start):
+    """True when a structured field starts directly after the type suffix.
+
+    Only whitespace may separate them. A publication field follows the title's
+    ``[N].`` / ``[J/OL].``; a date in a later sentence does not.
+    """
+    gap = entry[suffix_end:field_start]
+    return len(gap) <= 4 and not gap.strip()
+
+
 def _zh_type_suffix_evidence(entry):
     """True when a type code in the entry sits in real citation context.
 
@@ -481,18 +512,30 @@ def _zh_type_suffix_evidence(entry):
     Each ``[CODE].`` (or ``[CODE]。``) must then be preceded by a plausible
     author field ending at the entry's first full stop and followed by one of
     those fields: a complete place/publisher pair, a name followed by a comma
-    and a publication year, an access date, or a URL. Newspaper name/date
-    fields (comma or full stop, hyphenated or Chinese date) are accepted only
-    after ``[N]`` / ``[N/OL]`` -- elsewhere the same shape is prose.
+    and a publication year, an access date, or a URL. A newspaper field
+    (masthead + full date) must be attached to ``[N]`` / ``[N/OL]``, and an
+    online-first journal field (name + full date) to ``[J]`` / ``[J/OL]`` with
+    a DOI or URL; elsewhere the same shape is prose.
     """
     suffix_matches = list(_ZH_TYPE_SUFFIX_RE.finditer(entry))
     if not suffix_matches:
         return False
+    suffix_types = {m.group(1).split("/", 1)[0] for m in suffix_matches}
     field_positions = [m.start() for m in _ZH_ENTRY_FIELD_RE.finditer(entry)]
-    newspaper_positions = [
-        m.start() for m in _ZH_NEWSPAPER_FIELD_RE.finditer(entry)
-    ]
-    if not field_positions and not newspaper_positions:
+    newspaper_positions = (
+        [m.start() for m in _ZH_NEWSPAPER_FIELD_RE.finditer(entry)]
+        if "N" in suffix_types
+        else []
+    )
+    journal_corroborated = "J" in suffix_types and bool(
+        DOI_RE.search(entry) or URL_RE.search(entry)
+    )
+    journal_positions = (
+        [m.start() for m in _ZH_JOURNAL_FIELD_RE.finditer(entry)]
+        if journal_corroborated
+        else []
+    )
+    if not field_positions and not newspaper_positions and not journal_positions:
         return False
     for match in suffix_matches:
         head = entry[: min(match.start(), _ZH_AUTHOR_MAX_CHARS + 2)]
@@ -508,11 +551,19 @@ def _zh_type_suffix_evidence(entry):
             continue
         if bisect_left(field_positions, match.end()) < len(field_positions):
             return True
-        if match.group(1).split("/", 1)[0] == "N" and (
-            bisect_left(newspaper_positions, match.end())
-            < len(newspaper_positions)
-        ):
-            return True
+        field_type = match.group(1).split("/", 1)[0]
+        if field_type == "N":
+            idx = bisect_left(newspaper_positions, match.end())
+            if idx < len(newspaper_positions) and _zh_field_attached(
+                entry, match.end(), newspaper_positions[idx]
+            ):
+                return True
+        elif field_type == "J" and journal_corroborated:
+            idx = bisect_left(journal_positions, match.end())
+            if idx < len(journal_positions) and _zh_field_attached(
+                entry, match.end(), journal_positions[idx]
+            ):
+                return True
     return False
 
 

@@ -635,6 +635,29 @@ ZH_PUBLISHER_FIELD_PROSE = (
     "[3]改进了转换算法。旋转项写为矩阵[R]。文档说明：该报告将由项目组出版，2023年9月27日公布了目录。"
 )
 
+# Round 11: [N] is the unit for newtons in this engineering prose.
+ZH_NEWTON_UNIT_DATE_PROSE = (
+    "为了比较轨道车辆的动力性能，我们重新核对了三份研究的力学模型。已有研究\n"
+    "[1]建立了校准模型。输出变量为作用力[N]。第一组试验在恒温环境下进行。2021-03-15完成了重复测量，后续研究\n"
+    "[2]更新了网格配置。图中纵轴表示纵向载荷[N]。第二组试验采用相同流程。2022-06-21核对了记录，近期工作\n"
+    "[3]分析了支座受力。仿真直接输出支座反力[N]。第三组结果与模型预测一致。2023-09-27公开了原始数据。"
+)
+
+# Round 11: online-first journal entry (journal name, full date, DOI).
+ZH_ONLINE_FIRST_JOURNAL_BIBLIOGRAPHY = (
+    "[1]张伟, 李明. 基于多源观测数据融合的桥梁结构状态识别方法[J/OL]. 工程力学, "
+    "2024-09-12. DOI: 10.6052/j.issn.1000-4750.2024.09.012.\n"
+    "[2]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[3]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
+)
+
+# Round 11: a Latin-script masthead in an otherwise Chinese entry.
+ZH_LATIN_NEWSPAPER_BIBLIOGRAPHY = (
+    "[1]艾米·哈蒙. 优化城市公共交通网络提升通勤效率[N]. The New York Times, 2021-03-15(08).\n"
+    "[2]赵敏. 科学规划助力可持续城市交通体系建设[N]. 光明日报, 2022-06-21(05).\n"
+    "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报, 2023-09-27(07)."
+)
+
 ZH_ASCII_BIBLIOGRAPHY = (
     "[1]张伟, 李聪. 结构动力分析基础与工程案例[M]. 北京: 科学出版社, 2019.\n"
     "[2]王丽. 有限元离散模型的时域求解方法研究[D]. 南京: 东南大学, 2022.\n"
@@ -1000,6 +1023,108 @@ def test_newspaper_chinese_dates_rejected_through_pdf_ingest(tmp_path):
         tmp_path,
         "newspaper-chinese-date.pdf",
         ZH_NEWSPAPER_CHINESE_DATE_BIBLIOGRAPHY,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_newton_unit_before_a_date_is_not_newspaper_evidence():
+    cfg = _zh_cfg()
+    text = ZH_NEWTON_UNIT_DATE_PROSE
+    # [N] here is the force unit; no masthead/date field follows the suffix.
+    assert pp.reference_entry_count(text) == 0
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+    assert pp.reject_references({"en": text}, cfg) is None
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 1
+    assert "reference_like" not in reasons
+
+
+def test_newton_unit_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "newton-unit.pdf", ZH_NEWTON_UNIT_DATE_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_online_first_journal_full_date_rejected():
+    cfg = _zh_cfg()
+    text = ZH_ONLINE_FIRST_JOURNAL_BIBLIOGRAPHY
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 0
+    assert reasons.get("reference_like") == 1
+
+
+def test_online_first_journal_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "online-first-journal.pdf",
+        ZH_ONLINE_FIRST_JOURNAL_BIBLIOGRAPHY,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_latin_script_newspaper_name_rejected():
+    cfg = _zh_cfg()
+    text = ZH_LATIN_NEWSPAPER_BIBLIOGRAPHY
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 0
+    assert reasons.get("reference_like") == 1
+
+
+def test_mixed_script_newspaper_name_rejected():
+    cfg = _zh_cfg()
+    text = ZH_LATIN_NEWSPAPER_BIBLIOGRAPHY.replace(
+        "The New York Times", "中国日报 China Daily"
+    )
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+
+
+def test_latin_script_newspaper_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "latin-newspaper.pdf",
+        ZH_LATIN_NEWSPAPER_BIBLIOGRAPHY,
         "china-s",
     )
     assert doc.status.name == "ACTIVE"
