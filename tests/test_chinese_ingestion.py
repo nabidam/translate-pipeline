@@ -658,6 +658,31 @@ ZH_LATIN_NEWSPAPER_BIBLIOGRAPHY = (
     "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报, 2023-09-27(07)."
 )
 
+# Round 12: a Latin experiment label before a date is not a masthead.
+ZH_LATIN_LABEL_DATE_PROSE = (
+    "为了比较轨道车辆的动力性能，我们重新核对了三份研究的力学模型。已有研究\n"
+    "[1]建立了校准模型。输出变量为作用力[N]。Load case A, 2021-03-15完成了重复测量，后续研究\n"
+    "[2]更新了网格配置。图中纵轴表示纵向载荷[N]。Load case B, 2022-06-21核对了记录，近期工作\n"
+    "[3]分析了支座受力。仿真直接输出支座反力[N]。Load case C, 2023-09-27公开了原始数据。"
+)
+
+# Round 12: a DOI before the joule unit [J] must not corroborate a later field.
+ZH_DOI_BEFORE_JOULE_PROSE = (
+    "关于支座系统的能量耗散，早期研究\n"
+    "[33]建立了校准模型。原始数据编号见 DOI: 10.5281/zenodo.11111111，"
+    "测得的能量单位为焦耳[J]。第一组试验，2024-09-12完成了能量校准，并记录了误差。\n"
+    "[1]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[2]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
+)
+
+# Round 12: abbreviated journal masthead with a period.
+ZH_ABBREVIATED_JOURNAL_BIBLIOGRAPHY = (
+    "[1]张伟, 李明. 基于多源观测数据融合的桥梁结构状态识别方法[J/OL]. J. Bridge Eng., "
+    "2024-09-12. DOI: 10.1061/JBENF2.BEENG-6188.\n"
+    "[2]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[3]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
+)
+
 ZH_ASCII_BIBLIOGRAPHY = (
     "[1]张伟, 李聪. 结构动力分析基础与工程案例[M]. 北京: 科学出版社, 2019.\n"
     "[2]王丽. 有限元离散模型的时域求解方法研究[D]. 南京: 东南大学, 2022.\n"
@@ -1125,6 +1150,111 @@ def test_latin_script_newspaper_rejected_through_pdf_ingest(tmp_path):
         tmp_path,
         "latin-newspaper.pdf",
         ZH_LATIN_NEWSPAPER_BIBLIOGRAPHY,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_latin_label_before_date_is_not_newspaper_evidence():
+    cfg = _zh_cfg()
+    text = ZH_LATIN_LABEL_DATE_PROSE
+    # The date runs into a verb, so it does not close a newspaper field.
+    assert pp.reference_entry_count(text) == 0
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+    assert pp.reject_references({"en": text}, cfg) is None
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 1
+    assert "reference_like" not in reasons
+
+
+def test_latin_label_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "latin-label.pdf", ZH_LATIN_LABEL_DATE_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_doi_before_joule_unit_is_not_journal_evidence():
+    cfg = _zh_cfg()
+    text = ZH_DOI_BEFORE_JOULE_PROSE
+    # Only the two real [1]/[2] entries count; [33] is body prose.
+    assert pp.reference_entry_count(text) == 2
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+    assert pp.reject_references({"en": text}, cfg) is None
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 1
+    assert "reference_like" not in reasons
+
+
+def test_doi_before_joule_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "doi-before-joule.pdf", ZH_DOI_BEFORE_JOULE_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_newspaper_latin_scan_stays_linear_on_long_run():
+    import time
+
+    text = "[1]张伟. 题名[N]。" + "A" * 8000
+    start = time.perf_counter()
+    assert pp.reference_entry_count(text) == 0
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.25, f"reference_entry_count took {elapsed:.3f}s"
+
+
+def test_chinese_mastheads_outside_the_suffix_heuristic_rejected():
+    cfg = _zh_cfg()
+    for name in ("南方周末", "人民日报海外版", "文汇报"):
+        text = ZH_NEWSPAPER_BIBLIOGRAPHY.replace("人民日报", name)
+        assert pp.reference_entry_count(text) == 3, name
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        ), name
+        assert pp.reject_references({"en": text}, cfg) == "reference_like", name
+
+
+def test_abbreviated_journal_name_full_date_rejected():
+    cfg = _zh_cfg()
+    text = ZH_ABBREVIATED_JOURNAL_BIBLIOGRAPHY
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+        "reference_like"
+    )
+    assert pp.reject_references({"en": text}, cfg) == "reference_like"
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 0
+    assert reasons.get("reference_like") == 1
+
+
+def test_abbreviated_journal_rejected_through_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "abbreviated-journal.pdf",
+        ZH_ABBREVIATED_JOURNAL_BIBLIOGRAPHY,
         "china-s",
     )
     assert doc.status.name == "ACTIVE"
