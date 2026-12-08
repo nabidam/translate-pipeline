@@ -4,15 +4,19 @@ Covers the zh-specific pieces added to the pipeline: Han-aware word counting,
 the Han/kana script gate, the document-level Chinese/Japanese quarantine, the
 Chinese sentence segmenter and no-space sentence packing, prompt language
 naming, math prose counting, and the CJK-aware target/source length cap.
-No network, no OpenAI calls, no database.
+Pipeline tests use SQLite and a fake Batch provider.
 """
 
 import copy
 import csv
+import json
 import os
 import sys
 import tempfile
 import types
+from datetime import date
+
+import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
@@ -33,11 +37,38 @@ JA_PROSE = (
     "分析した。また，語用的側面において用法を分類した。"
 )
 
+ZH_ABSTRACT = (
+    "本研究考察大学教育制度与区域经济发展之间的关系。"
+    "我们整理了各地历年的教育政策与招生统计，分析政策变化对高校人才培养和毕业生就业的影响。"
+    "研究发现，区域产业结构、人口流动和财政投入共同影响学生的升学选择。"
+)
+JA_ABSTRACT = (
+    "本研究では、日中両国の大学教育制度の変遷を比較分析する。"
+    "研究対象は、教育政策の形成過程と地域社会への影響である。"
+    "分析結果に基づき、今後の共同研究の課題を示す。"
+)
+JA_KANJI_ABSTRACT = (
+    "本研究では、東日本大震災後の地域経済復興過程を検証した。"
+    "被災四県の雇用統計、住宅再建実績及び公共施設整備計画を比較し、"
+    "産業構造の差異と人口移動の関連性を分析した。実証結果は復興政策の地域別評価に活用できる。"
+)
+ZH_MEASUREMENTS = (
+    "本研究比较三组复合材料在恒定环境下的疲劳性能。"
+    "试验温度为25 °C，相对湿度为45%。每组试样重复测试5次，初始载荷为10 N。"
+    "载荷逐步增至20 N，加载速度为2 mm/min。最大位移为4 mm，卸载后残余应变为0.3%。"
+)
+ZH_ABBREVIATIONS = (
+    "本研究比较三种数值模型对复合材料疲劳寿命的预测能力。"
+    "基于有限元（FEM）计算应力；以相关法（DIC）测量位移；以载荷传感器（LC）测定载荷。"
+    "以均方根误差（RMSE）评价精度；以决定系数（R2）衡量拟合度；以平均绝对误差（MAE）评价偏差。"
+)
+
 FA_PROSE = (
     "این مقاله رابطه میان جابه‌جایی جمعیت و شهرنشینی را بررسی می‌کند. "
     "نتایج نشان می‌دهد که این پدیده تأثیر معناداری بر توسعه اقتصادی دارد "
     "و ساختار نیروی کار منطقه‌ای را تغییر می‌دهد."
 )
+FA_ABSTRACT_START = "این پژوهش رابطهٔ نظام آموزش دانشگاهی و توسعهٔ اقتصادی منطقه‌ای را بررسی می‌کند."
 
 
 def _zh_cfg():
@@ -84,9 +115,7 @@ def test_source_script_ok_accepts_han_and_rejects_latin():
     cfg = _zh_cfg()
     assert pp.source_script_ok(ZH_PROSE, cfg) is True
     assert pp.source_script_ok("English prose only.", cfg) is False
-    # A Han-bearing Japanese chunk passes the *chunk* script check: a Chinese
-    # paper quoting Japanese is not separable from Japanese here. The document
-    # gate below is what quarantines Japanese documents.
+    # The Han floor alone cannot distinguish Chinese and Japanese.
     assert pp.source_script_ok(JA_PROSE, cfg) is True
 
 
@@ -109,10 +138,32 @@ def test_source_gate_rejects_english_prose_in_chinese_pipeline():
     }
 
 
-def test_source_gate_keeps_han_chunk_even_if_lingua_says_japanese():
-    # lingua calls Chinese chunks with a Japanese quotation "Japanese"; the chunk
-    # gate must not act on that, only the document-level kana gate does.
-    assert source_gate_reason(JA_PROSE, _zh_cfg()) is None
+@pytest.mark.parametrize("abstract", [JA_ABSTRACT, JA_KANJI_ABSTRACT], ids=["kana-rich", "kanji-rich"])
+def test_gate_and_cleaner_distinguish_japanese_abstract_and_short_quotation(monkeypatch, abstract):
+    import source_gate
+
+    # The kana check should work even without the optional detector.
+    monkeypatch.setattr(source_gate, "_get_detector", lambda _: None)
+    cfg = _zh_cfg()
+    quote = ZH_PROSE + "文中引用了日文原句：「地域社会への影響が見られる。」"
+    assert source_gate_reason(abstract, cfg) == "non_english_language"
+    assert source_gate_reason(quote, cfg) is None
+    accepted, reasons = _run_pp(
+        [
+            {"id": f"s:1:{i}", "en": en, "fa": FA_PROSE, "domain": "Education"}
+            for i, en in enumerate((abstract, quote))
+        ],
+        cfg,
+    )
+    assert accepted == 1
+    assert reasons == {"non_english_language": 1}
+
+
+def test_chinese_prose_keeps_a_bounded_japanese_quote_above_the_kana_floor():
+    text = "原文引用如下：「このような違いはどの地域においてもはっきりと見られる。」此句用于比较区域差异。"
+    assert pp.cjk_kana_share(text) > 0.20
+    assert source_gate_reason(text, _zh_cfg()) is None
+    assert pp.reject_foreign_language({"en": text}, _zh_cfg()) is None
 
 
 # --------------------------------------------------------- postprocess pass
@@ -133,6 +184,93 @@ def test_postprocess_rejects_english_source_in_chinese_pipeline():
     )
     assert accepted == 0
     assert reasons.get("low_english_latin_signal") == 1
+
+
+def test_postprocess_keeps_short_han_names_and_exact_tex():
+    tex = r"\(x_{\text{区域产业结构人口流动和财政投入}} = 1\)"
+    en = f"{ZH_ABSTRACT} {tex}"
+    fa = f"{FA_PROSE} در «北京大学» و «清華大學» بررسی شد. {tex}"
+    row = {"id": "s:1:0", "en": en, "fa": fa, "domain": "Education"}
+    assert _run_pp([row]) == (1, {})
+
+    # A target cannot exempt copied prose by putting it in new math delimiters.
+    row["en"] = ZH_ABSTRACT
+    assert _run_pp([row]) == (0, {"residual_han_in_target": 1})
+
+
+def test_postprocess_rejects_partly_translated_chinese_even_with_copy_filter_disabled():
+    cfg = _zh_cfg()
+    cfg["filters"]["pair_consistency"]["max_source_copy_ratio"] = 1.00
+    target = FA_ABSTRACT_START + ZH_ABSTRACT.split("。", 1)[1]
+    row = {"id": "s:1:0", "en": ZH_ABSTRACT, "fa": target, "domain": "Education"}
+    assert _run_pp([row], cfg) == (0, {"residual_han_in_target": 1})
+
+
+@pytest.mark.parametrize(
+    "url_path",
+    ["{name}", "download/({name})", "archive,{name}", "archive;{name}"],
+    ids=["bare-path", "parentheses-in-path", "comma-in-path", "semicolon-in-path"],
+)
+@pytest.mark.parametrize("edit", ["none", "path", "scheme"], ids=["exact-url", "different-url", "width-folded-scheme"])
+def test_postprocess_exempts_only_preserved_chinese_urls(url_path, edit):
+    path = "国家能源局区域可再生能源电力消纳监测平台"
+    url = "https://data.example.org/" + url_path.format(name=path)
+    source = (
+        "试验数据及分析代码可从国家能源局的公开资料库取得。读者可访问 "
+        f"{url}，下载完整的记录。本研究比较不同运行条件下的能耗，并据此提出改进措施。"
+    )
+    target_url = {
+        "none": url,
+        "path": url.replace(path, f"{path}新版"),
+        "scheme": url.replace(":", "：", 1),
+    }[edit]
+    target = f"{FA_PROSE} داده‌ها در نشانی ({target_url}) در دسترس هستند."
+    expected = (1, {}) if edit == "none" else (0, {"residual_han_in_target": 1})
+    assert _run_pp([{"id": "s:1:0", "en": source, "fa": target}]) == expected
+
+
+@pytest.mark.parametrize("attested", [True, False], ids=["source-names", "unattested-labels"])
+def test_postprocess_treats_bounded_lists_of_source_names_as_separate_items(attested):
+    names = "北京大学、清华大学、中国科学院"
+    source = f"{ZH_ABSTRACT} 数据取自{names}的公开资料。" if attested else ZH_ABSTRACT
+    target = f"{FA_PROSE} نهادهای همکار ({names}) داده‌ها را گردآوری کردند."
+    expected = (1, {}) if attested else (0, {"residual_han_in_target": 1})
+    assert _run_pp([{"id": "s:1:0", "en": source, "fa": target}]) == expected
+
+
+def test_postprocess_allows_individually_quoted_source_names():
+    source = ZH_ABSTRACT + "数据取自北京大学、清华大学、中国科学院的公开资料。"
+    target = f"{FA_PROSE} داده‌ها از «北京大学»، «清华大学» و «中国科学院» گرفته شدند."
+    assert _run_pp([{"id": "s:1:0", "en": source, "fa": target}]) == (1, {})
+
+
+def test_math_policy_does_not_equate_compatibility_characters_inside_tex():
+    row = pp.canonicalize_row(
+        {"en": ZH_ABSTRACT + r"\(V\;\text{（cm³）}\)", "fa": FA_PROSE + r"\(V\;\text{(cm3)}\)"},
+        _zh_cfg(),
+    )
+    assert row["math_match_status"] == "changed"
+    assert pp.reject_math_policy(row, _zh_cfg()) == "math_spans_changed"
+
+
+def test_math_metadata_accounts_for_tex_created_on_the_target_only():
+    cfg = _zh_cfg()
+    tex = r"\(V\;\text{（cm³）}\)"
+    row = pp.canonicalize_row({"en": f"{ZH_ABSTRACT} {tex}", "fa": f"{FA_PROSE} {tex} ＄x＋2＄"}, cfg)
+    assert row["math_parse_status"] == "parsed"
+    assert row["math_span_count"] == 1
+    assert row["math_match_status"] == "changed"
+    assert pp.reject_math_policy(row, cfg) == "math_spans_changed"
+
+
+def test_exact_tex_adjacent_to_a_url_is_preserved_and_exempt_from_han_scan():
+    url = "https://data.example.org/试验记录"
+    tex = r"$V_i\;\text{汇总第一个采样周期的观测体积（cm³）}$"
+    row = {"id": "s:1:0", "en": f"{ZH_ABSTRACT} {url}{tex}。", "fa": f"{FA_PROSE} {url}{tex}."}
+    cleaned = pp.canonicalize_row(row, _zh_cfg())
+    assert url + tex in cleaned["en"] and url + tex in cleaned["fa"]
+    assert cleaned["math_match_status"] == "matched"
+    assert _run_pp([row]) == (1, {})
 
 
 # ------------------------------------------------------ document language gate
@@ -298,6 +436,310 @@ def test_short_chinese_pdf_still_ingests(tmp_path):
     assert chunks >= 1
 
 
+def _zh_pipeline(tmp_path, backend="plain", max_chars=2000, *, gate_path=None):
+    from db_manager import DBManager
+    from pdf_ingester import PdfIngesterWorker
+
+    pdf_dir = tmp_path / "pdfs" / "Education"
+    pdf_dir.mkdir(parents=True)
+    (tmp_path / "batches").mkdir()
+    gate_path = str(gate_path or os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    cfg = {
+        "source_language": "zh",
+        "target_language": "fa",
+        "max_chars": max_chars,
+        "chunks_dir": str(tmp_path / "chunks"),
+        "batches_dir": str(tmp_path / "batches"),
+        "chunks_per_batch_file": 10,
+        "llm": {"model": "gpt-4o-mini"},
+        "fail_key": "__TRANSLATION_FAILED__",
+        "math_protection": {"enabled": True},
+        "approval": {"source_gate": {"config": gate_path}},
+        "postprocess": {
+            "preprocess_config": gate_path,
+            "export_path": str(tmp_path / "raw.csv"),
+            "preprocessed_path": str(tmp_path / "clean.csv"),
+        },
+    }
+    db = DBManager(f"sqlite:///{tmp_path / 'pipeline.db'}")
+    db.init_db()
+    ingester = PdfIngesterWorker(
+        db,
+        cfg,
+        {
+            "input_root": str(pdf_dir.parent),
+            "extractor": backend,
+            "min_chars_per_page": 100,
+            "domain_dirs": {"Education": "Education"},
+        },
+    )
+    return pdf_dir, db, cfg, ingester
+
+
+def _approve_pdf(db, cfg, ingester):
+    from chunk_cache import cache_path, load_chunk_texts
+    from models import Chunk, Document
+    from worker_approver import ApproverWorker
+
+    assert ingester.ingest_new_pdfs(executor=_InlineExecutor()) == 1
+    with db.get_session() as session:
+        doc_id = session.query(Document).one().id
+    chunks = load_chunk_texts(cache_path(cfg["chunks_dir"], doc_id))[str(doc_id)]
+    assert ApproverWorker(db, cfg).approve_pending_chunks() == len(chunks)
+    with db.get_session() as session:
+        approvals = [chunk.approved for chunk in session.query(Chunk).order_by(Chunk.chunk_idx)]
+    return list(zip(chunks, approvals, strict=True))
+
+
+def _translate_approved_zh(db, cfg, respond):
+    from models import APIBatch, Chunk, ChunkStatus, TranslationRequest
+    from tests.fakes import FakeOpenAIMessageBatch
+    from translate_accounts import Accounts
+    from translate_batch import build_system_prompt
+    from worker_extractor import ExtractorWorker
+    from worker_syncer import SyncerWorker
+
+    fake = FakeOpenAIMessageBatch()
+    accounts = Accounts.single(fake)
+    prompt = build_system_prompt(cfg["fail_key"], source_language="zh")
+    extractor = ExtractorWorker(db, cfg, accounts, prompt)
+    assert extractor.run_submission_cycle(date(2026, 12, 3)) == 1
+    with db.get_session() as session:
+        batch_id = session.query(APIBatch).one().api_batch_id
+        request = session.query(TranslationRequest).one()
+        fake.complete(batch_id, {request.custom_id: respond(request)})
+    SyncerWorker(db, cfg, accounts).poll_active_batches()
+    with db.get_session() as session:
+        translated = session.query(Chunk).filter_by(approved=True).one()
+        assert translated.status == ChunkStatus.DONE
+        return translated.fa_text
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["complete", "copied-tail"])
+@pytest.mark.parametrize("japanese", [JA_ABSTRACT, JA_KANJI_ABSTRACT], ids=["kana-rich", "kanji-rich"])
+def test_chinese_pipeline_filters_japanese_source_and_partial_target(tmp_path, partial, japanese):
+    import pymupdf
+
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path)
+    chinese = ZH_ABSTRACT + "文章据此讨论公共政策的实施条件，并提出需要纳入长期评估的关键指标。"
+    english = (
+        "We compare regional education policies and university admissions. We use "
+        "historical enrollment data to study the effect of these policies on access to education."
+    )
+    with pymupdf.open() as doc:
+        for text, font in ((chinese, "china-s"), (japanese, "japan"), (english, "helv")):
+            doc.new_page().insert_textbox((50, 50, 545, 750), text, fontname=font, fontsize=8)
+        doc.save(pdf_dir / "mixed.pdf")
+
+    assert [approved for _, approved in _approve_pdf(db, cfg, ingester)] == [True, False, False]
+    target = FA_ABSTRACT_START + chinese.split("。", 1)[1] if partial else FA_PROSE
+    assert _translate_approved_zh(db, cfg, lambda _: target) == target
+    clean = tmp_path / "clean.csv"
+    assert clean.exists() is (not partial)
+    with (tmp_path / "raw.csv").open(encoding="utf-8-sig", newline="") as file:
+        raw = [{key: row[key] for key in pp.CANONICAL_COLUMNS} for row in csv.DictReader(file)]
+    assert len(raw) == 1
+    result = (0, {"residual_han_in_target": 1}) if partial else (1, {})
+    assert _run_pp(raw) == result
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["complete", "copied-tail"])
+@pytest.mark.parametrize(
+    ("chinese", "persian"),
+    [
+        (
+            ZH_MEASUREMENTS,
+            "این پژوهش رفتار خستگی سه گروه از مواد مرکب را در محیطی با شرایط ثابت مقایسه می‌کند. "
+            "دمای آزمون 25 °C و رطوبت نسبی 45٪ بود. آزمون هر گروه پنج بار تکرار شد. "
+            "بار اولیه از 10 N به 20 N افزایش یافت. سرعت بارگذاری 2 mm/min، بیشینه جابه‌جایی 4 mm "
+            "و کرنش پسماند 0.3٪ بود.",
+        ),
+        (
+            ZH_ABBREVIATIONS,
+            "این پژوهش توانایی سه مدل عددی را در پیش‌بینی عمر خستگی مواد مرکب مقایسه می‌کند. "
+            "تنش با (FEM) محاسبه شد؛ جابه‌جایی با (DIC) و بار با (LC) اندازه‌گیری شد. "
+            "دقت با (RMSE)، کیفیت برازش با (R2) و انحراف با (MAE) ارزیابی شد.",
+        ),
+    ],
+    ids=["measurements", "abbreviations"],
+)
+def test_scientific_notation_does_not_hide_untranslated_han(tmp_path, partial, chinese, persian):
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path)
+    _cjk_pdf(pdf_dir, "fatigue.pdf", chinese, "china-s")
+    [(source, approved)] = _approve_pdf(db, cfg, ingester)
+    assert approved is True
+    target = persian.split(". ", 1)[0] + "." + source.split("。", 1)[1] if partial else persian
+    assert _translate_approved_zh(db, cfg, lambda _: target) == target
+
+    assert (tmp_path / "clean.csv").exists() is (not partial)
+    with (tmp_path / "raw.csv").open(encoding="utf-8-sig", newline="") as file:
+        raw = list(csv.DictReader(file))
+    result = (0, {"residual_han_in_target": 1}) if partial else (1, {})
+    assert _run_pp([{key: raw[0][key] for key in pp.CANONICAL_COLUMNS}]) == result
+
+
+def test_clean_csv_preserves_raw_equation_bytes_after_batch_restoration(tmp_path):
+    import pymupdf
+
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path)
+    tex = r"\(V_i = V_{i-1} + \Delta V_i\;\text{汇总第一个采样周期的观测体积（cm³）}\)"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_textbox((50, 50, 545, 200), ZH_ABSTRACT, fontsize=8, fontname="china-s")
+        writer = pymupdf.TextWriter(page.rect)
+        writer.append((50, 140), f"观测量记为 {tex}。", font=pymupdf.Font("cjk"), fontsize=8)
+        writer.write_text(page)
+        doc.save(pdf_dir / "units.pdf")
+
+    [(source, approved)] = _approve_pdf(db, cfg, ingester)
+    assert approved is True and tex in source
+
+    def reply(request):
+        [span] = json.loads(request.manifest_json)["spans"]
+        assert span["raw"] == tex
+        return f"{FA_PROSE} حجم هر دوره با {span['placeholder']} محاسبه مي‌شود."
+
+    assert tex in _translate_approved_zh(db, cfg, reply)
+    raw_path = tmp_path / "raw.csv"
+    with raw_path.open(encoding="utf-8-sig", newline="") as file:
+        [raw] = list(csv.DictReader(file))
+    assert tex in raw["en"] and tex in raw["fa"]
+
+    preprocess_cfg = _zh_cfg()
+    preprocess_cfg["output"]["directory"] = str(tmp_path)
+    preprocess_cfg["logging"]["progress"]["enabled"] = False
+    rebuilt_path, _, _ = pp.preprocess(str(raw_path), preprocess_cfg)
+    for path in (tmp_path / "clean.csv", rebuilt_path):
+        with open(path, encoding="utf-8-sig", newline="") as file:
+            [row] = list(csv.DictReader(file))
+        assert tex in row["en"] and tex in row["fa"]
+        assert row["fa"].endswith("محاسبه می‌شود.")
+        assert row["math_parse_status"] == "parsed"
+        assert row["math_span_count"] == "1"
+        assert row["math_match_status"] == "matched"
+
+
+@pytest.mark.parametrize("formula", ["＄x＝y＋2＄", ""], ids=["changed", "missing"])
+def test_clean_csv_rejects_tex_created_by_prose_normalization(tmp_path, formula):
+    import pymupdf
+
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path)
+    tex = "＄x＝y＋1＄"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_textbox((50, 50, 545, 200), ZH_ABSTRACT, fontsize=8, fontname="china-s")
+        writer = pymupdf.TextWriter(page.rect)
+        writer.append((50, 140), f"疲劳寿命的计算模型为{tex}，并据此比较各组试验结果。", font=pymupdf.Font("cjk"), fontsize=8)
+        writer.write_text(page)
+        doc.save(pdf_dir / "width-folded.pdf")
+
+    [(source, approved)] = _approve_pdf(db, cfg, ingester)
+    assert approved is True and tex in source
+    target = f"{FA_PROSE} {formula}".strip()
+    assert _translate_approved_zh(db, cfg, lambda _: target) == target
+
+    assert not (tmp_path / "clean.csv").exists()
+    with (tmp_path / "raw.csv").open(encoding="utf-8-sig", newline="") as file:
+        [raw] = list(csv.DictReader(file))
+    assert tex in raw["en"] and raw["fa"] == target
+    assert _run_pp([{key: raw[key] for key in pp.CANONICAL_COLUMNS}]) == (0, {"math_spans_changed": 1})
+
+
+@pytest.mark.parametrize(("backend", "max_chars"), [("plain", 2000), ("plain", 80), ("pymupdf4llm", 2000)])
+def test_same_page_japanese_abstract_stays_separate_from_chinese_prose(tmp_path, backend, max_chars):
+    import pymupdf
+
+    from extractors import extract
+
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path, backend, max_chars)
+    path = pdf_dir / "same-page.pdf"
+    quote = "文中引用了日文原句：「地域社会への影響が見られる。」"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for y, text, font in (
+            (50, f"摘要\n{ZH_ABSTRACT}", "china-s"),
+            (220, f"要旨\n{JA_ABSTRACT}", "japan"),
+            (390, f"1 引言\n{ZH_PROSE}{quote}", "china-s"),
+        ):
+            page.insert_textbox((50, y, 545, y + 120), text, fontname=font, fontsize=8)
+        doc.save(path)
+
+    chunks = _approve_pdf(db, cfg, ingester)
+    rejected = "".join(text for text, approved in chunks if not approved).replace("\n", "")
+    kept = "".join(text for text, approved in chunks if approved).replace("\n", "")
+    assert JA_ABSTRACT in rejected
+    assert ZH_ABSTRACT in kept and quote in kept
+    assert not pp.KANA_RE.search(kept.replace(quote, ""))
+    assert all(len(text) <= max_chars for text, _ in chunks)
+    assert pp.reject_foreign_language({"en": extract(str(path), backend).text}, _zh_cfg()) == "non_english_language"
+
+
+@pytest.mark.parametrize(
+    ("heading", "abstract", "font", "next_block", "split_abstract"),
+    [
+        pytest.param(
+            "要旨", JA_ABSTRACT, "japan",
+            "1 研究方法\n试验采用独立样本，并按地区分层抽取学校。我们用相同的统计口径核对各组记录。",
+            False, id="japanese-long-methods",
+        ),
+        pytest.param(
+            "要旨", JA_ABSTRACT, "japan", "1 研究方法\n各地样本按统一标准分层抽取。复测结果一致。",
+            False, id="japanese-short-methods",
+        ),
+        pytest.param(
+            "要旨", JA_ABSTRACT, "japan",
+            "试验采用独立样本，并按地区分层抽取学校。我们用相同的统计口径核对各组记录。",
+            False, id="no-body-heading",
+        ),
+        pytest.param(
+            "要旨", JA_ABSTRACT, "japan", "各地样本按统一标准分层抽取。文中引用：「地域社会への影響が見られる。」",
+            True, id="multi-block",
+        ),
+        pytest.param(
+            "Abstract",
+            "We compare education policies and enrollment across a range of regions. "
+            "We use historical records to study the impact of these policies on access to education.",
+            "helv",
+            "1 研究方法\n各地样本按统一标准分层抽取。复测结果一致。",
+            False, id="english",
+        ),
+    ],
+)
+def test_plain_layout_isolates_foreign_abstracts_from_chinese_blocks(
+    tmp_path, heading, abstract, font, next_block, split_abstract,
+):
+    import pymupdf
+
+    from extractors import extract
+
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path)
+    path = pdf_dir / "abstracts.pdf"
+    abstract_blocks = [(220, f"{heading}\n{abstract}", font)]
+    if split_abstract:
+        first, stop, rest = abstract.partition("。")
+        abstract_blocks = [(220, heading, font), (250, first + stop, font), (300, rest, font)]
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for y, text, block_font in (
+            (50, f"摘要\n{ZH_ABSTRACT}", "china-s"),
+            *abstract_blocks,
+            (390, next_block, "china-s"),
+        ):
+            page.insert_textbox((50, y, 545, y + 120), text, fontname=block_font, fontsize=8)
+        doc.save(path)
+
+    layout = extract(str(path), "plain", {"include_block_starts": True})
+    assert layout.text == extract(str(path), "plain").text
+    assert len(layout.block_starts) == len(abstract_blocks) + 2
+
+    chunks = _approve_pdf(db, cfg, ingester)
+    kept = "".join(text for text, approved in chunks if approved).replace("\n", "")
+    rejected = "".join(text for text, approved in chunks if not approved).replace("\n", " ")
+    body = "".join(next_block.splitlines())
+    assert kept == "摘要" + ZH_ABSTRACT + body
+    assert abstract.replace(" ", "") in rejected.replace(" ", "")
+
+
 # -------------------------------------------------------------- chunk split
 
 
@@ -358,7 +800,8 @@ def test_markdown_packing_gate_language_is_chinese_only():
 
     def gate_for(language):
         cfg = dict(base, source_language=language)
-        return PdfIngesterWorker._build_block_gate(_Stub(), cfg)
+        block_gate, _ = PdfIngesterWorker._build_chunk_gates(_Stub(), cfg)
+        return block_gate
 
     ru_md = (
         "При увеличении давления в камере происходит изменение фазового состава "
@@ -376,8 +819,8 @@ def test_markdown_packing_gate_language_is_chinese_only():
     assert split_markdown_into_chunks(zh_md, 4000, block_gate=gate_for("zh")) == [zh_md]
 
 
-def test_chinese_bibliography_heading_rejected_without_word_limit():
-    heading = "参考文献"
+@pytest.mark.parametrize("heading", ["参考文献", "# 参考文献", "### 參考文獻： ###"])
+def test_chinese_bibliography_heading_rejected_without_word_limit(heading):
     assert pp.word_count(heading) > 3
     assert source_gate_reason(heading, _zh_cfg(), math_protection_enabled=False) == (
         "reference_like"
@@ -808,6 +1251,260 @@ ZH_ASCII_BIBLIOGRAPHY = (
     "[3]赵敏. 集中参数振动系统的建模与误差分析[M]. 上海: 同济大学出版社, 2018."
 )
 ZH_IDEOGRAPHIC_BIBLIOGRAPHY = ZH_ASCII_BIBLIOGRAPHY.replace(".", "。")
+
+
+@pytest.mark.parametrize(
+    ("backend", "max_chars"),
+    [("plain", 2000), ("pymupdf4llm", 2000), ("pymupdf4llm", 80)],
+)
+def test_bibliography_pdf_rejected_with_plain_and_markdown_extraction(tmp_path, backend, max_chars):
+    import pymupdf
+
+    from chunk_cache import cache_path, load_chunk_texts
+    from extractors import extract
+    from models import Chunk, Document
+    from reapprove_rejected_chunks import find_candidates
+    from worker_approver import ApproverWorker
+
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path, backend, max_chars)
+    path = pdf_dir / "references.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((50, 68), "参考文献", fontsize=15, fontname="china-s")
+        for y, entry in zip((95, 117, 139), ZH_ASCII_BIBLIOGRAPHY.splitlines()):
+            page.insert_text((50, y), entry, fontsize=10, fontname="china-s")
+        doc.save(path)
+
+    text = extract(str(path), backend).text.strip()
+    assert pp.reference_entry_count(text) == 3
+    assert ingester.ingest_new_pdfs(executor=_InlineExecutor()) == 1
+    with db.get_session() as session:
+        doc_id = session.query(Document).one().id
+    chunks = load_chunk_texts(cache_path(cfg["chunks_dir"], doc_id))[str(doc_id)]
+    assert "".join(chunks) == text
+    assert all(len(chunk) <= max_chars for chunk in chunks)
+    assert (len(chunks) == 1) is (len(text) <= max_chars)
+    approver = ApproverWorker(db, cfg)
+    assert approver.approve_pending_chunks() == len(chunks)
+    with db.get_session() as session:
+        assert all(chunk.approved is False for chunk in session.query(Chunk))
+
+    if len(chunks) > 1:
+        gate_cfg = _zh_cfg()
+        assert any(source_gate_reason(chunk, gate_cfg) is None for chunk in chunks)
+        candidates, counts, _ = find_candidates(db, cfg["chunks_dir"], gate_cfg)
+        assert not candidates
+        assert counts == {"reference_like": len(chunks)}
+
+        gate_cfg["filters"]["reference_filter"]["min_reference_entries"] = 4
+        candidates, _, _ = find_candidates(db, cfg["chunks_dir"], gate_cfg)
+        assert candidates
+
+
+def test_markdown_packing_isolates_bibliography_between_prose_blocks(tmp_path):
+    max_chars = 80
+    _, _, _, ingester = _zh_pipeline(tmp_path, "pymupdf4llm", max_chars)
+    first, _, last = ZH_ASCII_BIBLIOGRAPHY.splitlines()
+    english_entry = "[2] Zhang L. Finite element methods[J]. Comput. Phys., 2022, 42(3): 11–18."
+    references = "\n\n".join(["# 参考文献", first, english_entry, last])
+    md = f"{ZH_PROSE}\n\n{references}\n\n{ZH_PROSE}"
+
+    assert source_gate_reason(references, _zh_cfg()) == "reference_like"
+    chunks, [(start, stop)] = ingester._split_markdown(md)
+
+    assert chunks[:start] == chunks[stop:] == [ZH_PROSE]
+    assert "".join(chunks[start:stop]) == references
+    assert all(len(chunk) <= max_chars for chunk in chunks)
+
+
+@pytest.mark.parametrize("backend", ["plain", "pymupdf4llm"])
+@pytest.mark.parametrize(
+    "header", ["", "工程力学与材料性能研究", "工程力学与材料性能研究 第12卷 47"],
+    ids=["no-header", "running-title", "volume-and-page"],
+)
+def test_bibliography_continues_across_pdf_pages(tmp_path, backend, header):
+    import pymupdf
+
+    from extractors import extract
+
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path, backend, max_chars=80 if header else 2000)
+    path = pdf_dir / "multipage.pdf"
+    first, second, last = ZH_ASCII_BIBLIOGRAPHY.splitlines()
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_textbox((50, 50, 545, 125), ZH_ABSTRACT, fontsize=8, fontname="china-s")
+        page.insert_text((50, 145), "参考文献", fontsize=15, fontname="china-s")
+        page.insert_text((50, 170), first, fontsize=10, fontname="china-s")
+        page.insert_text((50, 192), second, fontsize=10, fontname="china-s")
+        page = doc.new_page()
+        if header:
+            page.insert_text((50, 50), header, fontsize=10, fontname="china-s")
+        page.insert_text((50, 88), last, fontsize=10, fontname="china-s")
+        doc.save(path)
+
+    extracted = extract(str(path), backend)
+    assert pp.reference_entry_count(extracted.text) == 3
+    if header:
+        # The same title within a page is not enough to join two entry runs.
+        assert not pp.reference_sections(extracted.text, _zh_cfg(), page_starts=(0,))
+    if "第" in header:
+        same_page = f"参考文献\n{first}\n{second}\n{header}\n{last}"
+        assert not pp.reference_sections(same_page, _zh_cfg(), page_starts=(0,))
+        nonconsecutive = extracted.text.replace("[3]", "[7]", 1)
+        assert not pp.reference_sections(nonconsecutive, _zh_cfg(), page_starts=extracted.page_starts)
+    chunks = _approve_pdf(db, cfg, ingester)
+    kept = "".join(text for text, approved in chunks if approved)
+    rejected = "".join(text for text, approved in chunks if not approved)
+    assert kept.replace("\n", "") == ZH_ABSTRACT
+    assert all(entry in rejected for entry in (first, second, last))
+    assert all(len(text) <= cfg["max_chars"] for text, _ in chunks)
+
+
+@pytest.mark.parametrize("backend", ["plain", "pymupdf4llm"])
+@pytest.mark.parametrize("separator", [" ", "：", ""], ids=["space", "colon", "no-space"])
+def test_bibliography_ends_before_tight_appendix_heading(tmp_path, backend, separator):
+    import pymupdf
+
+    from extractors import extract
+
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path, backend)
+    path = pdf_dir / "appendix.pdf"
+    first, second, last = ZH_ASCII_BIBLIOGRAPHY.splitlines()
+    wrapped = first.replace("[M]. ", "[M].\n", 1)
+    appendix = (
+        f"附录A{separator}原始数据说明\n"
+        "本文根据公开资料补充了县级样本的测量记录。每组试验记录均包含采集地点和测量条件。"
+    )
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_textbox((50, 50, 545, 125), ZH_ABSTRACT, fontsize=8, fontname="china-s")
+        page.insert_text((50, 145), "参考文献", fontsize=15, fontname="china-s")
+        assert page.insert_textbox((50, 170, 545, 220), wrapped, fontsize=10, fontname="china-s") >= 0
+        page.insert_text((50, 240), second, fontsize=10, fontname="china-s")
+        page.insert_textbox((50, 262, 545, 360), f"{last}\n{appendix}", fontsize=10, fontname="china-s")
+        doc.save(path)
+
+    text = extract(str(path), backend).text
+    assert f"{last}\n{appendix}" in text and wrapped in text
+    chunks = _approve_pdf(db, cfg, ingester)
+    kept = "\n".join(text for text, approved in chunks if approved)
+    rejected = "\n".join(text for text, approved in chunks if not approved)
+    assert ZH_ABSTRACT in kept.replace("\n", "") and appendix in kept
+    assert all(entry in rejected for entry in (wrapped, second, last))
+    assert "附录A" not in rejected
+
+
+def test_tight_appendix_title_inside_wrapped_citation_preserves_entry():
+    wrapped = ZH_ASCII_BIBLIOGRAPHY.replace("[M]. ", "\n附录B样本测量说明\n[M].\n", 1)
+    assert pp.reference_sections(wrapped, _zh_cfg()) == [(0, len(wrapped))]
+
+
+def test_regate_uses_current_reference_threshold_with_empty_split_sections(tmp_path):
+    import pymupdf
+    import yaml
+
+    from chunk_cache import cache_path, load_chunk_cache
+    from models import Document
+    from regate_approved_chunks import find_rejects, unapprove
+
+    gate_cfg = _zh_cfg()
+    gate_cfg["filters"]["reference_filter"]["min_reference_entries"] = 4
+    gate_path = tmp_path / "gate.yaml"
+    gate_path.write_text(yaml.safe_dump(gate_cfg), encoding="utf-8")
+    pdf_dir, db, cfg, ingester = _zh_pipeline(tmp_path, gate_path=gate_path)
+    first, second, last = ZH_ASCII_BIBLIOGRAPHY.splitlines()
+    body = ZH_ABSTRACT + ZH_PROSE + "实地调查结果与历史记录一致。"
+    with pymupdf.open() as doc:
+        for text in (body, f"参考文献\n{first}\n{second}", last):
+            doc.new_page().insert_textbox((50, 50, 545, 200), text, fontsize=8, fontname="china-s")
+        doc.save(pdf_dir / "new-threshold.pdf")
+
+    assert [approved for _, approved in _approve_pdf(db, cfg, ingester)] == [True, True, True]
+    with db.get_session() as session:
+        doc_id = session.query(Document).one().id
+    cached = load_chunk_cache(cache_path(cfg["chunks_dir"], doc_id))[str(doc_id)]
+    assert cached.split_sections == ()
+    assert find_rejects(db, cfg["chunks_dir"], gate_cfg)[0] == []
+
+    gate_cfg["filters"]["reference_filter"]["min_reference_entries"] = 3
+    rejected, counts, _ = find_rejects(db, cfg["chunks_dir"], gate_cfg)
+    assert counts == {"passes_current_gate": 1, "reference_like": 2}
+    assert unapprove(db, rejected) == 2
+    assert _translate_approved_zh(db, cfg, lambda _: FA_PROSE) == FA_PROSE
+    with (tmp_path / "clean.csv").open(encoding="utf-8-sig", newline="") as file:
+        [row] = list(csv.DictReader(file))
+    assert row["en"].replace("\n", "") == pp.normalize_text(body, gate_cfg)
+
+
+def test_gate_recovers_uncovered_references_on_both_sides_of_recorded_sections(tmp_path):
+    from chunk_cache import cache_path
+    from source_gate import load_gate_chunks
+
+    first, second, last = ZH_ASCII_BIBLIOGRAPHY.splitlines()
+    references = [f"参考文献\n{first}\n{second}", last]
+    texts = [*references, "要旨\n" + JA_ABSTRACT[:40], JA_ABSTRACT[40:], *references]
+    with open(cache_path(tmp_path, 1), "w", encoding="utf-8") as file:
+        json.dump({"corpus_id": "1", "chunks": texts, "split_sections": [[2, 4]]}, file, ensure_ascii=False)
+
+    assert load_gate_chunks(tmp_path, 1, _zh_cfg()) == (
+        texts,
+        {0: "reference_like", 1: "reference_like", 2: "non_english_language",
+         3: "non_english_language", 4: "reference_like", 5: "reference_like"},
+    )
+
+
+@pytest.mark.parametrize("mixed", [False, True], ids=["isolated-references", "legacy-mixed-with-prose"])
+def test_regate_finds_reference_fragments_in_legacy_markdown_cache(tmp_path, mixed):
+    from chunk_cache import cache_path
+    from models import Chunk, ChunkStatus, Document
+    from reapprove_rejected_chunks import find_candidates
+    from regate_approved_chunks import find_rejects, unapprove
+    from worker_approver import ApproverWorker
+
+    _, db, cfg, _ = _zh_pipeline(tmp_path, "pymupdf4llm")
+    first, second, last = ZH_ASCII_BIBLIOGRAPHY.splitlines()
+    # Cache written by the old Markdown packer, with no section metadata.
+    texts = [f"# 参考文献\n\n{first}\n\n{second}", last, ZH_ABSTRACT]
+    if mixed:
+        texts[0] = f"{ZH_PROSE}\n\n{texts[0]}"
+    gate_cfg = _zh_cfg()
+    assert all(source_gate_reason(text, gate_cfg) is None for text in texts)
+    with db.get_session() as session:
+        doc = Document(rel_path="Education/legacy.pdf", sha256="legacy", domain="Education")
+        session.add(doc)
+        session.flush()
+        with open(cache_path(cfg["chunks_dir"], doc.id), "w", encoding="utf-8") as file:
+            json.dump({"corpus_id": str(doc.id), "chunks": texts}, file, ensure_ascii=False)
+        rows = [
+            Chunk(document_id=doc.id, chunk_idx=i, domain=doc.domain, status=ChunkStatus.PENDING, approved=True)
+            for i in range(len(texts))
+        ]
+        session.add_all(rows)
+        session.flush()
+        ids = [row.id for row in rows]
+        session.commit()
+
+    rejected, counts, _ = find_rejects(db, cfg["chunks_dir"], gate_cfg)
+    assert rejected == (ids[1:2] if mixed else ids[:2])
+    assert counts == {"reference_like": len(rejected), "passes_current_gate": len(ids) - len(rejected)}
+
+    if mixed:
+        with db.get_session() as session:
+            session.query(Chunk).update({Chunk.approved: None})
+            session.commit()
+        assert ApproverWorker(db, cfg).approve_pending_chunks() == len(texts)
+    else:
+        assert unapprove(db, rejected) == len(rejected)
+
+    with db.get_session() as session:
+        assert [chunk.approved for chunk in session.query(Chunk).order_by(Chunk.chunk_idx)] == [mixed, False, True]
+    assert find_candidates(db, cfg["chunks_dir"], gate_cfg)[0] == []
+
+    if not mixed:
+        assert _translate_approved_zh(db, cfg, lambda _: FA_PROSE) == FA_PROSE
+        with (tmp_path / "clean.csv").open(encoding="utf-8-sig", newline="") as file:
+            [row] = list(csv.DictReader(file))
+        assert row["en"] == pp.normalize_text(ZH_ABSTRACT, gate_cfg)
 
 
 def test_matrix_names_are_not_publication_type_evidence():
@@ -1595,11 +2292,34 @@ def test_newspaper_trailing_url_and_language_note_are_rejected():
         assert reasons.get("reference_like") == 1
 
 
-def test_newspaper_trailing_url_rejected_through_pdf_ingest(tmp_path):
+@pytest.mark.parametrize(
+    "trailer",
+    [
+        "（中文）。",
+        "（繁體中文）。",
+        "（中文，附英文摘要）。",
+        "(In Chinese).",
+        "www.bjnews.com.cn/detail/新闻.html.",
+        "www.bjnews.com.cn/detail/archive(新闻).html.",
+        "www.bjnews.com.cn/detail/%E6%96%B0%E9%97%BB.html.",
+        "www.bjnews.com.cn/detail/新闻.html. （中文，附英文摘要）。",
+        "www.bjnews.com.cn/detail/archive,新闻;2021.html（中文，附英文摘要）。",
+    ],
+)
+def test_newspaper_trailer_accepts_language_labels_and_unicode_urls(trailer):
+    text = ZH_ONLINE_NEWSPAPER_LANGUAGE_NOTE_BIBLIOGRAPHY.replace("(in Chinese).", trailer)
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, _zh_cfg()) == "reference_like"
+    row = {"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}
+    assert _run_pp([row]) == (0, {"reference_like": 1})
+
+
+@pytest.mark.parametrize("path", ["1615770000.html", "archive(新闻).html"])
+def test_newspaper_trailing_url_rejected_through_pdf_ingest(tmp_path, path):
     doc, chunks = _ingest_pdf_chunk_texts(
         tmp_path,
         "online-newspaper.pdf",
-        ZH_ONLINE_NEWSPAPER_URL_BIBLIOGRAPHY,
+        ZH_ONLINE_NEWSPAPER_URL_BIBLIOGRAPHY.replace("1615770000.html", path),
         "china-s",
     )
     assert doc.status.name == "ACTIVE"
@@ -1660,6 +2380,23 @@ def test_parenthesized_lab_note_is_not_newspaper_metadata():
     assert "reference_like" not in reasons
 
 
+@pytest.mark.parametrize(
+    "after_url", ["，随后检查仪器并记录读数", "；随后检查仪器并记录读数", "（仅用于验证平台稳定性）"],
+)
+def test_newspaper_url_stops_before_fullwidth_prose_delimiters(after_url):
+    url = "www.example.org/archive,新闻;2021.html"
+    text = ZH_PARENTHESIZED_LAB_NOTE_PROSE.replace(
+        "（首轮样件仅用于验证平台稳定性）", f" {url}{after_url}"
+    )
+    cfg = _zh_cfg()
+    row = {"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}
+
+    assert pp.reference_entry_count(text) == 2
+    assert source_gate_reason(text, cfg) is None
+    assert _run_pp([row]) == (1, {})
+    assert pp._INLINE_URL_RE.findall(pp.canonicalize_row(row, cfg)["en"]) == [url]
+
+
 def test_parenthesized_lab_note_prose_survives_pdf_ingest(tmp_path):
     doc, chunks = _ingest_pdf_chunk_texts(
         tmp_path, "lab-note.pdf", ZH_PARENTHESIZED_LAB_NOTE_PROSE, "china-s"
@@ -1686,6 +2423,18 @@ def test_longer_journal_abbreviations_are_rejected():
         )
         assert accepted == 0, name
         assert reasons.get("reference_like") == 1, name
+
+
+@pytest.mark.parametrize(
+    ("name", "doi"),
+    [("Opt. Express", "10.1364/OE.000001."), ("Eur. Phys. J. C", "10.1140/epjc/s10052-024-00001.")],
+)
+def test_journal_accepts_a_single_abbreviation_or_an_interior_initial(name, doi):
+    text = ZH_LONG_ABBREVIATED_JOURNAL_BIBLIOGRAPHY.format(name=name, doi=doi)
+    assert pp.reference_entry_count(text) == 3
+    assert source_gate_reason(text, _zh_cfg()) == "reference_like"
+    row = {"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}
+    assert _run_pp([row]) == (0, {"reference_like": 1})
 
 
 def test_longer_journal_abbreviation_rejected_through_pdf_ingest(tmp_path):
@@ -1781,13 +2530,11 @@ def _fastest_reference_count(text, repeats=3):
 def test_repeated_fields_grow_linearly_with_input_size():
     # The pre-round-13 suffix loop searched the entry tail per candidate, so 4x
     # the input meant ~16x the work. Offset checks make the cost track input
-    # length; a threshold between linear (4x) and quadratic (16x) fails it. The
-    # run-together URL probe also guards the trailer scan against swallowing
-    # later fields.
+    # length; a threshold between linear (4x) and quadratic (16x) fails it.
     probes = (
         ("测量输出能量[J]。 Phase A, 2024-09-12。", ""),
         ("输出变量为作用力[N]。校准日期，2021-03-15。", ""),
-        ("输出变量为作用力[N].校准日期.2021-03-15.www.example.org/", " 后续说明"),
+        ("\n附录A原始数据说明", ""),
     )
     for unit, tail in probes:
         def build(size):
@@ -1801,6 +2548,26 @@ def test_repeated_fields_grow_linearly_with_input_size():
             f"{unit!r}: 4x input grew cost {growth:.1f}x "
             f"({small * 1000:.2f} ms -> {large * 1000:.2f} ms)"
         )
+
+
+@pytest.mark.parametrize("path", ["/", "/新闻.html"])
+def test_newspaper_urls_do_not_match_overlapping_entry_tails(monkeypatch, path):
+    trailer_re = pp._ZH_NEWSPAPER_TRAILER_RE
+    span_length = calls = 0
+
+    def match(text, offset):
+        nonlocal span_length, calls
+        result = trailer_re.match(text, offset)
+        span_length += result.end() - result.start()
+        calls += 1
+        return result
+
+    monkeypatch.setattr(pp, "_ZH_NEWSPAPER_TRAILER_RE", types.SimpleNamespace(match=match))
+    field = f"输出变量为作用力[N].校准日期.2021-03-15.www.example.org{path}"
+    text = "[1]给出对称模型。" + field * 128 + " 后续说明"
+    assert pp.reference_entry_count(text) == 0
+    assert calls == 128
+    assert span_length <= len(text)
 
 
 class _SlicedText(str):

@@ -8,9 +8,8 @@ from models import Chunk, ChunkStatus
 from domain_limits import DomainLimitPolicy
 from translate_accounts import _make_client_for_env
 from translate_batch import with_api_retry
-from chunk_cache import load_chunk_texts, cache_path
 import preprocess_translations as pp
-from source_gate import source_gate_reason
+from source_gate import load_gate_chunks, source_gate_reason
 
 logger = logging.getLogger("worker_approver")
 
@@ -220,8 +219,9 @@ class ApproverWorker:
 
             # Load each document's text cache ONCE for all its chunks.
             doc_ids = {r.document_id for r in rows}
+            gate_cfg = self.gate_config if self.gate_enabled else None
             text_cache = {
-                doc_id: load_chunk_texts(cache_path(self.chunks_dir, doc_id))
+                doc_id: load_gate_chunks(self.chunks_dir, doc_id, gate_cfg)
                 for doc_id in doc_ids
             }
 
@@ -231,7 +231,7 @@ class ApproverWorker:
             ) as pool:
                 futures = {
                     pool.submit(
-                        self._evaluate_chunk, r, text_cache.get(r.document_id, {})
+                        self._evaluate_chunk, r, *text_cache[r.document_id]
                     ): r
                     for r in rows
                 }
@@ -285,20 +285,19 @@ class ApproverWorker:
             logger.debug("No unevaluated chunks found")
         return total_approved + total_rejected
 
-    def _evaluate_chunk(self, row, doc_texts):
+    def _evaluate_chunk(self, row, chunks, section_rejections=None):
         """Evaluates a single chunk. Returns (approved, gated).
 
         `approved` is True/False, or None on LLM error. `gated` is True when the
         deterministic source gate made the decision (no LLM call was spent).
 
-        `row` is a lightweight (id, document_id, chunk_idx) tuple and
-        `doc_texts` is the preloaded {corpus_id: [chunk_str, ...]} for its
-        document. The DB write is deferred to a bulk update by the caller.
+        `row` is a lightweight (id, document_id, chunk_idx) tuple. The chunk
+        texts and section verdicts are preloaded for its document.
+        The DB write is deferred to a bulk update by the caller.
         """
-        chunk_list = doc_texts.get(str(row.document_id))
         en_text = None
-        if chunk_list and 0 <= row.chunk_idx < len(chunk_list):
-            en_text = chunk_list[row.chunk_idx]
+        if 0 <= row.chunk_idx < len(chunks):
+            en_text = chunks[row.chunk_idx]
 
         if not en_text:
             logger.warning(
@@ -313,6 +312,7 @@ class ApproverWorker:
                 en_text,
                 self.gate_config,
                 math_protection_enabled=self.math_protection_enabled,
+                section_reason=(section_rejections or {}).get(row.chunk_idx),
             )
             if reason:
                 logger.debug(

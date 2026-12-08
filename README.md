@@ -162,10 +162,8 @@ Key features for Russian academic ingestion (e.g., CyberLeninka papers):
 
 ### Chinese (`zh→fa`) Academic Ingestion
 
-Chinese sources are supported through the same knobs: `translate.source_language: zh`
-in `config.yaml` plus the CJK keys in `preprocess_translations.yaml`. English and
-Russian pipelines are unaffected (the zh paths are gated on the configured source
-language / detected script).
+Set `translate.source_language: zh` in `config.yaml`. The CJK settings in
+`preprocess_translations.yaml` control the Chinese-specific filters.
 
 - **Chinese-only corpus gate (document level)**: `source.min_doc_han_ratio`
   (default 0.15) quarantines a PDF that is not Han-dominant, and
@@ -177,11 +175,15 @@ language / detected script).
   Russian-only). Reason recorded: `foreign_language_document (...)`.
 - **Chunk-level script gate**: `source_script_ok` requires
   `filters.language_validation.min_source_han_ratio` (0.30, 0.20 for short text).
-  The shared lingua candidate list stays the en/ru baseline; `Chinese` +
-  `Japanese` are added only for a zh pipeline, where the foreign-language rule
-  allows both — lingua routinely calls a Chinese chunk with a Japanese quotation
-  "Japanese", and the document-level kana gate is the reliable Japanese filter.
-  A Russian chunk that quotes Han is still judged with the Russian baseline.
+  The ingester uses layout boundaries to isolate labeled English and Japanese
+  abstracts before chunking, even on the same page as Chinese prose. Approval
+  and CSV cleaning reject Japanese prose at 10 kana and 20% of Han + kana by
+  default. Bounded inline Japanese quotations in Chinese prose remain eligible.
+- **Persian target script**: The shared CSV cleaner applies
+  `filters.language_validation.max_target_han_span` (default 12) to both single
+  Han spans and the total copied Han across prose fragments separated by
+  measurements or acronyms. Exact source links and TeX, and short source names
+  in quotes or parentheses, remain eligible.
 - **Word counting**: `preprocess_translations.word_count` and
   `math_protection.meaningful_prose_word_count` count each Han character as a
   word, so Chinese prose is not mistaken for a short/formula-only fragment.
@@ -193,12 +195,18 @@ language / detected script).
   Han, so their chunk boundaries are unchanged.
 - **Length caps**: zh→fa expands far more than en/ru→fa (one Han character ≈ one
   Persian word), so `filters.pair_consistency.max_fa_cjk_en_char_ratio` (8.0) and
-  `max_fa_chars` (16000) give CJK pairs the extra room.
+  `max_fa_cjk_chars` (16000) give CJK pairs the extra room.
 - **TOC / bibliography**: the TOC index rule recognizes `……` leaders; a
-  standalone Chinese heading (`参考文献`, `引用文献`, `参考资料`) is rejected
-  regardless of the word-count limit. A Chinese entry counts toward the density
-  thresholds only when a line-start `[n]` marker is followed by Han **and** the
-  whole entry (continuation lines joined) carries bibliographic evidence: a
+  standalone Chinese heading (`参考文献`, `引用文献`, `参考资料`, or Markdown
+  `# 参考文献`) is rejected regardless of the word-count limit. Plain and Markdown
+  ingestion isolate recognized reference runs before chunking, including across
+  page breaks in `plain` and `pymupdf4llm`. A running header with volume/page
+  labels can connect consecutively numbered entries at a page break. Appendix
+  headings such as `附录A原始数据说明` close the reference run. If a section exceeds
+  `max_chars`, approval checks it after rejoining its cached fragments. A Chinese
+  entry counts toward the density thresholds only when a line-start `[n]` marker
+  is followed by Han **and** the whole entry (continuation lines joined) carries
+  bibliographic evidence: a
   GB/T 7714 type suffix in citation context (a plausible author field, then
   `[J].` / `[M]。` / `[EB/OL]`, then a full bibliographic field: a complete
   place:publisher pair, a name followed by a comma and a publication year or
@@ -217,9 +225,11 @@ language / detected script).
   masthead+date field must close the entry: a prose label that keeps running
   past the date (`校准日期，2021-03-15。第一组试验…`) is not evidence, while
   structured trailing metadata still counts: an attached URL
-  (`www.bjnews.com.cn/…`, `https://…`) and/or a language note
-  (`(in Chinese).`, `(in Chinese, with English abstract)`), in either order
-  with whitespace between them. Other parenthesised notes (a lab observation)
+  (`www.bjnews.com.cn/detail/archive(新闻).html`, `https://…`), a language note
+  (`(In Chinese).`, `（繁體中文）。`, `（中文，附英文摘要）。`), in either order
+  with whitespace between them, or both. URLs can include internal commas,
+  semicolons and balanced parentheses. Adjacent Chinese punctuation still
+  separates the link from prose. Other parenthesised notes (a lab observation)
   are prose. An online-first journal field (name + full date after `[J]`) needs
   the DOI or URL to start directly after the date's close (period or comma).
   Latin journal titles keep title punctuation (a colon, an internal comma, a
@@ -228,13 +238,22 @@ language / detected script).
   abbreviation marker only on a capitalized token followed by a capitalized
   word (`J. Bridge Eng.`, `J. Comput. Phys.`, `J. Geophys. Res.`). A lone
   period token can end a sentence (`constant.`, `FEM.`, `May.`), so it needs
-  journal-name evidence: the name starts with an initial, every period token is
-  a multi-letter abbreviation, or the name carries an internal-capital token
-  (`Proc. IMechE`). Entry-end, identifier, and trailer checks use match offsets,
-  and trailer URLs are limited to URL characters so run-together text cannot
-  make the suffix scan copy or rescan entry tails.
+  journal-name evidence. A title may contain a single abbreviation (`Opt. Express`)
+  or an interior initial (`Eur. Phys. J. C`). Entry-end, identifier, and trailer
+  checks use match offsets, and a trailer URL stops at a bracketed type marker to
+  avoid rescanning overlapping entry tails.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
+
+**Existing Chinese caches:** While submissions are paused, run
+`uv run python regate_approved_chunks.py` from the instance directory. Review
+the counts, then rerun with `--apply` to block pending approvals for bibliography
+fragments that the current gate finds in adjacent cached chunks, including when
+ingestion recorded no section breaks. If a cached chunk mixes body prose with
+references or a foreign abstract, re-ingest its PDF to separate them. Ingestion
+skips paths already in the database. Use a fresh instance for those PDFs if
+you need to retain existing translations, or see the domain-scoped
+[reset instructions](#restarting-a-corpus-from-scratch).
 
 ### Mathematics and LaTex training pairs
 
@@ -243,6 +262,10 @@ LaTeX parser identifies structured TeX spans (`$...$`, `\(...\)`, `\[...\]`,
 and common display environments); the target must contain the exact same raw
 spans in the same order. Each cleaned row records `math_parse_status`,
 `math_span_count`, and `math_match_status` for auditing.
+Both CSV paths compare raw TeX and normalize only the surrounding prose, so
+compatibility characters such as `（cm³）` survive cleaning. With exact math
+matching enabled, rows are rejected if normalization changes which TeX spans
+are recognized, for example by folding full-width dollar signs into delimiters.
 Formula-only samples are rejected before translation, saving an API request;
 they do not teach prose translation. The pipeline deliberately does **not**
 infer or repair broken PDF/OCR notation. Parser failures are marked

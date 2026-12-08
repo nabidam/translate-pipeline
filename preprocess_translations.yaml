@@ -90,10 +90,11 @@ filters:
     enabled: true
     min_en_latin_ratio: 0.30
     min_source_cyrillic_ratio: 0.30
-    # Chinese (source_language: zh): minimum Han share of a source chunk.
-    # Japanese-vs-Chinese is decided once per document by the ingester
-    # (source.min_doc_han_ratio / source.max_doc_kana_share), not per chunk.
+    # Chinese (source_language: zh): require Han in the source and limit Han
+    # prose in the Persian target. Exact source TeX and links are exempt.
     min_source_han_ratio: 0.30
+    max_target_han_span: 12  # one Han span or total copied Han across prose fragments
+    max_target_han_name_chars: 6  # each source-attested parenthesized or quoted name
     min_fa_arabic_ratio: 0.25
     reject_probable_swaps: true
     short_text_min_en_latin_ratio: 0.20
@@ -105,12 +106,14 @@ filters:
   # language_validation cannot tell English from French/German, so bilingual
   # standards (ISO/IEC en-fr, en-de) pass it. This rule classifies the actual
   # language and rejects chunks whose dominant language is confidently not in
-  # the allowed list. Requires the lingua-language-detector package; if it is not
-  # installed the rule silently disables itself.
+  # the allowed list. Lingua-based detection requires lingua-language-detector.
+  # The zh kana check also works without that package.
   foreign_language_filter:
     enabled: true
     min_words: 5          # skip very short chunks (headings / symbol strings)
     min_confidence: 0.65  # lingua relative confidence for the top language
+    zh_min_kana_count: 10  # minimum kana in the prose or a labeled abstract
+    zh_min_kana_share: 0.20  # share of Han + kana outside inline quotations
     languages:            # candidate set; MUST include English. zh adds Chinese/Japanese at runtime.
       - English
       - Russian

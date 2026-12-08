@@ -25,7 +25,9 @@ message, so a mis-set ``source.extractor`` never silently degrades.
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import accumulate
 
 import pymupdf
 
@@ -35,6 +37,8 @@ class ExtractResult:
     text: str
     page_count: int
     is_markdown: bool
+    page_starts: tuple[int, ...] = ()
+    block_starts: tuple[int, ...] = ()
 
 
 # Unwrap scientific super/subscript and underline tags to their inner text.
@@ -50,10 +54,35 @@ def _page_count(path: str) -> int:
         return len(doc)
 
 
-def extract_plain(path: str) -> ExtractResult:
+def _join_pages(pages: list[str], separator: str, *, is_markdown: bool) -> ExtractResult:
+    starts = tuple(accumulate((len(page) + len(separator) for page in pages), initial=0))[:-1]
+    return ExtractResult(separator.join(pages), len(pages), is_markdown, starts)
+
+
+def extract_plain(path: str, *, include_block_starts: bool = False) -> ExtractResult:
+    separator = "\n\n"
+    pages = []
+    block_starts: list[int] = []
+    offset = 0
     with pymupdf.open(path) as doc:
-        pages = [page.get_text("text") for page in doc]
-        return ExtractResult("\n\n".join(pages), len(pages), False)
+        for page in doc:
+            if include_block_starts:
+                text_page = page.get_textpage(flags=pymupdf.TEXTFLAGS_TEXT)
+                text = text_page.extractText()
+                blocks = [block[4] for block in text_page.extractBLOCKS() if block[6] == 0]
+                # Retain the original text. Use interior offsets only when the
+                # block extraction maps exactly onto that text.
+                if "".join(blocks) == text:
+                    block_starts.extend(accumulate(map(len, blocks[:-1]), initial=offset))
+                else:
+                    block_starts.append(offset)
+            else:
+                text = page.get_text("text")
+            pages.append(text)
+            offset += len(text) + len(separator)
+    result = _join_pages(pages, separator, is_markdown=False)
+    result.block_starts = tuple(block_starts)
+    return result
 
 
 def extract_pymupdf4llm(path: str, **_options) -> ExtractResult:
@@ -67,8 +96,8 @@ def extract_pymupdf4llm(path: str, **_options) -> ExtractResult:
     # Classic table-aware path; the 1.28 default use_layout(True) invokes
     # Tesseract OCR we neither need (born-digital PDFs) nor require installed.
     pymupdf4llm.use_layout(False)
-    md = pymupdf4llm.to_markdown(path, show_progress=False)
-    return ExtractResult(unwrap_sci_tags(md), _page_count(path), True)
+    md_pages = pymupdf4llm.to_markdown(path, page_chunks=True, show_progress=False)
+    return _join_pages([unwrap_sci_tags(page["text"]) for page in md_pages], "", is_markdown=True)
 
 
 def extract_docling(path: str, artifacts_path=None, do_ocr=False, **_options) -> ExtractResult:
@@ -94,7 +123,7 @@ def extract_docling(path: str, artifacts_path=None, do_ocr=False, **_options) ->
     return ExtractResult(unwrap_sci_tags(md), _page_count(path), True)
 
 
-_BACKENDS = {
+_BACKENDS: dict[str, Callable[..., ExtractResult]] = {
     "plain": extract_plain,
     "pymupdf4llm": extract_pymupdf4llm,
     "docling": extract_docling,

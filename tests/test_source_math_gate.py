@@ -62,7 +62,7 @@ def test_approval_model_cannot_override_enabled_formula_only_gate(monkeypatch):
 
     approved, gated = worker._evaluate_chunk(
         SimpleNamespace(document_id=1, chunk_idx=0),
-        {"1": [r"\(x = 1\)"]},
+        [r"\(x = 1\)"],
     )
 
     assert (approved, gated) == (False, True)

@@ -7,9 +7,11 @@ import re
 import statistics
 import time
 import unicodedata
-from bisect import bisect_left
-from collections import Counter, defaultdict
+from bisect import bisect_left, bisect_right
+from collections import Counter
+from collections.abc import Iterable, Iterator
 from datetime import datetime
+from itertools import chain
 
 import yaml
 from pylatexenc.latexwalker import LatexEnvironmentNode, LatexMathNode, LatexWalker, LatexWalkerParseError
@@ -37,6 +39,25 @@ CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 # which is how a Chinese-only pipeline tells a Japanese document/chunk apart.
 HAN_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]")
 KANA_RE = re.compile(r"[\u3040-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]")
+# Count Han across PDF line wraps, Chinese punctuation and scientific notation.
+# Persian words and quotation marks still separate spans.
+_TARGET_HAN_SPAN_RE = re.compile(
+    HAN_RE.pattern
+    + r"(?:[\s,，、.。!?！？:：;；%％٪‰°/+±−–\-^*×=·~]*" + HAN_RE.pattern + r")*"
+)
+_TARGET_MEASUREMENT = r"\d+(?:[.,٫]\d+)?(?:\s*[°µμ%％٪‰A-Za-z][A-Za-z\d/·^−\-]*)?"
+_TARGET_MEASUREMENT_RE = re.compile(
+    r"[(（][ \t]*[+−\-]?" + _TARGET_MEASUREMENT + r"[ \t]*[)）]|" + _TARGET_MEASUREMENT
+)
+_HAN_RUN_RE = re.compile(HAN_RE.pattern + "+")
+_HAN_NAME_LIST = _HAN_RUN_RE.pattern + r"(?:[ \t]*[,，、][ \t]*" + _HAN_RUN_RE.pattern + r")*"
+_TARGET_HAN_NAMES_RE = re.compile(
+    r"[(（][ \t]*" + _HAN_NAME_LIST + r"[ \t]*[)）]"
+    + "".join(
+        f"|{opening}{_HAN_RUN_RE.pattern}{closing}"
+        for opening, closing in ("«»", "“”", "「」", "『』", '""')
+    )
+)
 ALPHA_RE = re.compile(r"[^\W\d_]", re.UNICODE)
 URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
@@ -59,7 +80,7 @@ REFERENCE_ENTRY_RE = re.compile(
 # token is enough: PDF extraction wraps prose mid-line, so ordinary text can
 # start a line with "[1]表明…" or name a matrix "[XYZ]". Evidence may span the
 # entry's continuation lines.
-_ZH_ENTRY_MARKER_RE = re.compile(r"^[^\S\r\n]*\[\d{1,3}\][^\S\r\n]*")
+_ZH_ENTRY_MARKER_RE = re.compile(r"^[^\S\r\n]*\[(\d{1,3})\][^\S\r\n]*")
 # Real document-type codes (GB/T 7714-2015), optionally with a carrier suffix
 # ("[J/OL]", "[M/CD]"). A matrix name such as "[XYZ]" is deliberately not one.
 _ZH_PUBLICATION_TYPE = (
@@ -76,9 +97,9 @@ _ZH_ENTRY_EVIDENCE_RE = re.compile(
 )
 # A GB/T 7714 type suffix ("题名[J]." / "题名[EB/OL]。"), scanned linearly.
 # The type code is captured: newspaper fields are only valid after [N]/[N/OL].
-_ZH_TYPE_SUFFIX_RE = re.compile(
-    r"\[(" + _ZH_PUBLICATION_TYPE + r")\][^\S\r\n]*[.．。]"
-)
+_ZH_TYPE_CODE = r"\[(" + _ZH_PUBLICATION_TYPE + r")\]"
+_ZH_TYPE_SUFFIX_RE = re.compile(_ZH_TYPE_CODE + r"[^\S\r\n]*[.．。]")
+_ZH_ENTRY_EVIDENCE_HINT_RE = re.compile(_ZH_TYPE_CODE + r"|(?:19|20)\d{2}")
 # Organisation names that close a publisher field ("北京: 科学出版社",
 # "上海: 同济大学出版社", "南京: 东南大学", "香港: 三聯書店"). Both simplified
 # and traditional forms are listed. A generic colon label is not publisher
@@ -148,20 +169,30 @@ _ZH_NEWSPAPER_FIELD_RE = re.compile(
 # note ("(in Chinese).", "(in Chinese, with English abstract)"). Whitespace may
 # separate the trailer fields. Prose that keeps running after the date is not
 # one, so the entry-end check in _zh_type_suffix_evidence still applies.
-# The URL charset is ASCII URL characters only, so a run-together URL stops at
-# the next field ("…/[N]…", "…/校准日期…") instead of swallowing the entry tail.
+# Displayed URLs can have Unicode paths. Keep whitespace and bracketed type
+# markers out of the URL so the next field cannot be scanned as part of it.
 _ZH_LANGUAGE_NAME = (
     r"(?:English|Chinese|Russian|Japanese|Korean|Persian|French|German"
     r"|Spanish|Italian|Portuguese|Arabic)"
 )
 _ZH_LANGUAGE_NOTE = (
-    r"\(\s*(?:in\s+)?" + _ZH_LANGUAGE_NAME + r"(?:\s*[,;:]\s*[^()]{0,30})?\s*\)"
+    r"\(\s*(?:(?i:(?:in\s+)?" + _ZH_LANGUAGE_NAME + r")(?:\s*[,;:]\s*[^()]{0,30})?"
+    r"|(?:(?:简体|簡體|繁体|繁體)?中文|汉语|漢語)"
+    r"(?:\s*[,;:、]\s*附\s*(?:英文|中文|日文|法文|俄文)\s*摘要)?"
+    r")\s*\)"
 )
-_ZH_TRAILER_URL = (
-    r"(?:https?://|www\.)[A-Za-z0-9._~:/?#@!$&'*+=%\-]*"
+# Keep internal RFC 3986 punctuation, including commas and semicolons. Stop
+# at whitespace, citation brackets or unmatched parentheses, and leave
+# terminal sentence punctuation outside the link.
+_URL_BODY = r"[\w.~:/?#@!$&'*+,;=%\-]*"
+_URL_TOKEN = (
+    r"(?i:https?://|www\.)" + r"(?=\w)" + _URL_BODY
+    + r"(?:\(" + _URL_BODY + r"\)" + _URL_BODY + r")*(?<![.!?:,;])"
 )
+_INLINE_URL_RE = re.compile(r"(?<![A-Za-z0-9_.])" + _URL_TOKEN)
+_URL_WIDTH_FOLD_DELIMITERS = tuple("（），；：！？．")
 _ZH_NEWSPAPER_TRAILER_RE = re.compile(
-    r"(?:\s*(?:" + _ZH_TRAILER_URL + r"|" + _ZH_LANGUAGE_NOTE + r"|[.。;；,，]))*"
+    r"(?:\s*(?:" + _URL_TOKEN + r"|" + _ZH_LANGUAGE_NOTE + r"|[.。;；,，]))*"
 )
 # Entry end and leading whitespace are checked by offset, so no candidate
 # copies the entry's remaining text (keeps the suffix scan near-linear).
@@ -198,24 +229,62 @@ _ZH_JOURNAL_FIELD_RE = re.compile(
     + _ZH_FULL_DATE
     + _ZH_FIELD_CLOSE
 )
-# Journal-name evidence for period-bearing tokens. A single-token run such as
-# "FEM." or "May." can be a sentence ending, so it only counts when the name
-# starts with an initial ("J. Bridge Eng."), when every period token is a
-# multi-letter abbreviation ("Ann. Geophys.", "Comput. Phys."), or when the
-# name carries an internal-capital token ("Proc. IMechE").
+# A period-bearing token needs corroboration from the name: a leading initial,
+# an abbreviation run, an internal-capital token or title-cased surrounding words.
 _ZH_JOURNAL_PERIOD_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9&'\-]*\.")
 _ZH_JOURNAL_INITIAL_START_RE = re.compile(r"^[A-Z]\.")
 _ZH_JOURNAL_INTERNAL_CAPS_RE = re.compile(r"[A-Za-z][a-z][A-Z]")
+_ZH_JOURNAL_TITLE_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9&'\-]*")
+_ZH_JOURNAL_TITLE_CONNECTORS = {"a", "an", "and", "for", "in", "of", "on", "the", "to"}
 _ZH_AUTHOR_DIGIT_RE = re.compile(r"\d")
 _ZH_AUTHOR_MAX_CHARS = 40
 REFERENCE_HEADING_RE = re.compile(
     r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература|参考文献|引用文献|参考资料)\b",
     re.IGNORECASE,
 )
-# A Chinese bibliography heading is the whole line ("参考文献", "参考文献：").
+# A Chinese bibliography heading is the whole line, with optional Markdown
+# heading markers ("参考文献：", "# 参考文献").
 # Han-aware word counting sees that as 4+ words, past the heading word limit,
 # so it is matched standalone instead of going through that limit.
-REFERENCE_HEADING_ZH_RE = re.compile(r"^(?:参考文献|引用文献|参考资料)\s*[:：]?\s*$")
+REFERENCE_HEADING_ZH_RE = re.compile(
+    r"(?:#{1,6}[ \t]+)?(?:\*\*)?(?:参考文献|參考文獻|引用文献|引用文獻|参考资料|參考資料)"
+    r"(?:\*\*)?[ \t]*[:：]?(?:[ \t]+#{1,6})?"
+)
+# Academic headings end a citation even if extraction put both in one block.
+_JA_ABSTRACT_TITLES = r"(?:要旨|抄録|概要|要約)"
+_ZH_SECTION_HEADING = (
+    r"^[ \t]*(?:#{1,6}[ \t]+\S"
+    r"|(?:\*\*)?(?:\d+(?:\.\d+)*[.、]?[ \t]*)?"
+    r"(?:摘要|引言|前言|緒論|绪论|关键词|關鍵詞|参考文献|參考文獻|(?i:abstract|keywords)|"
+    + _JA_ABSTRACT_TITLES
+    + r")(?:\*\*)?(?=[ \t]*(?:[:：]|$))"
+    r"|(?:\*\*)?(?:附[录錄]|(?i:appendix))(?:[ \t]*[A-Z0-9一二三四五六七八九十]+)?"
+    r"(?:[.、]?[ \t:：]+[^。！？\r\n]{1,80})?(?:\*\*)?[ \t]*$)"
+)
+_ZH_SECTION_HEADING_RE = re.compile(_ZH_SECTION_HEADING, re.MULTILINE)
+_ZH_TIGHT_APPENDIX_RE = re.compile(
+    r"(?:\*\*)?附[录錄][ \t]*[A-Z0-9一二三四五六七八九十]{1,6}[.、]?"
+    + HAN_RE.pattern + r"[^\[\].。!?！？,，;；\r\n]{0,79}(?:\*\*)?"
+)
+_ZH_PAGE_HEADER_RE = re.compile(
+    r"(?:#{1,6}[ \t]+)?(?:\*\*)?(" + HAN_RE.pattern + r"{6,24})"
+    r"(?P<volumes>(?:[ \t]*第[ \t]*\d{1,4}[ \t]*[卷期]){1,2})?"
+    r"(?:[ \t]+(?:\d{1,5}|(?P<labelled_page>第[ \t]*\d{1,5}[ \t]*[页頁])))?(?:\*\*)?"
+)
+_FOREIGN_ABSTRACT_HEADING_RE = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:(?P<english>(?i:abstract))|" + _JA_ABSTRACT_TITLES
+    + r")(?:\*\*)?[ \t]*(?:[:：][ \t]*|(?=$))",
+    re.MULTILINE,
+)
+_ABSTRACT_END_RE = re.compile(
+    r"\n[ \t]*\n|" + _ZH_SECTION_HEADING
+    + r"|^[ \t]*(?:\*\*)?\d{1,2}(?:\.\d{1,2})*(?:[.、][ \t]*|[ \t]+)"
+    + HAN_RE.pattern + r"{2,30}(?:\*\*)?[ \t]*$",
+    re.MULTILINE,
+)
+_CJK_QUOTATION_RE = re.compile(
+    r"「[^「」\n]*(?:\n[^「」\n]+)?」|『[^『』\n]*(?:\n[^『』\n]+)?』|“[^“”\n]*(?:\n[^“”\n]+)?”"
+)
 CONTROL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
 CORRUPT_C0_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x15\x17-\x19\x1B-\x1F\x7F]")
 INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
@@ -337,6 +406,42 @@ def normalize_text(text, cfg):
     return text
 
 
+def _pair_literals(text: str, *, include_urls: bool) -> Iterator[re.Match[str]]:
+    # Scan URLs only between equations: '$' can occur in both kinds of literal.
+    end = 0
+    for math in MATH_SPAN_RE.finditer(text):
+        if include_urls:
+            yield from _INLINE_URL_RE.finditer(text, end, math.start())
+        yield math
+        end = math.end()
+    if include_urls:
+        yield from _INLINE_URL_RE.finditer(text, end)
+
+
+def _normalize_pair_parts(text: str, cfg: dict, literals: Iterable[re.Match[str]]) -> list[str]:
+    """Return alternating normalized prose gaps and verbatim literals."""
+    parts: list[str] = []
+    end = 0
+    left = ""
+    url_boundary = ""
+    for literal in literals:
+        # Mark the edges next to literals as nonblank during whitespace
+        # normalization, so a space or newline next to TeX isn't trimmed away.
+        gap = normalize_text(left + text[end:literal.start()] + "|", cfg)
+        parts.extend((url_boundary + gap[len(left):-1], literal.group()))
+        end = literal.end()
+        left = "|"
+        url_boundary = ""
+        # Folding a Chinese delimiter against a URL can extend the link into
+        # adjacent prose. Retain that delimiter as part of the next prose gap.
+        if literal.re is _INLINE_URL_RE and text.startswith(_URL_WIDTH_FOLD_DELIMITERS, end):
+            url_boundary = text[end]
+            end += 1
+    tail = normalize_text(left + text[end:], cfg)
+    parts.append(url_boundary + tail[len(left):])
+    return parts
+
+
 def normalize_for_hash(text):
     text = unicodedata.normalize("NFKC", text or "")
     text = text.translate(PERSIAN_CHAR_MAP)
@@ -419,7 +524,7 @@ def parse_math_spans(text):
     for candidate in fallback:
         try:
             nodes, _, _ = LatexWalker(candidate, tolerant_parsing=False).get_latex_nodes()
-        except LatexWalkerParseError:
+        except (LatexWalkerParseError, IndexError):
             return fallback, "untrusted"
         math_nodes = tuple(_parsed_math_nodes(nodes))
         if len(math_nodes) != 1 or math_nodes[0].pos != 0 or math_nodes[0].len != len(candidate):
@@ -486,13 +591,44 @@ def canonicalize_row(row, cfg):
     raw_en = row.get("en", "") or ""
     raw_fa = row.get("fa", "") or ""
     c0_count = max(len(CORRUPT_C0_RE.findall(raw_en)), len(CORRUPT_C0_RE.findall(raw_fa)))
-    en_text = normalize_text(raw_en, cfg)
-    fa_text = normalize_text(raw_fa, cfg)
+    is_zh = source_language_of(cfg) in ZH_SOURCE_ALIASES
+    en_literals = tuple(_pair_literals(raw_en, include_urls=is_zh))
+    en_parts = _normalize_pair_parts(raw_en, cfg, en_literals)
+    fa_parts = _normalize_pair_parts(raw_fa, cfg, _pair_literals(raw_fa, include_urls=is_zh))
     domain = normalize_text(row.get("domain", ""), cfg) or cfg_get(
         cfg, "input.default_domain", "unknown"
     )
-    result = {"id": row_id, "en": en_text, "fa": fa_text, "domain": domain, "c0_count": c0_count}
-    result.update(math_metadata(en_text, fa_text))
+    result = {
+        "id": row_id, "en": "".join(en_parts), "fa": "".join(fa_parts),
+        "domain": domain, "c0_count": c0_count,
+    }
+    raw_math = math_metadata(raw_en, raw_fa)
+    result.update(raw_math)
+    if is_zh and HAN_RE.search(result["fa"]):
+        # Exempt only literals that survived intact, with the same multiplicity.
+        # Use the raw slices so normalization cannot turn a changed link into a match.
+        preserved = Counter(match.group() for match in en_literals if match.re is _INLINE_URL_RE)
+        if result["math_match_status"] == "matched":
+            preserved.update(result["_en_math_spans"])
+        for index in range(1, len(fa_parts), 2):
+            literal = fa_parts[index]
+            if preserved[literal]:
+                preserved[literal] -= 1
+                fa_parts[index] = " "
+        result["_zh_prose"] = (" ".join(en_parts[::2]), "".join(fa_parts))
+
+    # Folding width or removing controls can create TeX in the prose gaps or
+    # change where an existing delimiter closes. Audit the actual CSV fields
+    # and reject these rows when exact math preservation is required.
+    if any(
+        result[field] != raw and tuple(MATH_SPAN_RE.findall(result[field])) != raw_spans
+        for field, raw, raw_spans in (
+            ("en", raw_en, raw_math["_en_math_spans"]),
+            ("fa", raw_fa, raw_math["_fa_math_spans"]),
+        )
+    ):
+        result.update(math_metadata(result["en"], result["fa"]))
+        result["_math_normalization_changed"] = True
     return result
 
 
@@ -563,12 +699,8 @@ def _zh_journal_name_is_plausible(name):
     """True when a period-bearing journal name has citation-name evidence.
 
     ``We used FEM. Dataset A`` and ``Tests began in May. Load case A`` fit the
-    loose name grammar, but a lone sentence-ending word is not an abbreviation
-    run. Accept a lone period token only when the name starts with an initial
-    (``J. Bridge Eng.``); otherwise require every period token to be a
-    multi-letter abbreviation (``Ann. Geophys.``, ``Comput. Phys.``) or an
-    internal-capital token (``Proc. IMechE``). Names without periods are
-    unaffected.
+    loose name grammar. A lone abbreviation (``Opt. Express``) or interior
+    initial (``Eur. Phys. J. C``) needs surrounding words shaped like a title.
     """
     period_words = _ZH_JOURNAL_PERIOD_WORD_RE.findall(name)
     if not period_words:
@@ -577,7 +709,14 @@ def _zh_journal_name_is_plausible(name):
         return True
     if len(period_words) >= 2 and all(len(word) > 2 for word in period_words):
         return True
-    return _ZH_JOURNAL_INTERNAL_CAPS_RE.search(name) is not None
+    if _ZH_JOURNAL_INTERNAL_CAPS_RE.search(name):
+        return True
+    if all(len(word) > 2 and word[:-1].isupper() for word in period_words):
+        return False  # An isolated uppercase acronym could end a sentence.
+    words = _ZH_JOURNAL_TITLE_WORD_RE.findall(name)
+    return len(words) >= 2 and all(
+        word[0].isupper() or word in _ZH_JOURNAL_TITLE_CONNECTORS for word in words
+    )
 
 
 def _zh_type_suffix_evidence(entry):
@@ -640,46 +779,77 @@ def _zh_type_suffix_evidence(entry):
     return False
 
 
-def _zh_reference_entry_count(text):
-    """Count line-start Chinese bibliography entries that carry entry evidence.
+def _zh_entry_has_evidence(lines: list[str]) -> bool:
+    entry = " ".join(lines)
+    return _ZH_ENTRY_EVIDENCE_RE.search(entry) is not None or _zh_type_suffix_evidence(entry)
+
+
+def _separate_url_delimiter(match: re.Match[str]) -> str:
+    if match.string.startswith(_URL_WIDTH_FOLD_DELIMITERS, match.end()):
+        return match.group() + " "
+    return match.group()
+
+
+def _reference_entry_spans(
+    text: str, *, include_legacy: bool = False
+) -> Iterator[tuple[int, int, bool, int | None]]:
+    """Locate bibliography entries, marking those verified by the Han rule.
 
     Each candidate entry is its continuation lines joined with a space, so a
     year or page range wrapped by PDF extraction still matches; the candidate
-    ends at the next "[n]" marker or a blank line, so evidence cannot leak into
-    a neighbouring entry. Width-folded (NFKC) so full-width markers (［１］,
-    ［Ｊ］) match the ASCII patterns. The fold is local to this count; en/ru
-    text has no Han-initial entries, so their count is unaffected.
+    ends at the next entry, heading or blank line, so evidence cannot leak
+    into a neighbouring entry or appendix. Width-fold each line for matching
+    full-width markers (［１］, ［Ｊ］); offsets still refer to the original text.
+    With include_legacy, Latin/Cyrillic entries also delimit a mixed run.
     """
-    folded = unicodedata.normalize("NFKC", text or "")
-    count = 0
-    in_entry = False
-    han_start = False
-    entry_lines = []
-
-    def close_entry():
-        nonlocal count
-        if not (in_entry and han_start):
-            return
-        entry = " ".join(entry_lines).strip()
-        if _ZH_ENTRY_EVIDENCE_RE.search(entry) or _zh_type_suffix_evidence(entry):
-            count += 1
-
-    for line in folded.splitlines():
+    offset = 0
+    entry_start = None
+    entry_number = None
+    is_han_entry = False
+    entry_lines: list[str] = []
+    could_have_evidence = False
+    for raw_line in chain(text.splitlines(keepends=True), ("",)):
+        # Keep the URL terminated even when width folding turns its adjacent
+        # punctuation into valid URL characters. Offsets still use raw_line.
+        line = _INLINE_URL_RE.sub(_separate_url_delimiter, raw_line) if URL_RE.search(raw_line) else raw_line
+        line = unicodedata.normalize("NFKC", line).rstrip()
         marker = _ZH_ENTRY_MARKER_RE.match(line)
-        if marker:
-            close_entry()
-            rest = line[marker.end():]
-            in_entry = True
-            han_start = bool(HAN_RE.match(rest))
-            entry_lines = [rest] if rest else []
-        elif not line.strip():
-            close_entry()
-            in_entry = False
+        legacy = include_legacy and REFERENCE_ENTRY_RE.match(raw_line.lstrip())
+        # A heading-like line can also occur in a wrapped title. Cut only
+        # after publication evidence. Keep volume/page labels out of the
+        # entry itself so only page position can bridge a run over that line.
+        verified_end = False
+        if is_han_entry and could_have_evidence:
+            stripped = line.lstrip()
+            header = _ZH_PAGE_HEADER_RE.fullmatch(stripped) if include_legacy else None
+            if _ZH_TIGHT_APPENDIX_RE.fullmatch(stripped) or (
+                header and (header["volumes"] or header["labelled_page"])
+            ):
+                verified_end = _zh_entry_has_evidence(entry_lines)
+        if marker or legacy or not line or _ZH_SECTION_HEADING_RE.match(line) or verified_end:
+            if entry_start is not None and (
+                not is_han_entry
+                or verified_end
+                or (could_have_evidence and _zh_entry_has_evidence(entry_lines))
+            ):
+                yield entry_start, offset, is_han_entry, entry_number
+            entry_number = int(marker.group(1)) if marker else None
             entry_lines = []
-        elif in_entry:
+            could_have_evidence = False
+            if marker and HAN_RE.match(line, marker.end()):
+                is_han_entry = True
+                entry_start = offset
+                line = line[marker.end():]
+            else:
+                is_han_entry = False
+                entry_start = offset if legacy else None
+        if is_han_entry:
             entry_lines.append(line.strip())
-    close_entry()
-    return count
+            # All of the evidence rules need a type code or a year. Avoid
+            # rescanning a long block of prose at each possible heading.
+            if not could_have_evidence:
+                could_have_evidence = _ZH_ENTRY_EVIDENCE_HINT_RE.search(line) is not None
+        offset += len(raw_line)
 
 
 def reference_entry_count(text):
@@ -691,7 +861,94 @@ def reference_entry_count(text):
     Chinese line-start entries are counted separately because their evidence
     test (marker or year/volume fields) is stricter than a bare "[n]" line.
     """
-    return len(REFERENCE_ENTRY_RE.findall(text)) + _zh_reference_entry_count(text)
+    return len(REFERENCE_ENTRY_RE.findall(text)) + sum(
+        1 for _ in _reference_entry_spans(text)
+    )
+
+
+def _reference_entries_dominate(entries, length, cfg):
+    return entries >= int(
+        cfg_get(cfg, "filters.reference_filter.min_reference_entries", 3)
+    ) and 1000 * entries / max(length, 1) >= float(
+        cfg_get(cfg, "filters.reference_filter.min_entry_density_per_1k", 6.0)
+    )
+
+
+def _page_header_between(text: str, start: int, stop: int, page_starts: tuple[int, ...]) -> bool:
+    page = bisect_left(page_starts, start)
+    if page == len(page_starts) or page_starts[page] >= stop:
+        return False
+    page_start = page_starts[page]
+    header = _ZH_PAGE_HEADER_RE.fullmatch(unicodedata.normalize("NFKC", text[page_start:stop].strip()))
+    return (
+        header is not None
+        and not _ZH_SECTION_HEADING_RE.match(header.group(1))
+        and not text[start:page_start].strip()
+    )
+
+
+def reference_sections(
+    text: str, cfg: dict, *, page_starts: tuple[int, ...] = ()
+) -> list[tuple[int, int]]:
+    """Find Chinese reference runs before chunking, including page breaks."""
+    if source_language_of(cfg) not in ZH_SOURCE_ALIASES or not is_enabled(
+        cfg, "filters.reference_filter"
+    ):
+        return []
+
+    sections = []
+    entries = section_start = section_end = 0
+    chinese_context = False
+    last_number = None
+
+    def close_section():
+        if not entries or not chinese_context:
+            return
+        end = section_end
+        while end > section_start and text[end - 1].isspace():
+            end -= 1
+        if _reference_entries_dominate(entries, end - section_start, cfg):
+            sections.append((section_start, end))
+
+    for entry_start, entry_end, is_han_entry, number in _reference_entry_spans(
+        text, include_legacy=True
+    ):
+        if entries and (
+            not text[section_end:entry_start].strip()
+            or (
+                last_number is not None
+                and number == last_number + 1
+                and _page_header_between(text, section_end, entry_start, page_starts)
+            )
+        ):
+            entries += 1
+            section_end = entry_end
+            chinese_context |= is_han_entry
+            last_number = number
+            continue
+
+        close_section()
+        entries = 0
+        # Only start a run at a block boundary or just after its heading. A
+        # numbered line wrapped inside a body paragraph stays with that prose.
+        previous_end = entry_start
+        while previous_end and text[previous_end - 1].isspace():
+            previous_end -= 1
+        previous_start = text.rfind("\n", 0, previous_end) + 1
+        chinese_context = is_han_entry
+        if REFERENCE_HEADING_ZH_RE.fullmatch(text[previous_start:previous_end].strip()):
+            section_start = previous_start
+            chinese_context = True
+        elif previous_end == 0 or text.count("\n", previous_end, entry_start) >= 2:
+            section_start = entry_start
+        else:
+            continue
+        entries = 1
+        section_end = entry_end
+        last_number = number
+
+    close_section()
+    return sections
 
 
 def reject_references(row, cfg):
@@ -705,7 +962,7 @@ def reject_references(row, cfg):
         return None
     en_text = row["en"]
 
-    if REFERENCE_HEADING_ZH_RE.match(en_text.strip()):
+    if REFERENCE_HEADING_ZH_RE.fullmatch(en_text.strip()):
         return "reference_like"
 
     if REFERENCE_HEADING_RE.match(en_text.strip()) and word_count(en_text) <= int(
@@ -713,12 +970,7 @@ def reject_references(row, cfg):
     ):
         return "reference_like"
 
-    entries = reference_entry_count(en_text)
-    if entries >= int(
-        cfg_get(cfg, "filters.reference_filter.min_reference_entries", 3)
-    ) and 1000 * entries / max(len(en_text), 1) >= float(
-        cfg_get(cfg, "filters.reference_filter.min_entry_density_per_1k", 6.0)
-    ):
+    if _reference_entries_dominate(reference_entry_count(en_text), len(en_text), cfg):
         return "reference_like"
 
     return None
@@ -753,8 +1005,8 @@ def source_document_language_reason(
     Russian documents shorter than 100 non-whitespace characters are never
     judged (too little signal). Chinese uses the thresholds at any length that
     passed the ingester's minimum-text check: a short Japanese PDF (below the
-    100-character guard) would otherwise be admitted, and the chunk gate allows
-    Japanese classification by design, leaving no later document-level veto.
+    100-character guard) would otherwise be admitted. The chunk gate separately
+    checks for Japanese sections in otherwise Chinese documents.
     """
     text = full_text or ""
     lang = str(source_language or "").strip().lower()
@@ -791,10 +1043,8 @@ def source_script_ok(text, cfg, *, short=None):
     - For Russian sources (source_language='ru' or when allowed contains Russian without English):
       requires Cyrillic content (char_ratio(CYRILLIC_RE) >= min_cyr). Pure Latin/English text is rejected.
     - For Chinese sources (source_language='zh'): requires Han content
-      (char_ratio(HAN_RE) >= min_han). Japanese is quarantined at DOCUMENT level
-      (source_document_language_reason measures kana share over the whole PDF),
-      because a Chinese paper quoting Japanese fragments is indistinguishable
-      from Japanese chunk-by-chunk.
+      (char_ratio(HAN_RE) >= min_han). The foreign-language rule checks kana
+      separately so Japanese quotes don't change the Han floor.
     - For English sources (source_language='en'):
       requires Latin content (char_ratio(LATIN_RE) >= min_en).
     - If unspecified, falls back to checking configured thresholds.
@@ -922,10 +1172,8 @@ def foreign_language_allowed(cfg, src_lang):
     if src_lang in ("ru", "russian"):
         return ["Russian"]
     if src_lang in ZH_SOURCE_ALIASES:
-        # lingua frequently labels Chinese prose containing a Japanese quote (or
-        # just a Latin abstract) as Japanese. Chinese-only filtering happens one
-        # level up, on the whole document's kana share
-        # (source_document_language_reason), where the signal is reliable.
+        # Lingua can label a Chinese document Japanese on sight of a few kana.
+        # The zh gate uses its own kana thresholds and section boundaries.
         return ["Chinese", "Japanese"]
     if src_lang in ("en", "english"):
         return ["English"]
@@ -935,12 +1183,67 @@ def foreign_language_allowed(cfg, src_lang):
     ]
 
 
-def reject_foreign_language(row, cfg):
-    """Rejects chunks whose dominant source language is confidently not in the allowed list."""
+def _japanese_kana_prose(text: str, cfg: dict) -> bool:
+    min_kana = int(cfg_get(cfg, "filters.foreign_language_filter.zh_min_kana_count", 10))
+    min_share = float(cfg_get(cfg, "filters.foreign_language_filter.zh_min_kana_share", 0.20))
+    return count_pattern(KANA_RE, text) >= min_kana and cjk_kana_share(text) >= min_share
+
+
+def foreign_abstract_sections(
+    text: str, cfg: dict, *, block_starts: tuple[int, ...] = (),
+) -> Iterator[tuple[int, int]]:
+    """Find labeled foreign abstracts before they can be packed into Chinese prose."""
+    if source_language_of(cfg) not in ZH_SOURCE_ALIASES or not is_enabled(
+        cfg, "filters.foreign_language_filter"
+    ):
+        return
+
+    min_words = int(cfg_get(cfg, "filters.foreign_language_filter.min_words", 5))
+    for heading in _FOREIGN_ABSTRACT_HEADING_RE.finditer(text):
+        # Markdown may put a blank line between the heading and its body.
+        body_start = heading.end()
+        while body_start < len(text) and text[body_start].isspace():
+            body_start += 1
+        boundary = _ABSTRACT_END_RE.search(text, body_start)
+        end = boundary.start() if boundary else len(text)
+        first = bisect_right(block_starts, body_start)
+        following_blocks = block_starts[first:bisect_left(block_starts, end, lo=first)]
+        for start, stop in zip(following_blocks, following_blocks[1:] + (end,)):
+            # A foreign abstract can itself occupy several layout blocks.
+            # Use the first block of Chinese prose as its layout boundary.
+            block = _CJK_QUOTATION_RE.sub(" ", text[start:stop])
+            if not KANA_RE.search(block) and source_script_ok(block, cfg):
+                end = start
+                break
+
+        body = text[body_start:end]
+        if heading.group("english"):
+            foreign = (
+                word_count(body) >= min_words
+                and count_pattern(LATIN_RE, body) > count_pattern(HAN_RE, body)
+                and not source_script_ok(body, cfg)
+            )
+        else:
+            foreign = _japanese_kana_prose(body, cfg)
+        if foreign:
+            yield heading.start(), end
+
+
+def reject_foreign_language(row, cfg, *, default_languages=None):
+    """Reject chunks with strong kana evidence or a disallowed Lingua verdict."""
     if not is_enabled(cfg, "filters.foreign_language_filter"):
         return None
     min_words = int(cfg_get(cfg, "filters.foreign_language_filter.min_words", 5))
     src_text = row.get("en", "")
+    src_lang = source_language_of(cfg)
+    if src_lang in ZH_SOURCE_ALIASES:
+        if next(foreign_abstract_sections(src_text, cfg), None) is not None:
+            return "non_english_language"
+        unquoted = _CJK_QUOTATION_RE.sub(" ", src_text)
+        if count_pattern(HAN_RE, unquoted) >= min_words:
+            src_text = unquoted
+        if _japanese_kana_prose(src_text, cfg):
+            return "non_english_language"
     if word_count(src_text) < min_words:
         return None
 
@@ -949,11 +1252,9 @@ def reject_foreign_language(row, cfg):
     except ImportError:
         return None
 
-    if Language is None:
-        return None
-
-    src_lang = source_language_of(cfg)
-    detector = _get_detector(foreign_language_candidates(cfg, src_lang))
+    detector = _get_detector(
+        foreign_language_candidates(cfg, src_lang, default=default_languages)
+    )
     if detector is None:
         return None
 
@@ -979,6 +1280,36 @@ def reject_foreign_language(row, cfg):
     return None
 
 
+def _zh_target_has_residual_han(row, cfg):
+    source, target = row.get("_zh_prose", (row["en"], row["fa"]))
+    if not HAN_RE.search(target):
+        return False
+    max_span = int(cfg_get(cfg, "filters.language_validation.max_target_han_span", 12))
+    max_name = min(max_span, int(cfg_get(cfg, "filters.language_validation.max_target_han_name_chars", 6)))
+
+    def omit_preserved_names(match):
+        names = _HAN_RUN_RE.findall(match.group())
+        if all(len(name) <= max_name and name in source for name in names):
+            return " "
+        return match.group()
+
+    target = _TARGET_HAN_NAMES_RE.sub(omit_preserved_names, target)
+    target = _TARGET_MEASUREMENT_RE.sub(" ", target)
+    source_han = "".join(HAN_RE.findall(source))
+    copied = 0
+    for span in _TARGET_HAN_SPAN_RE.finditer(target):
+        han = "".join(HAN_RE.findall(span.group()))
+        if len(han) > max_span:
+            return True
+        # Acronyms can separate copied clauses into individually short spans.
+        # Count source-attested phrases across those breaks, ignoring tiny labels.
+        if len(han) >= 3 and han in source_han:
+            copied += len(han)
+            if copied > max_span:
+                return True
+    return False
+
+
 def reject_language(row, cfg):
     if not is_enabled(cfg, "filters.language_validation"):
         return None
@@ -998,6 +1329,11 @@ def reject_language(row, cfg):
     fa_arabic = char_ratio(ARABIC_RE, row["fa"])
     if fa_arabic < min_fa:
         return "low_persian_script_signal"
+
+    if source_language_of(cfg) in ZH_SOURCE_ALIASES and _zh_target_has_residual_han(
+        row, cfg
+    ):
+        return "residual_han_in_target"
 
     if cfg_get(cfg, "filters.language_validation.reject_probable_swaps", True):
         en_latin = char_ratio(LATIN_RE, row["en"])
@@ -1141,11 +1477,9 @@ def reject_math_policy(row, cfg):
         ):
             return "math_only"
 
-    if (
-        cfg_get(cfg, "filters.math_policy.require_exact_math_spans", True)
-        and row["math_parse_status"] == "parsed"
-        and en_spans
-        and row["math_match_status"] != "matched"
+    if cfg_get(cfg, "filters.math_policy.require_exact_math_spans", True) and (
+        row.get("_math_normalization_changed")
+        or (row["math_parse_status"] == "parsed" and en_spans and row["math_match_status"] != "matched")
     ):
         return "math_spans_changed"
 
