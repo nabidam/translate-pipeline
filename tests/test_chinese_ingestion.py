@@ -212,7 +212,7 @@ def test_postprocess_rejects_partly_translated_chinese_even_with_copy_filter_dis
     ids=["bare-path", "parentheses-in-path", "comma-in-path", "semicolon-in-path"],
 )
 @pytest.mark.parametrize("edit", ["none", "path", "scheme"], ids=["exact-url", "different-url", "width-folded-scheme"])
-def test_postprocess_exempts_only_preserved_chinese_urls(url_path, edit):
+def test_postprocess_rejects_unbounded_chinese_url_paths(url_path, edit):
     path = "国家能源局区域可再生能源电力消纳监测平台"
     url = "https://data.example.org/" + url_path.format(name=path)
     source = (
@@ -225,7 +225,10 @@ def test_postprocess_exempts_only_preserved_chinese_urls(url_path, edit):
         "scheme": url.replace(":", "：", 1),
     }[edit]
     target = f"{FA_PROSE} داده‌ها در نشانی ({target_url}) در دسترس هستند."
-    expected = (1, {}) if edit == "none" else (0, {"residual_han_in_target": 1})
+    # A preserved URL whose Han run exceeds max_target_han_span is not exempt:
+    # bounding the exemption keeps ASCII-punctuation-adjacent prose visible to
+    # the Han gate, so even the byte-for-byte copy is rejected here.
+    expected = (0, {"residual_han_in_target": 1})
     assert _run_pp([{"id": "s:1:0", "en": source, "fa": target}]) == expected
 
 
@@ -2395,6 +2398,46 @@ def test_newspaper_url_stops_before_fullwidth_prose_delimiters(after_url):
     assert source_gate_reason(text, cfg) is None
     assert _run_pp([row]) == (1, {})
     assert pp._INLINE_URL_RE.findall(pp.canonicalize_row(row, cfg)["en"]) == [url]
+
+
+ZH_URL_HAN_CLAUSE = "国家能源局区域可再生能源电力消纳监测平台"
+
+
+@pytest.mark.parametrize("delimiter", [",", ";"], ids=["comma", "semicolon"])
+def test_ascii_url_delimiter_does_not_hide_copied_han_clause(delimiter):
+    url = "https://data.example.org/archive"
+    en = f"本研究比较三种模型。平台见 {url}{delimiter}{ZH_URL_HAN_CLAUSE}。"
+    fa = f"{FA_PROSE} نشانی {url}{delimiter}{ZH_URL_HAN_CLAUSE}。"
+    row = {"id": "s:1:0", "en": en, "fa": fa, "domain": "Physics"}
+    assert source_gate_reason(en, _zh_cfg()) is None
+    assert _run_pp([row]) == (0, {"residual_han_in_target": 1})
+
+
+@pytest.mark.parametrize("separator", [", ", "，"], ids=["space", "fullwidth"])
+def test_url_han_clause_is_rejected_with_space_and_fullwidth_delimiter(separator):
+    url = "https://data.example.org/archive"
+    en = f"本研究比较三种模型。平台见 {url}{separator}{ZH_URL_HAN_CLAUSE}。"
+    fa = f"{FA_PROSE} نشانی {url}{separator}{ZH_URL_HAN_CLAUSE}。"
+    row = {"id": "s:1:0", "en": en, "fa": fa, "domain": "Physics"}
+    assert source_gate_reason(en, _zh_cfg()) is None
+    assert _run_pp([row]) == (0, {"residual_han_in_target": 1})
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://data.example.org/试验记录", "https://data.example.org/archive,新闻;2021.html"],
+    ids=["short-path", "comma-semicolon-path"],
+)
+def test_bounded_chinese_iri_path_is_preserved_when_copied(url):
+    row = {
+        "id": "s:1:0",
+        "en": f"{ZH_PROSE} 平台见 {url}。",
+        "fa": f"{FA_PROSE} نشانی {url}。",
+        "domain": "Physics",
+    }
+    assert _run_pp([row]) == (1, {})
+    assert source_gate_reason(row["en"], _zh_cfg()) is None
+    assert pp._INLINE_URL_RE.findall(pp.canonicalize_row(row, _zh_cfg())["en"]) == [url]
 
 
 def test_parenthesized_lab_note_prose_survives_pdf_ingest(tmp_path):

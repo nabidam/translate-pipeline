@@ -586,6 +586,19 @@ def parse_id(row_id):
     return {"shard": shard, "corpus_id": corpus_id, "chunk_idx": int(chunk_idx)}
 
 
+def _url_literal_hides_excess_han(literal: str, cfg: dict) -> bool:
+    """Whether a preserved URL literal carries more Han than the target gate allows.
+
+    ASCII punctuation inside the URL body (``archive,国家…``) lets a URL token
+    absorb an adjacent Chinese clause. A long Han run is kept in ``_zh_prose``
+    so the residual-Han gate sees the copy instead of exempting it as a URL.
+    """
+    max_span = int(
+        cfg_get(cfg, "filters.language_validation.max_target_han_span", 12)
+    )
+    return len(HAN_RE.findall(literal)) > max_span
+
+
 def canonicalize_row(row, cfg):
     row_id = (row.get("id") or "").strip()
     raw_en = row.get("en", "") or ""
@@ -614,7 +627,11 @@ def canonicalize_row(row, cfg):
             literal = fa_parts[index]
             if preserved[literal]:
                 preserved[literal] -= 1
-                fa_parts[index] = " "
+                if not (
+                    _INLINE_URL_RE.fullmatch(literal)
+                    and _url_literal_hides_excess_han(literal, cfg)
+                ):
+                    fa_parts[index] = " "
         result["_zh_prose"] = (" ".join(en_parts[::2]), "".join(fa_parts))
 
     # Folding width or removing controls can create TeX in the prose gaps or
@@ -1286,6 +1303,12 @@ def _zh_target_has_residual_han(row, cfg):
         return False
     max_span = int(cfg_get(cfg, "filters.language_validation.max_target_han_span", 12))
     max_name = min(max_span, int(cfg_get(cfg, "filters.language_validation.max_target_han_name_chars", 6)))
+
+    # A preserved URL can carry an absorbed Han clause through ASCII
+    # punctuation. Count its Han directly so a split span cannot hide it.
+    for url in _INLINE_URL_RE.finditer(target):
+        if len(HAN_RE.findall(url.group())) > max_span:
+            return True
 
     def omit_preserved_names(match):
         names = _HAN_RUN_RE.findall(match.group())
