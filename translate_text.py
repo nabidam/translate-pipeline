@@ -9,19 +9,64 @@ _segmenter = pysbd.Segmenter(language="en", clean=False)
 _SEGMENTERS = {"en": _segmenter}
 _SPAN_SEGMENTERS: dict[str, pysbd.Segmenter] = {}
 
+# Chinese has no inter-word spaces; Japanese mixes kana into Han. Detect the
+# dominant CJK script so Chinese gets the `zh` segmenter and sentences are
+# packed with no inserted spaces.
+_HAN_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]")
+_KANA_RE = re.compile(r"[\u3040-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]")
+_ZH_SOURCE_ALIASES = ("zh", "chinese", "zho", "cmn", "中文")
 
-def _get_segmenter_for(text):
-    cyr = sum(1 for c in (text or "")[:2000] if "\u0400" <= c <= "\u04FF")
-    lang = "ru" if cyr > 20 else "en"
+
+def _detect_language(text):
+    """Script-only language guess for callers that have no pipeline config.
+
+    Han must also beat Cyrillic: a Russian paragraph quoting a Han sentence is
+    still Russian, and main's splitter chose Russian there.
+    """
+    sample = (text or "")[:2000]
+    han = len(_HAN_RE.findall(sample))
+    kana = len(_KANA_RE.findall(sample))
+    cyr = sum(1 for c in sample if "\u0400" <= c <= "\u04FF")
+    if han >= 20 and han >= kana and han > cyr:
+        return "zh"
+    if cyr > 20:
+        return "ru"
+    return "en"
+
+
+def _legacy_segmenter_language(text):
+    """The pre-Chinese-support segmenter choice: Cyrillic-dominant -> ru."""
+    sample = (text or "")[:2000]
+    cyr = sum(1 for c in sample if "\u0400" <= c <= "\u04FF")
+    return "ru" if cyr > 20 else "en"
+
+
+def _split_language(text, source_language=None):
+    """Segmenter language for a paragraph in this pipeline.
+
+    A Chinese pipeline always uses `zh`. Every other configured pipeline keeps
+    the legacy per-paragraph English/Russian choice, so a Han quotation inside a
+    Russian paragraph cannot switch that paragraph (and its chunk boundaries) to
+    Chinese. Callers without a pipeline config fall back to script detection.
+    """
+    lang = str(source_language or "").strip().lower()
+    if lang in _ZH_SOURCE_ALIASES:
+        return "zh"
+    if lang:
+        return _legacy_segmenter_language(text)
+    return _detect_language(text)
+
+
+def _get_segmenter_for(text, lang=None):
+    lang = lang or _detect_language(text)
     seg = _SEGMENTERS.get(lang)
     if seg is None:
         seg = _SEGMENTERS[lang] = pysbd.Segmenter(language=lang, clean=False)
     return seg
 
 
-def _get_span_segmenter_for(text):
-    cyr = sum(1 for c in (text or "")[:2000] if "\u0400" <= c <= "\u04FF")
-    lang = "ru" if cyr > 20 else "en"
+def _get_span_segmenter_for(text, lang=None):
+    lang = lang or _detect_language(text)
     seg = _SPAN_SEGMENTERS.get(lang)
     if seg is None:
         seg = _SPAN_SEGMENTERS[lang] = pysbd.Segmenter(
@@ -37,7 +82,7 @@ def build_full_text(row):
     return "\n\n".join(parts)
 
 
-def split_into_chunks(full_text, max_chars):
+def split_into_chunks(full_text, max_chars, source_language=None):
     if not full_text:
         return []
 
@@ -48,7 +93,7 @@ def split_into_chunks(full_text, max_chars):
         if len(paragraph) <= max_chars:
             chunks.append(paragraph)
         else:
-            chunks.extend(_split_paragraph(paragraph, max_chars))
+            chunks.extend(_split_paragraph(paragraph, max_chars, source_language))
     return chunks
 
 
@@ -89,7 +134,7 @@ def _markdown_table_cells(block):
     return cells
 
 
-def _pack_gated(units, max_chars, rejected):
+def _pack_gated(units, max_chars, rejected, source_language=None):
     """Greedily pack a sequence of text ``units`` into <= ``max_chars`` chunks.
 
     ``rejected`` is a packing-BOUNDARY hint, never a drop: a rejected unit is
@@ -115,7 +160,7 @@ def _pack_gated(units, max_chars, rejected):
             continue
         if len(unit) > max_chars:
             flush()
-            out.extend(_split_paragraph(unit, max_chars))
+            out.extend(_split_paragraph(unit, max_chars, source_language))
             continue
         # Junk unit: isolate it as its own chunk (the approver makes the reject
         # call). It neither merges into clean prose nor breaks the running clean
@@ -137,7 +182,7 @@ def _pack_gated(units, max_chars, rejected):
     return out
 
 
-def split_markdown_into_chunks(md, max_chars, block_gate=None):
+def split_markdown_into_chunks(md, max_chars, block_gate=None, source_language=None):
     """Chunk Markdown from a layout-aware extractor into <= ``max_chars`` units.
 
     Markdown is block-heavy: layout extractors put every heading, table-row group
@@ -176,17 +221,28 @@ def split_markdown_into_chunks(md, max_chars, block_gate=None):
 
     def emit_prose():
         if prose_run:
-            chunks.extend(_pack_gated(prose_run, max_chars, rejected))
+            chunks.extend(
+                _pack_gated(prose_run, max_chars, rejected, source_language)
+            )
             prose_run.clear()
 
     for block in blocks:
         if _is_table_block(block):
             emit_prose()
             # Recover cell prose; keep table-cell chunks separate from body prose.
-            chunks.extend(_pack_gated(_markdown_table_cells(block), max_chars, rejected))
+            chunks.extend(
+                _pack_gated(
+                    _markdown_table_cells(block),
+                    max_chars,
+                    rejected,
+                    source_language,
+                )
+            )
         elif _is_code_block(block):
             emit_prose()
-            chunks.extend(_pack_gated([block], max_chars, rejected))
+            chunks.extend(
+                _pack_gated([block], max_chars, rejected, source_language)
+            )
         else:
             prose_run.append(block)
 
@@ -194,11 +250,20 @@ def split_markdown_into_chunks(md, max_chars, block_gate=None):
     return chunks
 
 
-def _split_paragraph(paragraph, max_chars):
+def _split_paragraph(paragraph, max_chars, source_language=None):
     """Split an oversized paragraph on sentence boundaries (pysbd), greedily
     packing whole sentences into chunks up to ``max_chars``. A single sentence
     longer than ``max_chars`` is hard-sliced as a last resort."""
-    seg = _get_segmenter_for(paragraph)
+    # Chinese takes a contiguous-slice path: it has no inter-word spaces, yet
+    # whitespace around Latin spans and at line breaks is real source text and
+    # must survive chunking. English and Russian keep the original
+    # strip-and-join-with-one-space packing byte-for-byte.
+    lang = _split_language(paragraph, source_language)
+    if lang == "zh":
+        return _split_paragraph_zh(paragraph, max_chars)
+
+    sep = " "
+    seg = _get_segmenter_for(paragraph, lang)
     try:
         sentences = [s.strip(" \t\r\n") for s in seg.segment(paragraph) if s.strip(" \t\r\n")]
     except Exception:
@@ -208,7 +273,7 @@ def _split_paragraph(paragraph, max_chars):
         # Slices must be contiguous across prefixes, inter-span gaps, and tails
         # so no corruption evidence (C0 bytes, soft hyphens) is stripped before gates.
         sanitized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", paragraph)
-        span_seg = _get_span_segmenter_for(paragraph)
+        span_seg = _get_span_segmenter_for(paragraph, lang)
         try:
             spans = span_seg.segment(sanitized)
             if spans:
@@ -221,7 +286,11 @@ def _split_paragraph(paragraph, max_chars):
             else:
                 sentences = [paragraph.strip(" \t\r\n")]
         except Exception:
-            sentences = [s.strip(" \t\r\n") for s in re.split(r"(?<=[.!?])\s+", paragraph) if s.strip(" \t\r\n")] or [paragraph]
+            sentences = [
+                s.strip(" \t\r\n")
+                for s in re.split(r"(?<=[.!?])\s+", paragraph)
+                if s.strip(" \t\r\n")
+            ] or [paragraph]
 
     chunks = []
     current = ""
@@ -236,12 +305,84 @@ def _split_paragraph(paragraph, max_chars):
 
         if not current:
             current = sentence
-        elif len(current) + 1 + len(sentence) <= max_chars:
-            current = f"{current} {sentence}"
+        elif len(current) + len(sep) + len(sentence) <= max_chars:
+            current = f"{current}{sep}{sentence}"
         else:
             chunks.append(current)
             current = sentence
 
     if current:
         chunks.append(current)
+    return chunks
+
+
+def _zh_sentence_spans(paragraph):
+    """Sentence boundaries of a Chinese paragraph as (start, end) offsets.
+
+    PySBD's `zh` segmenter is used with char spans so the original text can be
+    sliced instead of re-joined (a re-join cannot reproduce the spaces and line
+    breaks around Latin spans). The sanitized-shadow retry keeps its promise:
+    C0 control characters are replaced one-for-one, so offsets stay valid for
+    the original string.
+    """
+    sanitized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", paragraph)
+    bounds = []
+    try:
+        spans = _get_span_segmenter_for(paragraph, "zh").segment(sanitized)
+        bounds = [(s.start, s.end) for s in spans if s.end > s.start]
+    except Exception:
+        bounds = []
+    if not bounds:
+        start = 0
+        for match in re.finditer(r"[。！？!?]+|\.(?=\s|$)", sanitized):
+            end = match.end()
+            while end < len(sanitized) and sanitized[end] in " \t\r\n":
+                end += 1
+            if end > start:
+                bounds.append((start, end))
+                start = end
+        if start < len(sanitized):
+            bounds.append((start, len(sanitized)))
+    return bounds
+
+
+def _split_paragraph_zh(paragraph, max_chars):
+    """Split a Chinese paragraph on sentence boundaries without rewriting it.
+
+    Chunks are contiguous slices of the original paragraph, so every space,
+    newline and punctuation mark survives: ``"".join(chunks) == paragraph``.
+    Whitespace between sentences belongs to the following chunk; whitespace
+    after the last sentence stays on the last chunk. A sentence longer than
+    ``max_chars`` is hard-sliced, and the slice length always counts the
+    whitespace it carries.
+    """
+    bounds = _zh_sentence_spans(paragraph)
+    if not bounds:
+        return [
+            paragraph[i:i + max_chars] for i in range(0, len(paragraph), max_chars)
+        ]
+
+    ends = [end for _start, end in bounds]
+    if bounds[-1][1] < len(paragraph):
+        # Trailing whitespace/text is not part of a PySBD span; keep it.
+        ends.append(len(paragraph))
+
+    chunks = []
+    start = 0          # beginning of the chunk being built
+    accepted_end = 0   # end of the last sentence packed into it
+    for end in ends:
+        if end <= start:
+            continue
+        if end - start <= max_chars:
+            accepted_end = end
+            continue
+        if accepted_end > start:
+            chunks.append(paragraph[start:accepted_end])
+            start = accepted_end
+        while end - start > max_chars:
+            chunks.append(paragraph[start:start + max_chars])
+            start += max_chars
+        accepted_end = end
+    if accepted_end > start:
+        chunks.append(paragraph[start:accepted_end])
     return chunks

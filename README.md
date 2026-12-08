@@ -106,15 +106,17 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `ocr.enabled` / `ocr.base_url` / `ocr.timeout_seconds` | Optional dots.ocr service (e.g. `http://127.0.0.1:50005`) for scanned PDFs at the no-text-layer check (default disabled). ARCHITECTURE §19.9. |
 | | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks. **On by default when `ocr.enabled` is true** — the default shape is the minimal safe one: Gemma4 alone (`config` names the judge LLM section, default `local_gemma`), `mode: reject`, no second judge; `enabled: false` runs OCR ungated. Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed, so the judge endpoint must be reachable). Opt-in extensions (measured split): `mode: repair` adds one LLM repair attempt per dirty chunk (repairer → math-span invariance → verifier re-judge; `repair_config`/`verify_config`, default `local_qwen`); `judge2_config` (e.g. `local_deepseek`) OR-rejects with a second judge that catches proper-name garbles the primary misses. Every gated chunk (kept or rejected) is persisted with its full original text to `store_dir` (default `<chunks_dir>/ocr_store`), so rejected OCR text can be completed later without re-OCR (`scripts/complete_rejected_chunks.py`). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
-| `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API) or `codex` (per-chunk via OpenAI Codex CLI). |
-| | `source_language` | Source language code/name (`en` or `ru`, default `en`). Parameterizes system prompts for translation and approver workers. |
+| `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API), `codex` (per-chunk via OpenAI Codex CLI), or `normal` (one synchronous chat completion per chunk). |
+| | `source_language` | Source language code/name (`en`, `ru` or `zh`, default `en`). Parameterizes system prompts for the translation and approver workers, the script gate, and the document-level language quarantine. |
 | | `target_language` | Target language code/name (`fa`, default `fa`). |
 | `translate.codex` | `model` | OpenAI model for Codex CLI (default `gpt-6-luna`). |
 | | `reasoning_effort` | Reasoning effort: `off`/`none` (disabled) or `low` (light reasoning). |
 | | `proxy` | HTTP/HTTPS proxy URL for Codex requests (default `http://127.0.0.1:10808`). |
 | | `bin_path` | Codex CLI executable path or name (default `codex`). |
 | | `workers`, `batch_size` | Concurrency and locked chunk batch size for the extraction cycle. |
-| `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings (used when `backend: batch`). |
+| `translate.normal` | `workers` | Concurrent synchronous chat-completion requests (default 8). |
+| | `batch_size` | Chunks locked per extraction cycle (default 500). |
+| `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings (used when `backend: batch` or `normal`). |
 | | `api_key_envs` | Ordered env-var names; each is one account in the rotation pool. |
 | | `disabled_keys` | Keys blocked from **new** submissions (still poll their in-flight batches). |
 | | `proxy` / `proxy_env` | Optional outbound proxy for all accounts. |
@@ -146,7 +148,7 @@ primary defence is `source.extraction_fallback` in `config.yaml`.
 
 ### Multi-Language & Russian (`ru→fa`) Academic Ingestion
 
-The pipeline supports both English and Russian scientific literature, configured via `config.yaml` (`translate.source_language: ru`, `translate.target_language: fa`) and `preprocess_translations.yaml`.
+The pipeline supports English, Russian and Chinese scientific literature, configured via `config.yaml` (`translate.source_language: ru` / `zh`, `translate.target_language: fa`) and `preprocess_translations.yaml`. Chinese specifics are described in the section below.
 
 Key features for Russian academic ingestion (e.g., CyberLeninka papers):
 - **Dynamic Sentence Boundary Disambiguation (SBD)**: Sentence chunking automatically selects the `pysbd` Russian segmenter (`ru`) when Cyrillic prose is detected, keeping multi-token academic abbreviations intact (`т.е.`, `и т.д.`, `рис. 1`, `табл. 2`, `см.`, `с. 88–94`).
@@ -160,6 +162,101 @@ Key features for Russian academic ingestion (e.g., CyberLeninka papers):
   - Publisher boilerplate detection filters CyberLeninka, Open Access, and Russian copyright stamps (`все права защищены`, `киберленинка`).
 - **Aligned Artifact Thresholds**: `max_email_count: 2` permits a single author contact footnote without triggering false post-translation rejections due to source/target duplication.
 
+### Chinese (`zh→fa`) Academic Ingestion
+
+Set `translate.source_language: zh` in `config.yaml`. The CJK settings in
+`preprocess_translations.yaml` control the Chinese-specific filters.
+
+- **Chinese-only corpus gate (document level)**: `source.min_doc_han_ratio`
+  (default 0.15) quarantines a PDF that is not Han-dominant, and
+  `source.max_doc_kana_share` (default 0.20) quarantines a kana-heavy document as
+  **Japanese**. This is a *document* decision: a Chinese paper quoting Japanese
+  paragraphs measures well under the kana share, while a Japanese paper sits at
+  ~0.35+. It applies to every Chinese PDF that passes the ingester's
+  `min_chars_per_page` check, including short ones (the 100-character guard is
+  Russian-only). Reason recorded: `foreign_language_document (...)`.
+- **Chunk-level script gate**: `source_script_ok` requires
+  `filters.language_validation.min_source_han_ratio` (0.30, 0.20 for short text).
+  The ingester uses layout boundaries to isolate labeled English and Japanese
+  abstracts before chunking, even on the same page as Chinese prose. Approval
+  and CSV cleaning reject Japanese prose at 10 kana and 20% of Han + kana by
+  default. Bounded inline Japanese quotations in Chinese prose remain eligible.
+- **Persian target script**: The shared CSV cleaner applies
+  `filters.language_validation.max_target_han_span` (default 12) to both single
+  Han spans and the total copied Han across prose fragments separated by
+  measurements or acronyms. Exact source links and TeX, and short source names
+  in quotes or parentheses, remain eligible.
+- **Word counting**: `preprocess_translations.word_count` and
+  `math_protection.meaningful_prose_word_count` count each Han character as a
+  word, so Chinese prose is not mistaken for a short/formula-only fragment.
+- **Sentence splitting**: the configured `translate.source_language` selects the
+  splitter: a zh pipeline uses the `pysbd` `zh` segmenter and slices the original
+  paragraph at sentence boundaries (no re-join), so spaces and line breaks around
+  Latin spans survive and the chunks re-join byte for byte. en/ru pipelines keep
+  the legacy per-paragraph English/Russian choice even when a paragraph quotes
+  Han, so their chunk boundaries are unchanged.
+- **Length caps**: zh→fa expands far more than en/ru→fa (one Han character ≈ one
+  Persian word), so `filters.pair_consistency.max_fa_cjk_en_char_ratio` (8.0) and
+  `max_fa_cjk_chars` (16000) give CJK pairs the extra room.
+- **TOC / bibliography**: the TOC index rule recognizes `……` leaders; a
+  standalone Chinese heading (`参考文献`, `引用文献`, `参考资料`, or Markdown
+  `# 参考文献`) is rejected regardless of the word-count limit. Plain and Markdown
+  ingestion isolate recognized reference runs before chunking, including across
+  page breaks in `plain` and `pymupdf4llm`. A running header with volume/page
+  labels can connect consecutively numbered entries at a page break. Appendix
+  headings such as `附录A原始数据说明` close the reference run. If a section exceeds
+  `max_chars`, approval checks it after rejoining its cached fragments. A Chinese
+  entry counts toward the density thresholds only when a line-start `[n]` marker
+  is followed by Han **and** the whole entry (continuation lines joined) carries
+  bibliographic evidence: a
+  GB/T 7714 type suffix in citation context (a plausible author field, then
+  `[J].` / `[M]。` / `[EB/OL]`, then a full bibliographic field: a complete
+  place:publisher pair, a name followed by a comma and a publication year or
+  newspaper `YYYY-MM-DD` date, an access date, or a URL), or a year with
+  volume/page fields. Prose that wraps before a citation marker, has a decimal
+  point before the title, names a matrix `[XYZ]`, ends a sentence with a matrix
+  `[C]。`, follows one with a colon label such as `需要注意：…`, or carries an
+  experiment date or organisation word such as `大学生` stays eligible. Publisher
+  names must be complete (`出版社`, `大学出版社`, `書店`, `書局`, `公司`,
+  `研究院`, …); `出版` alone counts only with a publication year, since it is
+  also a verb (`尚未正式出版。`). A publication year must end its field
+  (`2023,`, `2020.`, `2021年。`), so a measurement date such as `2021年3月15日`
+  is not evidence. Newspaper name/date fields accept a comma or a full stop
+  separator and an optional edition after the date (`(08)`, `(A08)`,
+  `（第08版）`), with both `.` and `。` delimiters and wrapped dates. The
+  masthead+date field must close the entry: a prose label that keeps running
+  past the date (`校准日期，2021-03-15。第一组试验…`) is not evidence, while
+  structured trailing metadata still counts: an attached URL
+  (`www.bjnews.com.cn/detail/archive(新闻).html`, `https://…`), a language note
+  (`(In Chinese).`, `（繁體中文）。`, `（中文，附英文摘要）。`), in either order
+  with whitespace between them, or both. URLs can include internal commas,
+  semicolons and balanced parentheses. Adjacent Chinese punctuation still
+  separates the link from prose. Other parenthesised notes (a lab observation)
+  are prose. An online-first journal field (name + full date after `[J]`) needs
+  the DOI or URL to start directly after the date's close (period or comma).
+  Latin journal titles keep title punctuation (a colon, an internal comma, a
+  standalone `&`: `Transportation Research Part C: Emerging Technologies`,
+  `Earth, Planets and Space`, `Materials & Design`), and a period is an
+  abbreviation marker only on a capitalized token followed by a capitalized
+  word (`J. Bridge Eng.`, `J. Comput. Phys.`, `J. Geophys. Res.`). A lone
+  period token can end a sentence (`constant.`, `FEM.`, `May.`), so it needs
+  journal-name evidence. A title may contain a single abbreviation (`Opt. Express`)
+  or an interior initial (`Eur. Phys. J. C`). Entry-end, identifier, and trailer
+  checks use match offsets, and a trailer URL stops at a bracketed type marker to
+  avoid rescanning overlapping entry tails.
+- **Prompts**: `translate_batch.build_system_prompt` and
+  `worker_approver.build_approval_prompt` name `Chinese` as the source language.
+
+**Existing Chinese caches:** While submissions are paused, run
+`uv run python regate_approved_chunks.py` from the instance directory. Review
+the counts, then rerun with `--apply` to block pending approvals for bibliography
+fragments that the current gate finds in adjacent cached chunks, including when
+ingestion recorded no section breaks. If a cached chunk mixes body prose with
+references or a foreign abstract, re-ingest its PDF to separate them. Ingestion
+skips paths already in the database. Use a fresh instance for those PDFs if
+you need to retain existing translations, or see the domain-scoped
+[reset instructions](#restarting-a-corpus-from-scratch).
+
 ### Mathematics and LaTex training pairs
 
 Equation-bearing prose is retained for translation fine-tuning. `pylatexenc`'s
@@ -167,6 +264,10 @@ LaTeX parser identifies structured TeX spans (`$...$`, `\(...\)`, `\[...\]`,
 and common display environments); the target must contain the exact same raw
 spans in the same order. Each cleaned row records `math_parse_status`,
 `math_span_count`, and `math_match_status` for auditing.
+Both CSV paths compare raw TeX and normalize only the surrounding prose, so
+compatibility characters such as `（cm³）` survive cleaning. With exact math
+matching enabled, rows are rejected if normalization changes which TeX spans
+are recognized, for example by folding full-width dollar signs into delimiters.
 Formula-only samples are rejected before translation, saving an API request;
 they do not teach prose translation. The pipeline deliberately does **not**
 infer or repair broken PDF/OCR notation. Parser failures are marked
@@ -223,6 +324,29 @@ uv run python scripts/codex_translation_canary.py --model gpt-6-luna --effort lo
 ```
 
 See [OpenAI Codex CLI Translation Option](docs/CODEX_TRANSLATION_OPTION.md) for complete details.
+
+### Non-Batch OpenAI-Compatible Backend (`normal`)
+
+Use `backend: normal` when the configured endpoint supports
+`/v1/chat/completions` but not the OpenAI Batch API (`/v1/files`,
+`/v1/batches`) — for example a local vLLM server. Each locked chunk produces
+the exact same request body that the batch path would have written into its
+JSONL input file (model, temperature, JSON schema, system/user messages, and
+the math-protection payload), sent one call at a time through the OpenAI SDK.
+Requests run concurrently up to `normal.workers`; the audit JSONL of the
+prepared lines is kept under `translate_batches/`.
+
+```yaml
+translate:
+  backend: normal
+  normal:
+    workers: 8
+    batch_size: 500
+```
+
+The normal backend uses `translate.llm` for `base_url`, `model`, keys and
+retries. It applies the same math masking/validation/restoration contract and
+the same canonical-deduplication and chunk-retry rules as `codex`.
 
 ### Reapproving chunks rejected by an older gate
 

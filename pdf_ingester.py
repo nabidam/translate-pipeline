@@ -19,8 +19,10 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from functools import partial
 from multiprocessing import get_context
 from typing import Any
 
@@ -84,8 +86,8 @@ class PdfIngesterWorker:
         self.input_root = source_cfg["input_root"]
         self.min_chars_per_page = int(source_cfg.get("min_chars_per_page", 100))
         # Extraction backend: plain (default) | pymupdf4llm | docling. See
-        # extractors.py. Markdown backends get the packing chunker; the plain
-        # path is unchanged so articles/theses keep their exact behavior.
+        # extractors.py. Markdown backends get the packing chunker; plain uses
+        # paragraph splitting.
         self.extractor = source_cfg.get("extractor", "plain")
         self.extractor_options = dict(source_cfg.get("extractor_options", {}))
         # Markdown backends need gate-aware packing: the gate is used as a
@@ -93,7 +95,7 @@ class PdfIngesterWorker:
         # its own chunk instead of tainting packed prose. It does NOT drop
         # anything here — the keep/reject decision stays with the approver, which
         # re-gates every chunk with the same source_gate before the syncer. The
-        # plain path does not pack and keeps its unchanged pool-based splitting.
+        # plain path does not pack and splits paragraphs in the process pool.
         # Per-document extraction fallback. `plain` shreds typeset standards into
         # one glyph per line (measured doc ratios 0.910-0.993 across every
         # standards PDF on prod, vs 0.00-0.19 for documents that extract
@@ -217,11 +219,6 @@ class PdfIngesterWorker:
                 f"Book catalog loaded: {len(self.book_catalog)} subfield "
                 f"entr(y/ies) from {catalog_path}"
             )
-        self._block_gate = None
-        # The gate is needed whenever a markdown result is possible: either the
-        # configured backend emits markdown, or the fallback may produce one.
-        if self.extractor != "plain" or self.fallback_enabled:
-            self._block_gate = self._build_block_gate(cfg)
         self.domain_dirs = dict(source_cfg.get("domain_dirs", {}))
         if not self.domain_dirs:
             raise ValueError("source.domain_dirs must map directory names to domains")
@@ -230,8 +227,26 @@ class PdfIngesterWorker:
             or (cfg.get("translate", {}) or {}).get("source_language", "")
             or "en"
         ).strip().lower()
+        self._block_gate = None
+        self._section_gate_cfg = None
+        # Section boundaries are needed on both Chinese extraction paths.
+        if self.extractor != "plain" or self.fallback_enabled or self.source_language in pp.ZH_SOURCE_ALIASES:
+            self._block_gate, self._section_gate_cfg = self._build_chunk_gates(cfg)
+        if self._section_gate_cfg is not None and pp.is_enabled(
+            self._section_gate_cfg, "filters.foreign_language_filter"
+        ):
+            if self.extractor == "plain":
+                self.extractor_options["include_block_starts"] = True
+            if self.fallback_backend == "plain":
+                self.fallback_options["include_block_starts"] = True
         self.min_doc_cyrillic_ratio = float(
             source_cfg.get("min_doc_cyrillic_ratio", 0.15)
+        )
+        # Chinese document-level gate: require a Han share, and reject a
+        # kana-heavy (Japanese) document. See pp.source_document_language_reason.
+        self.min_doc_han_ratio = float(source_cfg.get("min_doc_han_ratio", 0.15))
+        self.max_doc_kana_share = float(
+            source_cfg.get("max_doc_kana_share", 0.20)
         )
         self.chunks_dir = cfg.get("chunks_dir", "translate_chunks")
         self.max_chars = cfg["max_chars"]
@@ -255,14 +270,10 @@ class PdfIngesterWorker:
             f"ocr={ocr_state}, {gate_state}, split_workers={self.split_workers}"
         )
 
-    def _build_block_gate(self, cfg):
-        """Build the deterministic source-gate predicate used to gate markdown
-        blocks during packing. Uses the same config the approver's source gate
-        loads, so ingest-time and approval-time gate decisions agree. Returns
-        None (packing without gating) if the gate config cannot be loaded."""
-        gate_cfg_path = (cfg.get("approval", {}).get("source_gate", {}) or {}).get(
-            "config", "preprocess_translations.yaml"
-        )
+    def _build_chunk_gates(self, cfg):
+        """Load a single gate config for both block packing and section breaks."""
+        approval_gate = cfg.get("approval", {}).get("source_gate", {}) or {}
+        gate_cfg_path = approval_gate.get("config", "preprocess_translations.yaml")
         math_cfg = cfg.get("math_protection", {})
         math_enabled = bool(math_cfg.get("enabled", False)) if isinstance(
             math_cfg, dict
@@ -271,13 +282,73 @@ class PdfIngesterWorker:
             gate_config = pp.load_config(gate_cfg_path)
         except FileNotFoundError:
             logger.warning(
-                f"Gate config '{gate_cfg_path}' not found; markdown packing runs "
-                f"without per-block gating"
+                f"Gate config '{gate_cfg_path}' not found; splitting without gate hints"
             )
-            return None
-        return lambda text: source_gate_reason(
-            text, gate_config, math_protection_enabled=math_enabled
+            return None, None
+        # The shared gate config does not know the pipeline source language;
+        # without this the script check falls back to its en/ru heuristic and
+        # isolates every Chinese block (huge chunk explosion). Only Chinese
+        # needs the override: injecting it for en/ru would change Markdown
+        # packing (chunk indices/hashes) for sources that already work, and the
+        # Russian books instance extracts Markdown by default.
+        src_lang = str(
+            cfg.get("source_language")
+            or (cfg.get("translate") or {}).get("source_language")
+            or ""
+        ).strip().lower()
+        section_gate_cfg = None
+        if src_lang in pp.ZH_SOURCE_ALIASES:
+            gate_config["source_language"] = src_lang
+            if approval_gate.get("enabled", True):
+                section_gate_cfg = gate_config
+        block_gate = partial(
+            source_gate_reason, cfg=gate_config, math_protection_enabled=math_enabled
         )
+        return block_gate, section_gate_cfg
+
+    def _split_markdown(
+        self, text: str, page_starts: tuple[int, ...] = ()
+    ) -> tuple[list[str], list[tuple[int, int]]]:
+        pack = partial(
+            split_markdown_into_chunks,
+            max_chars=self.max_chars,
+            block_gate=self._block_gate,
+            source_language=self.source_language,
+        )
+        return self._split_with_sections(text, pack, page_starts)
+
+    def _split_with_sections(
+        self, text: str, split: Callable[[str], list[str]], page_starts: tuple[int, ...],
+        *, block_starts: tuple[int, ...] = (),
+    ) -> tuple[list[str], list[tuple[int, int]]]:
+        cfg = self._section_gate_cfg
+        if cfg is None:
+            return split(text), []
+        sections = pp.reference_sections(text, cfg, page_starts=page_starts)
+        sections.extend(
+            pp.foreign_abstract_sections(text, cfg, block_starts=block_starts or page_starts)
+        )
+        if not sections:
+            return split(text), []
+        chunks = []
+        split_sections = []
+        cursor = 0
+        for start, stop in sorted(sections):
+            if start < cursor:
+                continue  # Already covered by a section beginning earlier.
+            chunks.extend(split(text[cursor:start]))
+            first_chunk = len(chunks)
+            # Keep the section separate from prose. If it needs multiple
+            # chunks, keep contiguous slices so approval can rejoin it exactly.
+            chunks.extend(
+                text[pos : min(pos + self.max_chars, stop)]
+                for pos in range(start, stop, self.max_chars)
+            )
+            if len(chunks) > first_chunk + 1:
+                split_sections.append((first_chunk, len(chunks)))
+            cursor = stop
+        chunks.extend(split(text[cursor:]))
+        return chunks, split_sections
 
     def _load_llm_section(self, name):
         """Load a named LLM section from config.yaml (same convention as the
@@ -599,35 +670,45 @@ class PdfIngesterWorker:
                 self._quarantine(rel_path, sha, domain, page_count, reason, subfield=subfield)
                 return
 
-        if self.source_language in ("ru", "russian") and text_len >= 100:
-            cyr_ratio = pp.char_ratio(pp.CYRILLIC_RE, full_text)
-            if cyr_ratio < self.min_doc_cyrillic_ratio:
-                self._quarantine(
-                    rel_path,
-                    sha,
-                    domain,
-                    page_count,
-                    f"foreign_language_document (cyrillic_ratio={cyr_ratio:.3f} < {self.min_doc_cyrillic_ratio:.2f})",
-                    subfield=subfield,
-                )
-                return
+        language_reason = pp.source_document_language_reason(
+            full_text,
+            self.source_language,
+            min_doc_cyrillic_ratio=self.min_doc_cyrillic_ratio,
+            min_doc_han_ratio=self.min_doc_han_ratio,
+            max_doc_kana_share=self.max_doc_kana_share,
+        )
+        if language_reason:
+            self._quarantine(
+                rel_path,
+                sha,
+                domain,
+                page_count,
+                language_reason,
+                subfield=subfield,
+            )
+            return
 
+        def split_plain(text: str) -> list[str]:
+            if not text.strip():
+                return []
+            return executor.submit(
+                split_into_chunks, text, self.max_chars, self.source_language
+            ).result()
+
+        split_sections: list[tuple[int, int]] | None = None
         try:
-            if result.is_markdown and not ocr_used:
+            if ocr_used:
+                # The OCR quality gate may reorder or drop chunks.
+                chunks = split_plain(full_text)
+            elif result.is_markdown:
                 # Gate-aware packing runs in-thread: the block gate closes over the
                 # lingua detector (not picklable to the process pool). pysbd is only
-                # invoked for the rare oversized block. OCR text is plain text even
-                # when the configured backend is a markdown one, so it always takes
-                # the plain path below.
-                chunks = split_markdown_into_chunks(
-                    full_text, self.max_chars, block_gate=self._block_gate
-                )
+                # invoked for the rare oversized block.
+                chunks, split_sections = self._split_markdown(full_text, result.page_starts)
             else:
-                # Plain text: pysbd splitting is the CPU-heavy part; hand it to the
-                # process pool. Unchanged from the original behavior.
-                chunks = executor.submit(
-                    split_into_chunks, full_text, self.max_chars
-                ).result()
+                chunks, split_sections = self._split_with_sections(
+                    full_text, split_plain, result.page_starts, block_starts=result.block_starts,
+                )
         except Exception as e:
             if _is_executor_lifecycle_error(executor, e):
                 raise
@@ -704,14 +785,11 @@ class PdfIngesterWorker:
             # whole document insert is one transaction with its chunks.
             cache_file = cache_path(self.chunks_dir, doc.id)
             tmp = cache_file + ".tmp"
+            cache_record: dict[str, Any] = {"corpus_id": str(doc.id), "chunks": chunks}
+            if split_sections is not None and self._section_gate_cfg is not None:
+                cache_record["split_sections"] = split_sections
             with open(tmp, "w", encoding="utf-8") as f:
-                f.write(
-                    json.dumps(
-                        {"corpus_id": str(doc.id), "chunks": chunks},
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
+                f.write(json.dumps(cache_record, ensure_ascii=False) + "\n")
             os.replace(tmp, cache_file)
 
             session.bulk_save_objects(

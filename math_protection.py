@@ -126,6 +126,9 @@ _PLACEHOLDER_SCAN_RE = re.compile(r"__QP_MATH_.{1,96}?__", re.DOTALL)
 _HEX_16_RE = re.compile(r"[0-9a-f]{16}")
 _HEX_64_RE = re.compile(r"[0-9a-f]{64}")
 _WORD_RE = re.compile(r"\b\w+\b", re.UNICODE)
+# Chinese has no inter-word spaces; count Han characters as words so a Chinese
+# sentence beside an equation is not mistaken for a formula-only fragment.
+_HAN_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]")
 _NAMESPACE_SEED = "qp-math-v1\0"
 
 
@@ -426,7 +429,10 @@ def meaningful_prose_word_count(raw_source: str) -> int:
     prose = raw_source
     for span in reversed(spans):
         prose = prose[: span.start] + " " + prose[span.end :]
-    return len(_WORD_RE.findall(prose))
+    han = len(_HAN_RE.findall(prose))
+    if not han:
+        return len(_WORD_RE.findall(prose))
+    return han + len(_WORD_RE.findall(_HAN_RE.sub(" ", prose)))
 
 
 def is_formula_only(raw_source: str, min_prose_words: int) -> bool:

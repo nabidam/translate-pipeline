@@ -13,10 +13,9 @@ import yaml
 from dotenv import load_dotenv
 
 import preprocess_translations as pp
-from chunk_cache import cache_path, load_chunk_texts
 from db_manager import DBManager
 from models import Chunk, ChunkStatus
-from source_gate import source_gate_reason
+from source_gate import load_gate_chunks, source_gate_reason
 
 
 def find_candidates(db, chunks_dir, gate_cfg, limit=0):
@@ -24,7 +23,7 @@ def find_candidates(db, chunks_dir, gate_cfg, limit=0):
     with db.get_session() as session:
         query = (
             session.query(Chunk.id, Chunk.document_id, Chunk.chunk_idx)
-            .filter(Chunk.status == ChunkStatus.PENDING, Chunk.approved == False)
+            .filter(Chunk.status == ChunkStatus.PENDING, Chunk.approved.is_(False))
             .order_by(Chunk.id)
         )
         if limit:
@@ -36,15 +35,18 @@ def find_candidates(db, chunks_dir, gate_cfg, limit=0):
     examples = defaultdict(list)
     candidate_ids = []
     for row in rows:
-        texts = texts_by_document.setdefault(
-            row.document_id, load_chunk_texts(cache_path(chunks_dir, row.document_id))
-        )
-        chunks = texts.get(str(row.document_id), [])
-        en_text = chunks[row.chunk_idx] if row.chunk_idx < len(chunks) else None
+        if row.document_id not in texts_by_document:
+            texts_by_document[row.document_id] = load_gate_chunks(
+                chunks_dir, row.document_id, gate_cfg
+            )
+        chunks, section_rejections = texts_by_document[row.document_id]
+        en_text = chunks[row.chunk_idx] if 0 <= row.chunk_idx < len(chunks) else None
         if not en_text:
             reason = "missing_source_cache"
         else:
-            reason = source_gate_reason(en_text, gate_cfg)
+            reason = source_gate_reason(
+                en_text, gate_cfg, section_reason=section_rejections.get(row.chunk_idx)
+            )
 
         label = reason or "passes_current_gate"
         counts[label] += 1
@@ -64,7 +66,7 @@ def reapprove(db, candidate_ids):
             .filter(
                 Chunk.id.in_(candidate_ids),
                 Chunk.status == ChunkStatus.PENDING,
-                Chunk.approved == False,
+                Chunk.approved.is_(False),
             )
             .update({Chunk.approved: None}, synchronize_session=False)
         )
@@ -86,6 +88,9 @@ def main():
         "config", "preprocess_translations.yaml"
     )
     gate_cfg = pp.load_config(gate_path)
+    # The gate config is shared across pipelines; mirror the approver by
+    # injecting this instance's source language (zh/ru/en) into it.
+    gate_cfg["source_language"] = translate_cfg.get("source_language", "en")
 
     load_dotenv()
     db = DBManager(os.environ["POSTGRES_URL"])

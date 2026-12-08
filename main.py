@@ -92,7 +92,7 @@ def main():
     # install the in-process A-record fallback before any name resolution.
     install_dns_fallback()
     logger.info("=" * 60)
-    logger.info("quick_pipeline translation daemon — PDF sources, OpenAI Batch API")
+    logger.info("quick_pipeline translation daemon — PDF sources, OpenAI-compatible backends")
     logger.info("=" * 60)
     logger.info("Loading configuration from config.yaml")
     full_cfg = load_config()
@@ -132,6 +132,7 @@ def main():
         )
 
     backend = (cfg.get("backend") or cfg.get("method") or "batch").lower().strip()
+    logger.info(f"Translation backend: {backend}")
     if backend == "codex":
         from translate_accounts import Accounts, AccountPool
         accounts = Accounts({}, AccountPool([]))

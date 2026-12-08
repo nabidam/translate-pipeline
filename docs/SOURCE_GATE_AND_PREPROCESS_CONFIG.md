@@ -28,13 +28,19 @@ only one reason: the first matching rule in the order below.
 The gate reads English only. It does not use Persian-dependent checks, pair ratios,
 or deduplication.
 
+URL, DOI and email ceilings are **pair** ceilings: an artifact kept verbatim in
+the Persian target appears once on each side, so the source may carry at most
+half the configured value. A chunk that is both reference-like and over one of
+those ceilings is reported as `reference_like`, because the reference rule is
+evaluated first.
+
 | Order | Reason | YAML controls | Simple meaning | How it is applied |
 |---:|---|---|---|---|
 | 1 | `extraction_exploded` | `filters.extraction_integrity_filter`: `enabled`, `min_lines`, `max_single_char_line_ratio` | The extractor made one normal character per line. | Reject with at least 4 non-empty lines when one-character lines are at least 50%. |
 | 2 | `math_only` | `filters.math_policy`: `enabled`, `reject_math_only`, `min_prose_words` | The chunk is a formula with too little prose. | Reject detected math when fewer than 3 prose words remain. Math with explanatory prose passes. |
-| 3 | `too_many_dois` | `filters.artifact_filter`: `enabled`, `max_doi_count` | There are too many DOI references. | Reject when English has more than 2 DOIs. |
-| 4 | `too_many_urls` | `filters.artifact_filter`: `enabled`, `max_url_count` | There are too many web links. | Reject when English has more than 2 URLs. |
-| 5 | `too_many_emails` | `filters.artifact_filter`: `enabled`, `max_email_count` | There are too many email addresses. | Reject when English has more than 1 email. |
+| 3 | `too_many_dois` | `filters.artifact_filter`: `enabled`, `max_doi_count` | There are too many DOI references. | Reject when English has more than `max_doi_count // 2` DOIs (1 at the default 2). |
+| 4 | `too_many_urls` | `filters.artifact_filter`: `enabled`, `max_url_count` | There are too many web links. | Reject when English has more than `max_url_count // 2` URLs (1 at the default 2). |
+| 5 | `too_many_emails` | `filters.artifact_filter`: `enabled`, `max_email_count` | There are too many email addresses. | Reject when English has more than `max_email_count // 2` emails (1 at the default 2). |
 | 6 | `digit_dominated` | `filters.artifact_filter`: `enabled`, `max_digit_ratio` | Most visible characters are digits. | Reject a non-short chunk when its digit share is over 0.45. Short text is exempt so measurements such as `50 mm` survive. |
 | 7 | `reference_like` | `filters.reference_filter`: `enabled`, `min_reference_entries`, `min_entry_density_per_1k`, `heading_only_max_words` | The chunk is a bibliography. | Reject a bare `references`/`bibliography` heading of 3 words or fewer, or at least 3 reference entries reaching 6 entries per 1000 characters. An entry is `[12] A. Author` or a line starting `Surname, I.` — a citation *mentioned* in a sentence is not an entry. |
 | 8 | `affiliation_like` | `filters.artifact_filter`: `enabled`, `reject_affiliation_like`, `affiliation_keywords` | The chunk looks like an author affiliation. | Reject a chunk of 30 words or fewer with at least 2 configured affiliation words. |

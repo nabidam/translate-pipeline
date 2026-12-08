@@ -24,10 +24,9 @@ import yaml
 from dotenv import load_dotenv
 
 import preprocess_translations as pp
-from chunk_cache import cache_path, load_chunk_texts
 from db_manager import DBManager
 from models import Chunk, ChunkStatus
-from source_gate import source_gate_reason
+from source_gate import load_gate_chunks, source_gate_reason
 
 
 def find_rejects(db, chunks_dir, gate_cfg, math_protection_enabled=False, limit=0):
@@ -35,7 +34,7 @@ def find_rejects(db, chunks_dir, gate_cfg, math_protection_enabled=False, limit=
     with db.get_session() as session:
         query = (
             session.query(Chunk.id, Chunk.document_id, Chunk.chunk_idx)
-            .filter(Chunk.status == ChunkStatus.PENDING, Chunk.approved == True)
+            .filter(Chunk.status == ChunkStatus.PENDING, Chunk.approved.is_(True))
             .order_by(Chunk.id)
         )
         if limit:
@@ -47,16 +46,20 @@ def find_rejects(db, chunks_dir, gate_cfg, math_protection_enabled=False, limit=
     examples = defaultdict(list)
     reject_ids = []
     for row in rows:
-        texts = texts_by_document.setdefault(
-            row.document_id, load_chunk_texts(cache_path(chunks_dir, row.document_id))
-        )
-        chunks = texts.get(str(row.document_id), [])
-        en_text = chunks[row.chunk_idx] if row.chunk_idx < len(chunks) else None
+        if row.document_id not in texts_by_document:
+            texts_by_document[row.document_id] = load_gate_chunks(
+                chunks_dir, row.document_id, gate_cfg
+            )
+        chunks, section_rejections = texts_by_document[row.document_id]
+        en_text = chunks[row.chunk_idx] if 0 <= row.chunk_idx < len(chunks) else None
         if not en_text:
             label = "missing_source_cache"
         else:
             label = source_gate_reason(
-                en_text, gate_cfg, math_protection_enabled=math_protection_enabled
+                en_text,
+                gate_cfg,
+                math_protection_enabled=math_protection_enabled,
+                section_reason=section_rejections.get(row.chunk_idx),
             ) or "passes_current_gate"
 
         counts[label] += 1
@@ -76,7 +79,7 @@ def unapprove(db, reject_ids):
             .filter(
                 Chunk.id.in_(reject_ids),
                 Chunk.status == ChunkStatus.PENDING,
-                Chunk.approved == True,
+                Chunk.approved.is_(True),
             )
             .update({Chunk.approved: False}, synchronize_session=False)
         )

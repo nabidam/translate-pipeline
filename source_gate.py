@@ -18,15 +18,16 @@ gate decisions line up with the downstream pass.
 import logging
 import re
 import threading
+from bisect import bisect_left
 
 import preprocess_translations as pp
+from chunk_cache import cache_path, load_chunk_cache
 from math_protection import is_formula_only
 
 logger = logging.getLogger("source_gate")
 
 # lingua is an optional dependency. When it is not installed the
-# foreign_language_filter rule silently disables itself (see _get_detector), so
-# the gate still runs with all its script-ratio-based rules.
+# gate still runs its script-based rules, including the Chinese kana check.
 try:
     from lingua import Language, LanguageDetectorBuilder
 
@@ -35,6 +36,20 @@ except Exception as _e:  # pragma: no cover - exercised only without the dep
     Language = None
     LanguageDetectorBuilder = None
     _LINGUA_IMPORT_ERROR = _e
+
+
+def source_pair_allowance(pair_limit):
+    """Max occurrences of one artifact allowed in the source text.
+
+    ``reject_artifacts`` in ``preprocess_translations.py`` counts the combined
+    ``en + "\\n" + fa`` pair. A link, DOI or email kept verbatim appears once on
+    each side, so a source count of ``n`` becomes ``2n`` downstream. To avoid
+    approving a chunk the cleaner would discard after payment, the source
+    ceiling is ``pair_limit // 2``. A pair limit of 1 (or 0) allows none: one
+    kept occurrence already makes the combined count 2 > 1.
+    """
+    return max(0, int(pair_limit) // 2)
+
 
 # Rules this gate can decide from the English source alone.
 GATE_REASONS = (
@@ -60,7 +75,10 @@ GATE_REASONS = (
 
 # TOC / back-of-book index line: dotted leaders to a page number
 # ("Nominal risk coefficients . . . . 177") or a trailing "term, 41".
-_TOC_INDEX_LINE_RE = re.compile(r"(?:\.\s*){2,}\s*\d+\s*$|,\s*\d+\s*$")
+# Chinese/Japanese TOCs use a "..." / "……" leader before the page number.
+_TOC_INDEX_LINE_RE = re.compile(
+    r"(?:\.\s*){2,}\s*\d+\s*$|(?:…\s*){2,}\s*\d+\s*$|,\s*\d+\s*$"
+)
 
 
 
@@ -101,14 +119,14 @@ def _warn_once(msg, *args):
 def _get_detector(language_names):
     """Build (once) and cache a lingua detector for ``language_names``.
 
-    Returns None — disabling the foreign-language rule — when lingua is
+    Returns None, skipping Lingua detection, when the package is
     unavailable, the config lists an unknown language, or the set is unusable
     (needs >=2 languages including English). Never raises.
     """
     if LanguageDetectorBuilder is None:
         _warn_once(
             "foreign_language_filter enabled but lingua-language-detector is not "
-            "importable (%s); rule skipped",
+            "importable (%s); Lingua detection skipped",
             _LINGUA_IMPORT_ERROR,
         )
         return None
@@ -125,12 +143,12 @@ def _get_detector(language_names):
         try:
             langs = [getattr(Language, name) for name in key]
         except AttributeError as e:
-            _warn_once("Unknown lingua language in config: %s; rule skipped", e)
+            _warn_once("Unknown lingua language in config: %s; detection skipped", e)
             return None
         if len(langs) < 2 or Language.ENGLISH not in langs:
             _warn_once(
                 "foreign_language_filter needs >=2 languages including English; "
-                "rule skipped"
+                "Lingua detection skipped"
             )
             return None
         detector = (
@@ -169,7 +187,72 @@ def en_is_short(en, cfg):
     )
 
 
-def source_gate_reason(en, cfg, *, math_protection_enabled=False):
+def _cached_reference_chunks(
+    texts: list[str], cfg: dict, first_chunk: int, stop_chunk: int,
+) -> dict[int, str]:
+    """Recover reference fragments in a contiguous range without split metadata."""
+    if stop_chunk - first_chunk < 2:
+        return {}
+    uncovered = texts[first_chunk:stop_chunk]
+    if not all(isinstance(text, str) for text in uncovered):
+        return {}
+    chunks = [text.strip() for text in uncovered]
+    starts = []
+    offset = 0
+    for chunk in chunks:
+        starts.append(offset)
+        offset += len(chunk) + 2  # Unrecorded boundaries may be paragraph breaks.
+
+    rejected = {}
+    for start, stop in pp.reference_sections("\n\n".join(chunks), cfg):
+        first = bisect_left(starts, start)
+        # Only reject chunks wholly inside the run. A chunk that also
+        # contains body prose needs re-ingestion to isolate the references.
+        for index in range(first, bisect_left(starts, stop, lo=first)):
+            if chunks[index] and starts[index] + len(chunks[index]) <= stop:
+                rejected[first_chunk + index] = "reference_like"
+    return rejected
+
+
+def load_gate_chunks(chunks_dir, document_id: int, cfg: dict | None) -> tuple[list[str], dict[int, str]]:
+    """Load source text and evaluate each split section once for this cache read.
+
+    Re-check recorded sections against current filters, and check the gaps
+    between them for reference runs that newly meet the current thresholds.
+    """
+    cached = load_chunk_cache(cache_path(chunks_dir, document_id)).get(str(document_id))
+    if cached is None:
+        return [], {}
+    if cfg is None:
+        return cached.texts, {}
+
+    scan_references = pp.source_language_of(cfg) in pp.ZH_SOURCE_ALIASES and pp.is_enabled(
+        cfg, "filters.reference_filter"
+    )
+    section_rejections: dict[int, str] = {}
+    uncovered_start = 0
+    for section in cached.split_sections or ():
+        if scan_references:
+            section_rejections.update(
+                _cached_reference_chunks(cached.texts, cfg, uncovered_start, section.start)
+            )
+        row = {"en": "".join(cached.texts[section.start:section.stop])}
+        reason = pp.reject_references(row, cfg) or pp.reject_foreign_language(
+            row, cfg, default_languages=pp.SOURCE_GATE_FOREIGN_LANGUAGE_BASELINE
+        )
+        if reason:
+            section_rejections.update(dict.fromkeys(section, reason))
+        uncovered_start = section.stop
+    if scan_references:
+        section_rejections.update(
+            _cached_reference_chunks(cached.texts, cfg, uncovered_start, len(cached.texts))
+        )
+    return cached.texts, section_rejections
+
+
+def source_gate_reason(
+    en, cfg, *, math_protection_enabled=False, section_reason=None
+):
     """EN-only deterministic gate. Returns a rejection reason or None (pass).
 
     Order roughly mirrors `preprocess_translations.py` so reason attribution is
@@ -177,6 +260,8 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
     """
     if en is None:
         return None
+    if section_reason:
+        return section_reason
     short = en_is_short(en, cfg)
 
     # --- extraction integrity (glyph explosion) ---
@@ -218,20 +303,41 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
             ):
                 return "math_only"
 
+    # A reference list legitimately carries several links, and the postprocess
+    # counts URLs/DOIs only in the surviving pair, so its combined count can
+    # differ from the source. Decide the reference rule first so such a chunk is
+    # attributed to reference_like rather than an artifact ceiling.
+    reference_reason = pp.reject_references({"en": en}, cfg)
+
     # --- artifact filters, source side only ---
     if pp.cfg_get(cfg, "filters.artifact_filter.enabled", True):
-        if pp.count_pattern(pp.DOI_RE, en) > int(
-            pp.cfg_get(cfg, "filters.artifact_filter.max_doi_count", 1)
-        ):
-            return "too_many_dois"
-        if pp.count_pattern(pp.URL_RE, en) > int(
-            pp.cfg_get(cfg, "filters.artifact_filter.max_url_count", 2)
-        ):
-            return "too_many_urls"
-        max_email = int(pp.cfg_get(cfg, "filters.artifact_filter.max_email_count", 2))
-        source_max_email = max_email // 2 if max_email > 1 else max_email
-        if pp.count_pattern(pp.EMAIL_RE, en) > source_max_email:
-            return "too_many_emails"
+        max_doi = int(
+            pp.cfg_get(
+                cfg,
+                "filters.artifact_filter.max_doi_count",
+                pp.DEFAULT_MAX_DOI_COUNT,
+            )
+        )
+        if pp.count_pattern(pp.DOI_RE, en) > source_pair_allowance(max_doi):
+            return reference_reason or "too_many_dois"
+        max_url = int(
+            pp.cfg_get(
+                cfg,
+                "filters.artifact_filter.max_url_count",
+                pp.DEFAULT_MAX_URL_COUNT,
+            )
+        )
+        if pp.count_pattern(pp.URL_RE, en) > source_pair_allowance(max_url):
+            return reference_reason or "too_many_urls"
+        max_email = int(
+            pp.cfg_get(
+                cfg,
+                "filters.artifact_filter.max_email_count",
+                pp.DEFAULT_MAX_EMAIL_COUNT,
+            )
+        )
+        if pp.count_pattern(pp.EMAIL_RE, en) > source_pair_allowance(max_email):
+            return reference_reason or "too_many_emails"
 
         max_c0 = int(
             pp.cfg_get(cfg, "filters.artifact_filter.max_c0_control_count", 50)
@@ -280,7 +386,6 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
     # reference section 33-38. An absolute count of citations cannot separate
     # those (it rejected 45 of 64 chunks, of which 13 were the bibliography);
     # entry density can. Shared with the post-translation pass, one rule.
-    reference_reason = pp.reject_references({"en": en}, cfg)
     if reference_reason:
         return reference_reason
 
@@ -334,61 +439,11 @@ def source_gate_reason(en, cfg, *, math_protection_enabled=False):
         if not pp.source_script_ok(en, cfg):
             return "low_english_latin_signal"
 
-    # --- foreign-language (non-English) source, lingua ---
-    # Bilingual standards (ISO/IEC ship en-fr / en-de) defeat the Latin-ratio
-    # check above: French and German are Latin-script, so their alphabet ratio
-    # is high. lingua classifies the actual language and rejects chunks whose
-    # dominant language is confidently not English. Guarded to longer chunks so
-    # short headings / symbol strings (which lingua guesses poorly) are left to
-    # the other rules. Optional dependency: the rule self-disables if absent.
-    if pp.is_enabled(cfg, "filters.foreign_language_filter"):
-        min_words = int(
-            pp.cfg_get(cfg, "filters.foreign_language_filter.min_words", 5)
-        )
-        if pp.word_count(en) >= min_words:
-            languages = pp.cfg_get(
-                cfg,
-                "filters.foreign_language_filter.languages",
-                ["English", "French", "German", "Spanish", "Italian"],
-            )
-            detector = _get_detector(languages)
-            if detector is not None:
-                min_conf = float(
-                    pp.cfg_get(
-                        cfg, "filters.foreign_language_filter.min_confidence", 0.65
-                    )
-                )
-                allowed_names = [
-                    str(name).strip().upper()
-                    for name in pp.cfg_get(
-                        cfg, "filters.foreign_language_filter.allowed", ["English"]
-                    )
-                ]
-                allowed_langs = {
-                    getattr(Language, name)
-                    for name in allowed_names
-                    if hasattr(Language, name)
-                }
-                src_lang = str(
-                    pp.cfg_get(cfg, "source_language", "")
-                    or pp.cfg_get(cfg, "filters.language_validation.source_language", "")
-                    or pp.cfg_get(cfg, "translate.source_language", "")
-                ).strip().lower()
-
-                if src_lang in ("ru", "russian"):
-                    allowed_langs = {Language.RUSSIAN}
-                elif src_lang in ("en", "english"):
-                    allowed_langs = {Language.ENGLISH}
-                elif not allowed_langs:
-                    allowed_langs = {Language.ENGLISH}
-
-                ranked = detector.compute_language_confidence_values(en)
-                if (
-                    ranked
-                    and ranked[0].language not in allowed_langs
-                    and ranked[0].value >= min_conf
-                ):
-                    return "non_english_language"
+    foreign_reason = pp.reject_foreign_language(
+        {"en": en}, cfg, default_languages=pp.SOURCE_GATE_FOREIGN_LANGUAGE_BASELINE
+    )
+    if foreign_reason:
+        return foreign_reason
 
     # --- repetition, source side only ---
     if pp.is_enabled(cfg, "filters.repetition_filter"):
