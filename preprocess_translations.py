@@ -145,10 +145,23 @@ _ZH_NEWSPAPER_FIELD_RE = re.compile(
 )
 # Metadata that may legitimately trail a newspaper field and still end the
 # entry: an attached URL ("www.bjnews.com.cn/…", "https://…") or a language
-# note ("(in Chinese)."). Prose that keeps running after the date is not one,
-# so the entry-end check in _zh_type_suffix_evidence still applies.
+# note ("(in Chinese).", "(in Chinese, with English abstract)"). Whitespace may
+# separate the trailer fields. Prose that keeps running after the date is not
+# one, so the entry-end check in _zh_type_suffix_evidence still applies.
+# The URL charset is ASCII URL characters only, so a run-together URL stops at
+# the next field ("…/[N]…", "…/校准日期…") instead of swallowing the entry tail.
+_ZH_LANGUAGE_NAME = (
+    r"(?:English|Chinese|Russian|Japanese|Korean|Persian|French|German"
+    r"|Spanish|Italian|Portuguese|Arabic)"
+)
+_ZH_LANGUAGE_NOTE = (
+    r"\(\s*(?:in\s+)?" + _ZH_LANGUAGE_NAME + r"(?:\s*[,;:]\s*[^()]{0,30})?\s*\)"
+)
+_ZH_TRAILER_URL = (
+    r"(?:https?://|www\.)[A-Za-z0-9._~:/?#@!$&'*+=%\-]*"
+)
 _ZH_NEWSPAPER_TRAILER_RE = re.compile(
-    r"\s*(?:(?:https?://|www\.)[^\s,，;；。]+|\([^()]{0,40}\)|[.。;；,，])*"
+    r"(?:\s*(?:" + _ZH_TRAILER_URL + r"|" + _ZH_LANGUAGE_NOTE + r"|[.。;；,，]))*"
 )
 # Entry end and leading whitespace are checked by offset, so no candidate
 # copies the entry's remaining text (keeps the suffix scan near-linear).
@@ -161,11 +174,13 @@ _ZH_LEADING_SPACE_RE = re.compile(r"\s*")
 # of words that may carry title punctuation: a colon, an internal comma, or a
 # standalone "&" ("Transportation Research Part C: Emerging Technologies",
 # "Earth, Planets and Space", "Materials & Design").
-# A period is an abbreviation marker only on a short capitalized token that is
-# followed by another capitalized word or the field separator ("J. Bridge
-# Eng.,"), so a sentence full stop after a lowercase prose word ("constant.")
-# cannot absorb the next clause into the journal name.
-_ZH_JOURNAL_ABBREV_WORD = r"[A-Z](?:[A-Za-z]{1,4})?\.(?=\s+[A-Z]|[,，:：])"
+# A period is an abbreviation marker only on a capitalized token followed by
+# another capitalized word or the field separator ("J. Bridge Eng.,"), so a
+# sentence full stop after a lowercase prose word ("constant.") cannot absorb
+# the next clause into the journal name. Because "FEM." or "May." can also end
+# a sentence, a name with period tokens additionally needs journal-name
+# evidence (see _zh_journal_name_is_plausible).
+_ZH_JOURNAL_ABBREV_WORD = r"[A-Z][A-Za-z]*\.(?=\s+[A-Z]|[,，:：])"
 _ZH_JOURNAL_PLAIN_WORD = r"[A-Za-z&][A-Za-z0-9&'\-]*"
 _ZH_JOURNAL_WORD = (
     r"(?:" + _ZH_JOURNAL_ABBREV_WORD + r"|" + _ZH_JOURNAL_PLAIN_WORD + r")"
@@ -177,8 +192,20 @@ _ZH_JOURNAL_NAME = (
     r"|" + _ZH_JOURNAL_WORD + r"(?:" + _ZH_JOURNAL_SEP + _ZH_JOURNAL_WORD + r"){0,12})"
 )
 _ZH_JOURNAL_FIELD_RE = re.compile(
-    r"\s*" + _ZH_JOURNAL_NAME + r"\s*[,，]\s*" + _ZH_FULL_DATE + _ZH_FIELD_CLOSE
+    r"\s*("
+    + _ZH_JOURNAL_NAME
+    + r")\s*[,，]\s*"
+    + _ZH_FULL_DATE
+    + _ZH_FIELD_CLOSE
 )
+# Journal-name evidence for period-bearing tokens. A single-token run such as
+# "FEM." or "May." can be a sentence ending, so it only counts when the name
+# starts with an initial ("J. Bridge Eng."), when every period token is a
+# multi-letter abbreviation ("Ann. Geophys.", "Comput. Phys."), or when the
+# name carries an internal-capital token ("Proc. IMechE").
+_ZH_JOURNAL_PERIOD_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9&'\-]*\.")
+_ZH_JOURNAL_INITIAL_START_RE = re.compile(r"^[A-Z]\.")
+_ZH_JOURNAL_INTERNAL_CAPS_RE = re.compile(r"[A-Za-z][a-z][A-Z]")
 _ZH_AUTHOR_DIGIT_RE = re.compile(r"\d")
 _ZH_AUTHOR_MAX_CHARS = 40
 REFERENCE_HEADING_RE = re.compile(
@@ -532,6 +559,27 @@ def reject_artifacts(row, cfg):
     return None
 
 
+def _zh_journal_name_is_plausible(name):
+    """True when a period-bearing journal name has citation-name evidence.
+
+    ``We used FEM. Dataset A`` and ``Tests began in May. Load case A`` fit the
+    loose name grammar, but a lone sentence-ending word is not an abbreviation
+    run. Accept a lone period token only when the name starts with an initial
+    (``J. Bridge Eng.``); otherwise require every period token to be a
+    multi-letter abbreviation (``Ann. Geophys.``, ``Comput. Phys.``) or an
+    internal-capital token (``Proc. IMechE``). Names without periods are
+    unaffected.
+    """
+    period_words = _ZH_JOURNAL_PERIOD_WORD_RE.findall(name)
+    if not period_words:
+        return True
+    if _ZH_JOURNAL_INITIAL_START_RE.match(name):
+        return True
+    if len(period_words) >= 2 and all(len(word) > 2 for word in period_words):
+        return True
+    return _ZH_JOURNAL_INTERNAL_CAPS_RE.search(name) is not None
+
+
 def _zh_type_suffix_evidence(entry):
     """True when a type code in the entry sits in real citation context.
 
@@ -583,7 +631,9 @@ def _zh_type_suffix_evidence(entry):
             # …"): an identifier buried in a later sentence belongs to that
             # sentence, not to the field. Offset matching keeps the suffix
             # loop linear: no candidate copies the entry's remaining text.
-            if journal is not None:
+            if journal is not None and _zh_journal_name_is_plausible(
+                journal.group(1)
+            ):
                 tail_start = _ZH_LEADING_SPACE_RE.match(entry, journal.end()).end()
                 if DOI_RE.match(entry, tail_start) or URL_RE.match(entry, tail_start):
                     return True

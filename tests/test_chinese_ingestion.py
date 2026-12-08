@@ -755,6 +755,53 @@ ZH_ONLINE_NEWSPAPER_LANGUAGE_NOTE_BIBLIOGRAPHY = (
     "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报, 2023-09-27(07)."
 )
 
+# Round 15: an acronym or month ending a sentence is not a journal
+# abbreviation, even when a colon appears in the following clause.
+ZH_JOURNAL_SENTENCE_ACRONYM_PROSE = (
+    "为比较隔振装置的能量损失，我们采用已有研究的试验方法。文献\n"
+    "[33]建立了校准模型。纵轴表示能量[J]。 We used FEM. "
+    "Dataset A: Static Loading, 2024-09-12, DOI: 10.5281/zenodo.11111111。\n"
+    "[1]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[2]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131。"
+)
+ZH_JOURNAL_SENTENCE_MONTH_PROSE = (
+    "为比较隔振装置的能量损失，我们采用已有研究的试验方法。文献\n"
+    "[33]建立了校准模型。纵轴表示能量[J]。 Tests began in May. "
+    "Load case A, 2024-09-12, DOI: 10.5281/zenodo.11111111。\n"
+    "[1]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[2]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131。"
+)
+
+# Round 15: a parenthesized lab note is prose, not newspaper language metadata.
+ZH_PARENTHESIZED_LAB_NOTE_PROSE = (
+    "为比较不同平台的测量误差，我们复核了早期研究的方法。文献\n"
+    "[33]建立了校准模型。输出变量为作用力[N]。校准日期，2021-03-15。"
+    "（首轮样件仅用于验证平台稳定性）。\n"
+    "[1]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[2]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131。"
+)
+
+# Round 15: common journal abbreviations longer than five letters.
+ZH_LONG_JOURNAL_ABBREVIATIONS = (
+    ("J. Comput. Phys.", "10.1016/j.jcp.2024.113362."),
+    ("J. Geophys. Res.", "10.1029/2024JB000000."),
+)
+ZH_LONG_ABBREVIATED_JOURNAL_BIBLIOGRAPHY = (
+    "[1]张伟, 李明. 基于多源观测数据融合的桥梁结构状态识别方法[J/OL]. {name}, "
+    "2024-09-12. DOI: {doi}\n"
+    "[2]赵敏. 非线性有限元离散模型的时域求解方法研究[J]. 工程力学, 2023, 40(10): 2-12.\n"
+    "[3]王芳. 高速列车车体结构振动响应的试验分析[J]. 振动与冲击, 2022, 41(18): 121-131."
+)
+
+# Round 15: a URL and a language note may trail the newspaper field together,
+# in either order.
+ZH_ONLINE_NEWSPAPER_URL_WITH_NOTE_BIBLIOGRAPHY = (
+    "[1]张伟. 优化城市公共交通网络提升通勤效率[N/OL]. 新京报, 2021-03-15(08). "
+    "www.bjnews.com.cn/detail/1615770000.html. (in Chinese).\n"
+    "[2]赵敏. 科学规划助力可持续城市交通体系建设[N]. 光明日报, 2022年6月21日(05).\n"
+    "[3]王芳. 区域交通一体化促进产业资源合理配置[N]. 经济日报, 2023-09-27(07)."
+)
+
 ZH_ASCII_BIBLIOGRAPHY = (
     "[1]张伟, 李聪. 结构动力分析基础与工程案例[M]. 北京: 科学出版社, 2019.\n"
     "[2]王丽. 有限元离散模型的时域求解方法研究[D]. 南京: 东南大学, 2022.\n"
@@ -1529,6 +1576,11 @@ def test_newspaper_trailing_url_and_language_note_are_rejected():
             " www.", " https://www."
         ),
         ZH_ONLINE_NEWSPAPER_LANGUAGE_NOTE_BIBLIOGRAPHY,
+        ZH_ONLINE_NEWSPAPER_URL_WITH_NOTE_BIBLIOGRAPHY,
+        ZH_ONLINE_NEWSPAPER_URL_WITH_NOTE_BIBLIOGRAPHY.replace(
+            "www.bjnews.com.cn/detail/1615770000.html. (in Chinese).",
+            "(in Chinese). www.bjnews.com.cn/detail/1615770000.html.",
+        ),
     )
     for text in variants:
         assert pp.reference_entry_count(text) == 3
@@ -1549,6 +1601,98 @@ def test_newspaper_trailing_url_rejected_through_pdf_ingest(tmp_path):
         "online-newspaper.pdf",
         ZH_ONLINE_NEWSPAPER_URL_BIBLIOGRAPHY,
         "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        )
+        assert pp.reject_references({"en": chunk}, cfg) == "reference_like"
+
+
+def test_journal_sentence_acronym_and_month_are_not_evidence():
+    cfg = _zh_cfg()
+    for text in (
+        ZH_JOURNAL_SENTENCE_ACRONYM_PROSE,
+        ZH_JOURNAL_SENTENCE_MONTH_PROSE,
+    ):
+        # "FEM." / "May." end a sentence; the data DOI belongs to the later
+        # clause, so only the two real entries count.
+        assert pp.reference_entry_count(text) == 2
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": text}, cfg) is None
+        accepted, reasons = _run_pp(
+            [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+        )
+        assert accepted == 1
+        assert "reference_like" not in reasons
+
+
+def test_journal_sentence_acronym_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "journal-sentence-acronym.pdf",
+        ZH_JOURNAL_SENTENCE_ACRONYM_PROSE,
+        "china-s",
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_parenthesized_lab_note_is_not_newspaper_metadata():
+    cfg = _zh_cfg()
+    text = ZH_PARENTHESIZED_LAB_NOTE_PROSE
+    # The parenthesised lab note is not a language note, so the masthead field
+    # does not close the entry.
+    assert pp.reference_entry_count(text) == 2
+    assert source_gate_reason(text, cfg, math_protection_enabled=False) is None
+    assert pp.reject_references({"en": text}, cfg) is None
+    accepted, reasons = _run_pp(
+        [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+    )
+    assert accepted == 1
+    assert "reference_like" not in reasons
+
+
+def test_parenthesized_lab_note_prose_survives_pdf_ingest(tmp_path):
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "lab-note.pdf", ZH_PARENTHESIZED_LAB_NOTE_PROSE, "china-s"
+    )
+    assert doc.status.name == "ACTIVE"
+    assert chunks
+    cfg = _zh_cfg()
+    for chunk in chunks:
+        assert source_gate_reason(chunk, cfg, math_protection_enabled=False) is None
+        assert pp.reject_references({"en": chunk}, cfg) is None
+
+
+def test_longer_journal_abbreviations_are_rejected():
+    cfg = _zh_cfg()
+    for name, doi in ZH_LONG_JOURNAL_ABBREVIATIONS:
+        text = ZH_LONG_ABBREVIATED_JOURNAL_BIBLIOGRAPHY.format(name=name, doi=doi)
+        assert pp.reference_entry_count(text) == 3, name
+        assert source_gate_reason(text, cfg, math_protection_enabled=False) == (
+            "reference_like"
+        ), name
+        assert pp.reject_references({"en": text}, cfg) == "reference_like", name
+        accepted, reasons = _run_pp(
+            [{"id": "s:1:0", "en": text, "fa": FA_PROSE, "domain": "Physics"}]
+        )
+        assert accepted == 0, name
+        assert reasons.get("reference_like") == 1, name
+
+
+def test_longer_journal_abbreviation_rejected_through_pdf_ingest(tmp_path):
+    name, doi = ZH_LONG_JOURNAL_ABBREVIATIONS[0]
+    text = ZH_LONG_ABBREVIATED_JOURNAL_BIBLIOGRAPHY.format(name=name, doi=doi)
+    doc, chunks = _ingest_pdf_chunk_texts(
+        tmp_path, "long-abbreviation.pdf", text, "china-s"
     )
     assert doc.status.name == "ACTIVE"
     assert chunks
@@ -1637,14 +1781,18 @@ def _fastest_reference_count(text, repeats=3):
 def test_repeated_fields_grow_linearly_with_input_size():
     # The pre-round-13 suffix loop searched the entry tail per candidate, so 4x
     # the input meant ~16x the work. Offset checks make the cost track input
-    # length; a threshold between linear (4x) and quadratic (16x) fails it.
+    # length; a threshold between linear (4x) and quadratic (16x) fails it. The
+    # run-together URL probe also guards the trailer scan against swallowing
+    # later fields.
     probes = (
-        "测量输出能量[J]。 Phase A, 2024-09-12。",
-        "输出变量为作用力[N]。校准日期，2021-03-15。",
+        ("测量输出能量[J]。 Phase A, 2024-09-12。", ""),
+        ("输出变量为作用力[N]。校准日期，2021-03-15。", ""),
+        ("输出变量为作用力[N].校准日期.2021-03-15.www.example.org/", " 后续说明"),
     )
-    for unit in probes:
+    for unit, tail in probes:
         def build(size):
-            return ("[1]给出对称模型。" + unit * (size // len(unit) + 1))[:size]
+            body = "[1]给出对称模型。" + unit * (size // len(unit) + 1)
+            return body[:size] + tail
 
         small = _fastest_reference_count(build(4000))
         large = _fastest_reference_count(build(16000))
@@ -1674,18 +1822,23 @@ def test_suffix_evidence_does_not_copy_entry_tails():
     # The round-14 code still sliced `entry[match.end():]` per candidate, so
     # copied volume grew quadratically (1.0M chars at 8k). Bounded slices only
     # (the author window) keep the copied volume proportional to input size.
+    # The probe is marker-free because the production caller strips the "[1]"
+    # before calling this helper; a leading digit would skip every candidate.
     probes = (
-        "测量输出能量[J]。 Phase A, 2024-09-12。",
-        "输出变量为作用力[N]。校准日期，2021-03-15。",
+        ("测量输出能量[J]。 Phase A, 2024-09-12。", pp._ZH_JOURNAL_FIELD_RE),
+        ("输出变量为作用力[N]。校准日期，2021-03-15。", pp._ZH_NEWSPAPER_FIELD_RE),
     )
-    for unit in probes:
+    for unit, field_re in probes:
         for size in (2000, 4000, 8000, 16000):
-            text = ("[1]给出对称模型。" + unit * (size // len(unit) + 1))[:size]
-            probe = _SlicedText(text)
+            body = "给出对称模型。" + unit * (size // len(unit) + 1)
+            entry = body[:size]
+            assert field_re.search(entry) is not None
+            probe = _SlicedText(entry)
             assert pp._zh_type_suffix_evidence(probe) is False
-            assert probe.sliced < 8 * len(text), (
+            assert probe.sliced > 0
+            assert probe.sliced < 8 * len(entry), (
                 f"{unit!r} at {size}: copied {probe.sliced} chars for "
-                f"{len(text)} input chars"
+                f"{len(entry)} input chars"
             )
 
 

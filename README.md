@@ -215,18 +215,24 @@ language / detected script).
   separator and an optional edition after the date (`(08)`, `(A08)`,
   `（第08版）`), with both `.` and `。` delimiters and wrapped dates. The
   masthead+date field must close the entry: a prose label that keeps running
-  past the date (`校准日期，2021-03-15。第一组试验…`) is not evidence, while an
-  attached URL (`www.bjnews.com.cn/…`, `https://…`) or a language note
-  (`(in Chinese).`) after the date/edition still counts. An online-first
-  journal field (name + full date after `[J]`) needs the DOI or URL to start
-  directly after the date's close (period or comma). Latin journal titles keep
-  title punctuation (a colon, an internal comma, a standalone `&`:
-  `Transportation Research Part C: Emerging Technologies`, `Earth, Planets and
-  Space`, `Materials & Design`), and a period is an abbreviation marker only on
-  a short capitalized token (`J.`, `Eng.`), so a sentence full stop such as
-  `constant. Load case A` cannot drag the next clause into the field. Entry-end
-  and identifier checks use match offsets rather than tail slices, so long
-  entries and repeated fields keep the check near-linear.
+  past the date (`校准日期，2021-03-15。第一组试验…`) is not evidence, while
+  structured trailing metadata still counts: an attached URL
+  (`www.bjnews.com.cn/…`, `https://…`) and/or a language note
+  (`(in Chinese).`, `(in Chinese, with English abstract)`), in either order
+  with whitespace between them. Other parenthesised notes (a lab observation)
+  are prose. An online-first journal field (name + full date after `[J]`) needs
+  the DOI or URL to start directly after the date's close (period or comma).
+  Latin journal titles keep title punctuation (a colon, an internal comma, a
+  standalone `&`: `Transportation Research Part C: Emerging Technologies`,
+  `Earth, Planets and Space`, `Materials & Design`), and a period is an
+  abbreviation marker only on a capitalized token followed by a capitalized
+  word (`J. Bridge Eng.`, `J. Comput. Phys.`, `J. Geophys. Res.`). A lone
+  period token can end a sentence (`constant.`, `FEM.`, `May.`), so it needs
+  journal-name evidence: the name starts with an initial, every period token is
+  a multi-letter abbreviation, or the name carries an internal-capital token
+  (`Proc. IMechE`). Entry-end, identifier, and trailer checks use match offsets,
+  and trailer URLs are limited to URL characters so run-together text cannot
+  make the suffix scan copy or rescan entry tails.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 
