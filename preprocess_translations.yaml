@@ -38,8 +38,9 @@ filters:
 
   artifact_filter:
     enabled: true
+    # A URL, email or DOI retained verbatim in Persian appears once on each
+    # side of the pair, so the source gate allows at most half these counts.
     max_url_count: 2
-    # An email or DOI retained verbatim in Persian appears once in each side of the pair.
     max_email_count: 2
     max_doi_count: 2
     max_c0_control_count: 50
