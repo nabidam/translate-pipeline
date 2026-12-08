@@ -13,6 +13,8 @@ translate_rate_limit.jsonl
 .pytest_cache/
 # analysis scratch: extracted (copyrighted) standards text + reports
 analysis/out/
+# generated prod audit reports (kept locally)
+reports/
 # raw standards/manuals PDFs (copyrighted source material)
 stds/
 thesis/
