@@ -62,6 +62,14 @@ ALPHA_RE = re.compile(r"[^\W\d_]", re.UNICODE)
 URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
 DOI_RE = re.compile(r"\b(?:doi\s*:?\s*)?10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGNORECASE)
+# Pair-level artifact ceilings (`reject_artifacts` counts en + fa). The source
+# gate must derive its own ceiling from the same numbers (see
+# `source_gate.source_pair_allowance`) so a chunk cannot pass the gate and then
+# be discarded after the translation was paid for. Keep these in sync with
+# `preprocess_translations.yaml`; they are the fallback when a key is absent.
+DEFAULT_MAX_URL_COUNT = 2
+DEFAULT_MAX_EMAIL_COUNT = 2
+DEFAULT_MAX_DOI_COUNT = 2
 # A bibliography ENTRY, in the two shapes reference lists actually take:
 # numbered ("[253] A. Czarnecki, Phys. Rev...") and author-initial at line start
 # ("Wakeford, R. and Little, M. P. (2003). ..."). Inline citations in prose
@@ -683,11 +691,17 @@ def reject_artifacts(row, cfg):
     ):
         return "too_many_control_chars"
 
-    if count_pattern(URL_RE, combined) > int(cfg_get(cfg, "filters.artifact_filter.max_url_count", 2)):
+    if count_pattern(URL_RE, combined) > int(
+        cfg_get(cfg, "filters.artifact_filter.max_url_count", DEFAULT_MAX_URL_COUNT)
+    ):
         return "too_many_urls"
-    if count_pattern(EMAIL_RE, combined) > int(cfg_get(cfg, "filters.artifact_filter.max_email_count", 1)):
+    if count_pattern(EMAIL_RE, combined) > int(
+        cfg_get(cfg, "filters.artifact_filter.max_email_count", DEFAULT_MAX_EMAIL_COUNT)
+    ):
         return "too_many_emails"
-    if count_pattern(DOI_RE, combined) > int(cfg_get(cfg, "filters.artifact_filter.max_doi_count", 1)):
+    if count_pattern(DOI_RE, combined) > int(
+        cfg_get(cfg, "filters.artifact_filter.max_doi_count", DEFAULT_MAX_DOI_COUNT)
+    ):
         return "too_many_dois"
     if digit_ratio(combined) > float(cfg_get(cfg, "filters.artifact_filter.max_digit_ratio", 0.45)):
         return "digit_dominated"

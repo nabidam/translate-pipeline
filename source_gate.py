@@ -37,6 +37,20 @@ except Exception as _e:  # pragma: no cover - exercised only without the dep
     LanguageDetectorBuilder = None
     _LINGUA_IMPORT_ERROR = _e
 
+
+def source_pair_allowance(pair_limit):
+    """Max occurrences of one artifact allowed in the source text.
+
+    ``reject_artifacts`` in ``preprocess_translations.py`` counts the combined
+    ``en + "\\n" + fa`` pair. A link, DOI or email kept verbatim appears once on
+    each side, so a source count of ``n`` becomes ``2n`` downstream. To avoid
+    approving a chunk the cleaner would discard after payment, the source
+    ceiling is ``pair_limit // 2``. A pair limit of 1 (or 0) allows none: one
+    kept occurrence already makes the combined count 2 > 1.
+    """
+    return max(0, int(pair_limit) // 2)
+
+
 # Rules this gate can decide from the English source alone.
 GATE_REASONS = (
     "too_many_dois",
@@ -289,20 +303,41 @@ def source_gate_reason(
             ):
                 return "math_only"
 
+    # A reference list legitimately carries several links, and the postprocess
+    # counts URLs/DOIs only in the surviving pair, so its combined count can
+    # differ from the source. Decide the reference rule first so such a chunk is
+    # attributed to reference_like rather than an artifact ceiling.
+    reference_reason = pp.reject_references({"en": en}, cfg)
+
     # --- artifact filters, source side only ---
     if pp.cfg_get(cfg, "filters.artifact_filter.enabled", True):
-        if pp.count_pattern(pp.DOI_RE, en) > int(
-            pp.cfg_get(cfg, "filters.artifact_filter.max_doi_count", 1)
-        ):
-            return "too_many_dois"
-        if pp.count_pattern(pp.URL_RE, en) > int(
-            pp.cfg_get(cfg, "filters.artifact_filter.max_url_count", 2)
-        ):
-            return "too_many_urls"
-        max_email = int(pp.cfg_get(cfg, "filters.artifact_filter.max_email_count", 2))
-        source_max_email = max_email // 2 if max_email > 1 else max_email
-        if pp.count_pattern(pp.EMAIL_RE, en) > source_max_email:
-            return "too_many_emails"
+        max_doi = int(
+            pp.cfg_get(
+                cfg,
+                "filters.artifact_filter.max_doi_count",
+                pp.DEFAULT_MAX_DOI_COUNT,
+            )
+        )
+        if pp.count_pattern(pp.DOI_RE, en) > source_pair_allowance(max_doi):
+            return reference_reason or "too_many_dois"
+        max_url = int(
+            pp.cfg_get(
+                cfg,
+                "filters.artifact_filter.max_url_count",
+                pp.DEFAULT_MAX_URL_COUNT,
+            )
+        )
+        if pp.count_pattern(pp.URL_RE, en) > source_pair_allowance(max_url):
+            return reference_reason or "too_many_urls"
+        max_email = int(
+            pp.cfg_get(
+                cfg,
+                "filters.artifact_filter.max_email_count",
+                pp.DEFAULT_MAX_EMAIL_COUNT,
+            )
+        )
+        if pp.count_pattern(pp.EMAIL_RE, en) > source_pair_allowance(max_email):
+            return reference_reason or "too_many_emails"
 
         max_c0 = int(
             pp.cfg_get(cfg, "filters.artifact_filter.max_c0_control_count", 50)
@@ -351,7 +386,6 @@ def source_gate_reason(
     # reference section 33-38. An absolute count of citations cannot separate
     # those (it rejected 45 of 64 chunks, of which 13 were the bibliography);
     # entry density can. Shared with the post-translation pass, one rule.
-    reference_reason = pp.reject_references({"en": en}, cfg)
     if reference_reason:
         return reference_reason
 
