@@ -17,8 +17,8 @@ This is an in-place extension. It keeps the flat Python repository, worker lifec
 | Persistence | PostgreSQL 16 through SQLAlchemy 2.x and psycopg 3 |
 | Durable manifest encoding | Canonical UTF-8 JSON stored as PostgreSQL `TEXT`; manifest fields are not queried independently |
 | TeX recognition | Existing `pylatexenc==2.10` behavior plus the project’s conservative delimiter scanner |
-| Provider | Existing OpenAI Batch API targeting `/v1/chat/completions` (`backend: batch`) or OpenAI Codex CLI with GPT-6 Luna (`backend: codex`) |
-| Provider client | Existing OpenAI Python SDK (`batch`) and `codex exec` non-interactive CLI adapter (`codex`) |
+| Provider | OpenAI Batch API targeting `/v1/chat/completions` (`backend: batch`), OpenAI Codex CLI with GPT-6 Luna (`backend: codex`), or synchronous OpenAI-compatible chat completions (`backend: normal`) |
+| Provider client | Existing OpenAI Python SDK (`batch`, `normal`) and `codex exec` non-interactive CLI adapter (`codex`) |
 | Configuration | Existing YAML configuration plus environment-held secrets |
 | Operator output | Existing Python logging for S1; deterministic line-oriented stdout reports for S2/S3 |
 | Domain unit harness | `pytest>=8` plus Hypothesis state/property generation |
@@ -186,7 +186,26 @@ Own:
 - math protection placeholder masking and byte-for-byte span restoration before committing;
 - bounded retries on transient errors and thread pool execution (`translate_many`).
 
-### 4.9 Existing modules unchanged in responsibility
+### 4.9 `normal_translator.py` — synchronous OpenAI-compatible adapter
+
+Own:
+
+- synchronous per-chunk execution through `chat.completions.create`;
+- request bodies byte-compatible with the batch JSONL line's `body` (model,
+  temperature 0, strict `fa` JSON schema, system/user messages);
+- protected request shape (`__QP_MATH_*__` placeholders plus
+  `math_contract_version: 1`) and manifest-backed validation/restoration;
+- bounded retries from `translate_batch.with_api_retry` and thread-pool
+  execution (`translate_many`) up to `translate.normal.workers`.
+
+It is selected by `translate.backend: normal` and uses `translate.llm` for
+`base_url`, model, keys, and retries. It intentionally creates no
+`api_batches`/`translation_requests` rows: there is no provider batch identity
+to poll. `worker_extractor` keeps an audit JSONL of the prepared lines under
+`translate_batches/` and applies the same canonical-deduplication and
+chunk-attempt rules as the Codex backend.
+
+### 4.10 Existing modules unchanged in responsibility
 
 - `db_manager.py`: row locking and sessions.
 - `chunk_cache.py`: read existing raw chunk text.

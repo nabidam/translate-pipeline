@@ -123,8 +123,10 @@ source:
   # book_catalog: book_catalog.json
 
 translate:
-  # Translation execution backend: 'batch' (default OpenAI Batch API) or 'codex' (per-chunk via OpenAI Codex CLI)
-  backend: batch # 'batch' | 'codex'
+  # Translation execution backend: 'batch' (default OpenAI Batch API),
+  # 'codex' (per-chunk via OpenAI Codex CLI), or 'normal' (one synchronous
+  # chat-completions request per chunk, using the exact batch JSONL body).
+  backend: batch # 'batch' | 'codex' | 'normal'
   # Codex CLI configuration (used when backend is 'codex'):
   codex:
     model: gpt-6-luna
@@ -135,6 +137,12 @@ translate:
     max_retries: 3
     workers: 2 # concurrent chunk translation workers
     batch_size: 50 # chunks locked per extraction cycle
+  # Non-batch backend (used when backend is 'normal'). Each request is the
+  # exact `body` of a batch JSONL line, sent through the OpenAI-compatible
+  # chat.completions API. For local servers (e.g. vLLM) without Batch API.
+  normal:
+    workers: 8 # concurrent chat-completion requests
+    batch_size: 500 # chunks locked per extraction cycle
   # LLM prompt configuration: parameterizes system prompts for the translation worker
   # (translate_batch.py / main.py) and pre-translation LLM approver (worker_approver.py).
   # Note: text-level ingestion gating and post-translation filtering thresholds

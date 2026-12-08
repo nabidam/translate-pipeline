@@ -20,6 +20,7 @@ from translate_accounts import Accounts
 from translate_batch import with_api_retry, is_daily_limit_error
 from chunk_cache import load_chunk_texts, cache_path
 from source_gate import en_dedup_hash
+from normal_translator import NormalConfig, NormalTranslator, build_normal_request
 from translation_postprocess import TranslationPostprocessor
 from operator_output import EventKey, OutcomeLabel, format_record
 
@@ -86,6 +87,7 @@ class ExtractorWorker:
         self.include_domain_context = bool(cfg.get("include_domain_context", False))
         self.codex_config = None
         self.codex_translator = None
+        self.normal_config = None
         if self.backend == "codex":
             from codex_translator import CodexConfig, CodexTranslator
             self.codex_config = CodexConfig.from_dict(cfg.get("codex") or {})
@@ -96,11 +98,15 @@ class ExtractorWorker:
                 contract_version=self.math_protection["contract_version"],
                 fail_key=self.cfg.get("fail_key", "__TRANSLATION_FAILED__"),
             )
+        elif self.backend == "normal":
+            self.normal_config = NormalConfig.from_dict(cfg.get("normal") or {})
 
     def run_submission_cycle(self, today):
-        """Pulls pending chunks, extracts English text, builds a batch (or translates via Codex), and submits it."""
+        """Pulls pending chunks and submits them through the configured backend."""
         if self.backend == "codex":
             return self._run_codex_cycle(today)
+        if self.backend == "normal":
+            return self._run_normal_cycle(today)
         logger.debug(f"Starting submission cycle for {today}")
 
         # Check active batches limit before doing anything else.
@@ -635,20 +641,16 @@ class ExtractorWorker:
                 logger.debug(f"Cleaned up batch file: {batch_path}")
             return 0
 
-    def _run_codex_cycle(self, today):
-        """Pulls pending chunks, translates each chunk via OpenAI Codex CLI, and commits results."""
-        logger.debug(f"Starting Codex translation cycle for {today}")
+    def _collect_translation_chunks(self, *, limit, excluded_domains, label):
+        """Lock candidates and resolve completed-cache/reuse state.
 
-        blocked_domains = self.domain_limits.blocked_domains()
-        if blocked_domains:
-            logger.info(
-                "Codex translation skipping capped domains: %s", sorted(blocked_domains)
-            )
-
-        limit = self.codex_config.batch_size
+        Shared by the per-chunk backends (Codex CLI and normal chat
+        completions), which both translate one canonical chunk per hash and
+        fan the accepted translation out to waiting duplicates.
+        """
         reused_count = self._apply_completed_reuses(
             limit=limit,
-            excluded_domains=blocked_domains,
+            excluded_domains=excluded_domains,
         )
 
         chunks_dir = self.cfg.get("chunks_dir", "translate_chunks")
@@ -668,14 +670,14 @@ class ExtractorWorker:
                 chunk
                 for chunk in self.db.lock_pending_chunks(
                     limit=limit - len(chunks),
-                    excluded_domains=blocked_domains,
+                    excluded_domains=excluded_domains,
                 )
                 if chunk.id not in locked_ids
             ]
             if not round_chunks:
                 break
             locked_ids.update(chunk.id for chunk in round_chunks)
-            logger.info(f"Locked {len(round_chunks)} chunks for Codex translation.")
+            logger.info(f"Locked {len(round_chunks)} chunks for {label} translation.")
 
             for doc_id in {c.document_id for c in round_chunks}:
                 if doc_id not in text_cache:
@@ -764,29 +766,25 @@ class ExtractorWorker:
                 session.commit()
             self.postprocessor.process(cached_records)
 
-        if not chunks:
-            self._release_deferred_chunks(waiting_chunks, missing_text_chunks)
-            return reused_count + len(cached_records)
+        return {
+            "chunks": chunks,
+            "source_by_chunk_id": source_by_chunk_id,
+            "waiting_chunks": waiting_chunks,
+            "missing_text_chunks": missing_text_chunks,
+            "completed_count": reused_count + len(cached_records),
+        }
 
-        items_to_translate = [
-            (
-                c.id,
-                source_by_chunk_id[c.id],
-                build_domain_context(c.domain, c.subfield)
-                if self.include_domain_context
-                else None,
-            )
-            for c in chunks
-        ]
-        logger.info(
-            f"Translating {len(items_to_translate)} chunk(s) via Codex CLI "
-            f"(model={self.codex_config.model}, effort={self.codex_config.reasoning_effort}, "
-            f"workers={self.codex_config.workers})..."
-        )
-
-        results = self.codex_translator.translate_many(items_to_translate)
-        results_by_id = {r.chunk_id: r for r in results}
-
+    def _apply_translation_results(
+        self,
+        *,
+        chunks,
+        source_by_chunk_id,
+        waiting_chunks,
+        missing_text_chunks,
+        results_by_id,
+        label,
+    ):
+        """Commit per-chunk results and fan accepted text out to duplicates."""
         export_records = []
         max_retries = self.cfg.get("max_chunk_retries", 3)
         fail_key = self.cfg.get("fail_key", "__TRANSLATION_FAILED__")
@@ -874,7 +872,9 @@ class ExtractorWorker:
                         disposition = "retry_pending"
 
                     logger.warning(
-                        "Codex translation rejected/failed for chunk %s (attempt=%d, reason=%s, disposition=%s)",
+                        "%s translation rejected/failed for chunk %s "
+                        "(attempt=%d, reason=%s, disposition=%s)",
+                        label,
                         chunk.id,
                         db_chunk.attempts,
                         err_reason,
@@ -891,11 +891,215 @@ class ExtractorWorker:
             try:
                 self.postprocessor.process(export_records)
             except Exception:
-                logger.exception("Postprocess failed after saving Codex translations; translations remain in DB")
+                logger.exception(
+                    "Postprocess failed after saving %s translations; "
+                    "translations remain in DB",
+                    label,
+                )
 
         self._release_deferred_chunks([], missing_text_chunks)
-        completed_count = len(export_records) + len(cached_records) + reused_count
+        return len(export_records)
+
+    def _run_codex_cycle(self, today):
+        """Pulls pending chunks, translates each chunk via OpenAI Codex CLI, and commits results."""
+        logger.debug(f"Starting Codex translation cycle for {today}")
+
+        blocked_domains = self.domain_limits.blocked_domains()
+        if blocked_domains:
+            logger.info(
+                "Codex translation skipping capped domains: %s", sorted(blocked_domains)
+            )
+
+        collected = self._collect_translation_chunks(
+            limit=self.codex_config.batch_size,
+            excluded_domains=blocked_domains,
+            label="Codex",
+        )
+        chunks = collected["chunks"]
+        source_by_chunk_id = collected["source_by_chunk_id"]
+        waiting_chunks = collected["waiting_chunks"]
+        missing_text_chunks = collected["missing_text_chunks"]
+
+        if not chunks:
+            self._release_deferred_chunks(waiting_chunks, missing_text_chunks)
+            return collected["completed_count"]
+
+        items_to_translate = [
+            (
+                c.id,
+                source_by_chunk_id[c.id],
+                build_domain_context(c.domain, c.subfield)
+                if self.include_domain_context
+                else None,
+            )
+            for c in chunks
+        ]
+        logger.info(
+            f"Translating {len(items_to_translate)} chunk(s) via Codex CLI "
+            f"(model={self.codex_config.model}, effort={self.codex_config.reasoning_effort}, "
+            f"workers={self.codex_config.workers})..."
+        )
+
+        results = self.codex_translator.translate_many(items_to_translate)
+        results_by_id = {r.chunk_id: r for r in results}
+
+        export_count = self._apply_translation_results(
+            chunks=chunks,
+            source_by_chunk_id=source_by_chunk_id,
+            waiting_chunks=waiting_chunks,
+            missing_text_chunks=missing_text_chunks,
+            results_by_id=results_by_id,
+            label="Codex",
+        )
+
+        completed_count = export_count + collected["completed_count"]
         logger.info(f"Codex translation cycle finished: {completed_count} chunks completed/reused.")
+        return completed_count
+
+    def _run_normal_cycle(self, today):
+        """Translate locked chunks with one chat completion per batch-line body."""
+        logger.debug(f"Starting normal translation cycle for {today}")
+
+        blocked_domains = self.domain_limits.blocked_domains()
+        if blocked_domains:
+            logger.info(
+                "Normal translation skipping capped domains: %s",
+                sorted(blocked_domains),
+            )
+
+        env = self._get_available_account(today)
+        if not env:
+            logger.warning("No available LLM account for the normal backend")
+            return 0
+        client = self.accounts.clients[env]
+
+        collected = self._collect_translation_chunks(
+            limit=self.normal_config.batch_size,
+            excluded_domains=blocked_domains,
+            label="normal",
+        )
+        chunks = collected["chunks"]
+        source_by_chunk_id = collected["source_by_chunk_id"]
+        waiting_chunks = collected["waiting_chunks"]
+        missing_text_chunks = collected["missing_text_chunks"]
+
+        if not chunks:
+            self._release_deferred_chunks(waiting_chunks, missing_text_chunks)
+            return collected["completed_count"]
+
+        requests = []
+        unpreparable = []
+        for chunk in chunks:
+            try:
+                requests.append(
+                    build_normal_request(
+                        chunk.id,
+                        chunk.corpus_id,
+                        chunk.chunk_idx,
+                        source_by_chunk_id[chunk.id],
+                        self.cfg["llm"]["model"],
+                        self.system_prompt,
+                        math_protection=self.math_protection["enabled"],
+                        contract_version=self.math_protection["contract_version"],
+                        domain_context=(
+                            build_domain_context(chunk.domain, chunk.subfield)
+                            if self.include_domain_context
+                            else None
+                        ),
+                    )
+                )
+            except Exception as prepare_error:
+                logger.error(
+                    "Skipping chunk %s (%s:%s), cannot prepare request: %s",
+                    chunk.id,
+                    chunk.corpus_id,
+                    chunk.chunk_idx,
+                    prepare_error,
+                )
+                unpreparable.append(chunk)
+
+        unpreparable_ids = {c.id for c in unpreparable}
+        if unpreparable:
+            failed_hashes = {
+                en_dedup_hash(source_by_chunk_id[c.id])
+                for c in unpreparable
+                if source_by_chunk_id.get(c.id)
+            }
+            waiting_for_failed = [
+                w
+                for w in waiting_chunks
+                if en_dedup_hash(source_by_chunk_id[w.id]) in failed_hashes
+            ]
+            waiting_chunks = [
+                w for w in waiting_chunks if w not in waiting_for_failed
+            ]
+            self._rollback_chunks(unpreparable + waiting_for_failed)
+            logger.warning(
+                "Released %d chunk(s) that could not be prepared this cycle",
+                len(unpreparable) + len(waiting_for_failed),
+            )
+
+        if not requests:
+            self._release_deferred_chunks(waiting_chunks, missing_text_chunks)
+            return collected["completed_count"]
+
+        batches_dir = self.cfg.get("batches_dir", "translate_batches")
+        os.makedirs(batches_dir, exist_ok=True)
+        batch_path = os.path.join(
+            batches_dir,
+            f"normal_{datetime.now().strftime('%Y%m%d%H%M%S')}.jsonl",
+        )
+        try:
+            with open(batch_path, "w", encoding="utf-8") as f:
+                f.writelines(
+                    json.dumps(request.line, ensure_ascii=False) + "\n"
+                    for request in requests
+                )
+        except OSError as write_error:
+            logger.warning(
+                "Could not write normal request audit file %s: %s",
+                batch_path,
+                write_error,
+            )
+
+        logger.info(
+            "Translating %d chunk(s) via normal chat completions "
+            "(model=%s, workers=%d, account=%s)...",
+            len(requests),
+            self.cfg["llm"]["model"],
+            self.normal_config.workers,
+            env,
+        )
+
+        translator = NormalTranslator(
+            client,
+            self.normal_config,
+            fail_key=self.cfg.get("fail_key", "__TRANSLATION_FAILED__"),
+        )
+        results = translator.translate_many(requests)
+        results_by_id = {r.chunk_id: r for r in results}
+
+        if any(r.account_exhausted for r in results):
+            self.accounts.pool.mark_exhausted(env, today)
+            logger.error(
+                "Account '%s' exhausted for %s during normal translation",
+                env,
+                today,
+            )
+
+        export_count = self._apply_translation_results(
+            chunks=[c for c in chunks if c.id not in unpreparable_ids],
+            source_by_chunk_id=source_by_chunk_id,
+            waiting_chunks=waiting_chunks,
+            missing_text_chunks=missing_text_chunks,
+            results_by_id=results_by_id,
+            label="Normal",
+        )
+
+        completed_count = export_count + collected["completed_count"]
+        logger.info(
+            f"Normal translation cycle finished: {completed_count} chunks completed/reused."
+        )
         return completed_count
 
     def _apply_completed_reuses(self, *, limit, excluded_domains):

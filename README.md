@@ -106,7 +106,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `ocr.enabled` / `ocr.base_url` / `ocr.timeout_seconds` | Optional dots.ocr service (e.g. `http://127.0.0.1:50005`) for scanned PDFs at the no-text-layer check (default disabled). ARCHITECTURE §19.9. |
 | | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks. **On by default when `ocr.enabled` is true** — the default shape is the minimal safe one: Gemma4 alone (`config` names the judge LLM section, default `local_gemma`), `mode: reject`, no second judge; `enabled: false` runs OCR ungated. Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed, so the judge endpoint must be reachable). Opt-in extensions (measured split): `mode: repair` adds one LLM repair attempt per dirty chunk (repairer → math-span invariance → verifier re-judge; `repair_config`/`verify_config`, default `local_qwen`); `judge2_config` (e.g. `local_deepseek`) OR-rejects with a second judge that catches proper-name garbles the primary misses. Every gated chunk (kept or rejected) is persisted with its full original text to `store_dir` (default `<chunks_dir>/ocr_store`), so rejected OCR text can be completed later without re-OCR (`scripts/complete_rejected_chunks.py`). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
-| `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API) or `codex` (per-chunk via OpenAI Codex CLI). |
+| `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API), `codex` (per-chunk via OpenAI Codex CLI), or `normal` (one synchronous chat completion per chunk). |
 | | `source_language` | Source language code/name (`en`, `ru` or `zh`, default `en`). Parameterizes system prompts for the translation and approver workers, the script gate, and the document-level language quarantine. |
 | | `target_language` | Target language code/name (`fa`, default `fa`). |
 | `translate.codex` | `model` | OpenAI model for Codex CLI (default `gpt-6-luna`). |
@@ -114,7 +114,9 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `proxy` | HTTP/HTTPS proxy URL for Codex requests (default `http://127.0.0.1:10808`). |
 | | `bin_path` | Codex CLI executable path or name (default `codex`). |
 | | `workers`, `batch_size` | Concurrency and locked chunk batch size for the extraction cycle. |
-| `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings (used when `backend: batch`). |
+| `translate.normal` | `workers` | Concurrent synchronous chat-completion requests (default 8). |
+| | `batch_size` | Chunks locked per extraction cycle (default 500). |
+| `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings (used when `backend: batch` or `normal`). |
 | | `api_key_envs` | Ordered env-var names; each is one account in the rotation pool. |
 | | `disabled_keys` | Keys blocked from **new** submissions (still poll their in-flight batches). |
 | | `proxy` / `proxy_env` | Optional outbound proxy for all accounts. |
@@ -322,6 +324,29 @@ uv run python scripts/codex_translation_canary.py --model gpt-6-luna --effort lo
 ```
 
 See [OpenAI Codex CLI Translation Option](docs/CODEX_TRANSLATION_OPTION.md) for complete details.
+
+### Non-Batch OpenAI-Compatible Backend (`normal`)
+
+Use `backend: normal` when the configured endpoint supports
+`/v1/chat/completions` but not the OpenAI Batch API (`/v1/files`,
+`/v1/batches`) — for example a local vLLM server. Each locked chunk produces
+the exact same request body that the batch path would have written into its
+JSONL input file (model, temperature, JSON schema, system/user messages, and
+the math-protection payload), sent one call at a time through the OpenAI SDK.
+Requests run concurrently up to `normal.workers`; the audit JSONL of the
+prepared lines is kept under `translate_batches/`.
+
+```yaml
+translate:
+  backend: normal
+  normal:
+    workers: 8
+    batch_size: 500
+```
+
+The normal backend uses `translate.llm` for `base_url`, `model`, keys and
+retries. It applies the same math masking/validation/restoration contract and
+the same canonical-deduplication and chunk-retry rules as `codex`.
 
 ### Reapproving chunks rejected by an older gate
 
