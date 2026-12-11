@@ -1038,9 +1038,9 @@ def source_document_language_reason(
     judged (too little signal). Chinese uses the thresholds at any length that
     passed the ingester's minimum-text check: a short Japanese PDF (below the
     100-character guard) would otherwise be admitted. The chunk gate separately
-    checks for Japanese sections in otherwise Chinese documents. French uses a
-    bounded lead sample and the same 0.65 lingua confidence floor as the chunk
-    gate, so a French paper with an English abstract is still a French document.
+    checks for Japanese sections in otherwise Chinese documents. French samples
+    up to three windows with lingua and quarantines only when no window is
+    French (a French paper with an English abstract page still passes).
     """
     text = full_text or ""
     lang = str(source_language or "").strip().lower()
@@ -1056,12 +1056,14 @@ def source_document_language_reason(
         return None
     if lang in FR_SOURCE_ALIASES:
         # French shares the Latin alphabet with English/German/Spanish/Italian,
-        # so no character-range ratio can separate it. Classify a bounded lead
-        # sample with lingua and quarantine a document confidently written in a
-        # different Latin language, mirroring the ru/zh document gates. The
-        # same 0.65 confidence floor as the chunk gate keeps this conservative.
-        sample = text.strip()[:8000]
-        if len(sample) < 100 or word_count(sample) < 20:
+        # so no character-range ratio can separate it. Classify up to three
+        # windows (start, middle, end) with lingua and quarantine only when no
+        # window is French and at least two are confidently another language.
+        # HAL-style French papers often open with an English title/abstract
+        # page; a single lead window would quarantine them wrongly, while a
+        # genuinely English paper has no French window anywhere.
+        stripped = text.strip()
+        if len(stripped) < 100:
             return None
         try:
             from source_gate import _get_detector, Language
@@ -1072,18 +1074,30 @@ def source_document_language_reason(
         )
         if detector is None:
             return None
-        ranked = detector.compute_language_confidence_values(sample)
-        if (
-            ranked
-            and ranked[0].language != Language.FRENCH
-            and ranked[0].value >= 0.65
-        ):
-            return (
-                "foreign_language_document "
-                f"(lingua={ranked[0].language.name.lower()} "
-                f"conf={ranked[0].value:.3f})"
-            )
-        return None
+        window = 4000
+        starts = sorted({0, max(0, len(stripped) // 2 - window // 2),
+                         max(0, len(stripped) - window)})
+        verdicts = []
+        for start in starts:
+            sample = stripped[start:start + window]
+            if len(sample) < 100 or word_count(sample) < 20:
+                continue
+            ranked = detector.compute_language_confidence_values(sample)
+            if ranked and ranked[0].value >= 0.65:
+                verdicts.append((ranked[0].language, ranked[0].value))
+        french = [v for v in verdicts if v[0] == Language.FRENCH]
+        other = [v for v in verdicts if v[0] != Language.FRENCH]
+        if french:
+            return None
+        # A long document needs two independent non-French windows; a short one
+        # has a single window and that verdict is enough.
+        if len(other) < 2 and not (len(other) == 1 and len(stripped) < 2 * window):
+            return None
+        return (
+            "foreign_language_document "
+            f"(lingua={other[0][0].name.lower()} "
+            f"conf={other[0][1]:.3f})"
+        )
     if lang in ("zh", "chinese", "zho", "cmn", "中文"):
         han = char_ratio(HAN_RE, text)
         if han < min_doc_han_ratio:
