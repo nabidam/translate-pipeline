@@ -260,8 +260,8 @@ you need to retain existing translations, or see the domain-scoped
 ### French (`fr→fa`) Academic Ingestion
 
 Set `translate.source_language: fr` in `config.yaml`. French shares the Latin
-alphabet with English/German/Spanish/Italian, so the French checks are
-language-identity checks (lingua), not character-range checks.
+alphabet with English/German/Spanish/Italian, so its identity checks are
+lingua-based; a Latin-script floor is used only to reject non-Latin documents.
 
 - **Sentence splitting**: a `fr` pipeline always uses the `pysbd` French
   segmenter, so French abbreviations and quotation marks (`M.`, `Dr`, `par ex.`,
