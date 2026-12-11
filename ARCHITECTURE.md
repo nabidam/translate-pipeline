@@ -1392,7 +1392,7 @@ naming.
 | `en` | per-paragraph en/ru legacy | Latin ratio | lingua: English/Russian allowed | lingua chunk gate only |
 | `ru` | per-paragraph en/ru legacy | Cyrillic ratio ≥ 0.30 (0.20 short) | lingua: English/Russian allowed | Cyrillic ratio < 0.15 |
 | `zh` | `pysbd` `zh` | Han ratio ≥ 0.30 (0.20 short) | kana share + lingua Chinese/Japanese | Han ratio < 0.15 or kana share > 0.20 |
-| `fr` | `pysbd` `fr` | Latin ratio ≥ 0.30 (0.20 short) | lingua: French only | no French window (start/middle/end) and ≥ 2 confident non-French windows |
+| `fr` | `pysbd` `fr` | Latin ratio ≥ 0.30 (0.20 short) | lingua: French only | Latin ratio < 0.15, or no French window and ≥ 2 confident non-French windows |
 
 ### 21.1 French (`fr`)
 
@@ -1408,11 +1408,23 @@ English/German/Spanish/Italian. The `fr` pipeline therefore:
   (`foreign_language_allowed`), so an English abstract inside a French paper is
   rejected at chunk level even though the shared YAML `allowed` list contains
   English;
+- injects the pipeline language into the ingest-time Markdown packing gate
+  (`PdfIngesterWorker._build_chunk_gates`), so French prose packs up to
+  `max_chars` while an English abstract block is isolated. Section-break
+  detection stays Chinese-only; `en`/`ru` packing is unchanged;
+- quarantines non-Latin documents with a `source.min_doc_latin_ratio` floor
+  (0.15) before lingua runs, because the Western-European candidate set returns
+  no verdict for Russian, Chinese or Arabic text;
 - quarantines a document only when up to three lingua-classified windows
-  (4,000 chars at start/middle/end) contain **no** French window and at least
-  two windows are confidently another language — HAL papers that open with an
-  English title/abstract page stay ACTIVE, while an English or German paper is
-  quarantined `foreign_language_document (lingua=… conf=…)`.
+  (4,000 chars at start/middle/end; shrunk to a third of a 4,001–7,999-char
+  paper) contain **no** French window and at least two windows are confidently
+  another language — HAL papers that open with an English title/abstract page
+  stay ACTIVE, while an English or German paper is quarantined
+  `foreign_language_document (lingua=… conf=…)`;
+- recognizes French bibliography headings (`Références`, `Bibliographie`),
+  accented reference entries (`É. Galois`, `Lefèvre, J.`) and affiliation terms
+  (`université`, `laboratoire`, `CNRS`, …) so those chunks are rejected before
+  paid translation.
 
 Without `lingua-language-detector` the identity gates go inert for every
 language, exactly as the en/ru rule already did. The zh kana check is the only

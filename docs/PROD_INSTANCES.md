@@ -604,9 +604,10 @@ ingests the HAL French corpus and translates it to Persian. Design record:
 - `include_domain_context: true` (first instance with it on)
 - `extractor: plain` + `extraction_fallback` → `pymupdf4llm`
 - `max_chars: 4000` (Latin script, same as the Russian instances)
-- **No** `min_doc_han_ratio`/`min_doc_cyrillic` decision for this instance:
-  the French document gate is lingua-based (three windows, French-passes)
-  and needs no extra numeric threshold
+- `source.min_doc_latin_ratio: 0.15` (repository default): the French document
+  gate quarantines non-Latin PDFs before lingua, then samples up to three
+  windows (4,000 chars start/middle/end, shrunk to a third of a 4,001–7,999-char
+  paper) and keeps the document when any window is French
 - `api_key_envs: [OPENAI_API_KEY_1, OPENAI_API_KEY_2]`,
   `disabled_keys: [OPENAI_API_KEY_1]` (inherited default; only KEY_2 submits)
 - approval: `llm.enabled: false`, `source_gate.enabled: true`

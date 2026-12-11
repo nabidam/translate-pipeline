@@ -53,16 +53,29 @@ What blocked or degraded French:
     non-French at chunk level.
   - `foreign_language_candidates`: guarantees `French` is in the candidate set
     for a `fr` pipeline.
-  - `source_document_language_reason`: new `fr` branch. Because French shares
-    the Latin script, it classifies **up to three windows** (start, middle,
-    end; 4,000 chars each) with lingua and quarantines only when **no window is
-    French** and at least two windows are confidently another language (one
-    window is enough for a short document). A HAL-style French paper that opens
-    with an English title/abstract page therefore stays ACTIVE; a genuinely
-    English/German paper is quarantined as
-    `foreign_language_document (lingua=english conf=1.000)`.
+  - `source_document_language_reason`: new `fr` branch. A
+    `source.min_doc_latin_ratio` floor (0.15) quarantines non-Latin PDFs before
+    lingua, whose Western-European candidate set cannot classify them. Because
+    French shares the Latin script, it then classifies **up to three windows**
+    (start, middle, end; 4,000 chars each, shrunk to a third of a
+    4,001–7,999-char paper) and quarantines only when **no window is French**
+    and at least two windows are confidently another language (one window is
+    enough for a truly single-window document). A HAL-style French paper that
+    opens with an English title/abstract page therefore stays ACTIVE; a
+    genuinely English/German paper is quarantined as
+    `foreign_language_document (lingua=english conf=1.000)`, and a non-Latin
+    paper as `foreign_language_document (latin_ratio=…)`.
+  - `PdfIngesterWorker._build_chunk_gates` injects `source_language: fr` into
+    the ingest-time block gate, so `pymupdf4llm` Markdown packs French prose up
+    to `max_chars` and isolates English abstract blocks instead of emitting one
+    chunk per French paragraph. The section-break gate stays Chinese-only, and
+    `en`/`ru` packing is untouched.
+  - `REFERENCE_HEADING_RE` matches `Références`, `Références bibliographiques`
+    and `Bibliographie`; `REFERENCE_ENTRY_RE` covers Western-European
+    diacritics in initials and surnames (`[1] É. Galois`, `Lefèvre, J.`).
   - `source_script_ok` auto-inference: `allowed: [French]` without English
-    infers `fr`.
+    infers `fr`; an `allowed` list containing French no longer falls into the
+    English branch.
   - CLI `--source-language` help lists `fr`.
 - **`translate_batch.py`** — prompt language `French academic and scientific
   text`.
@@ -74,13 +87,20 @@ What blocked or degraded French:
   medicine/pathology, microbiology/parasitology, neuroscience, agriculture,
   pharmaceutical sciences, public health, toxicology, other).
 - **`config.yaml` / `preprocess_translations.yaml`** — `fr` documented in the
-  source-language list, the document-gate comment, and the foreign-language
-  `allowed` note (`ru/zh/en/fr` override it in code).
-- **`tests/test_french_ingestion.py`** — 14 tests: segmenter selection and
+  source-language list, `min_doc_latin_ratio: 0.15` and the three-window rule in
+  the document-gate comment, and the foreign-language `allowed` note
+  (`ru/zh/en/fr` override it in code). `affiliation_keywords` gains French
+  institutional terms (`université`, `département`, `institut`, `laboratoire`,
+  `faculté`, `école`, `équipe`, `cnrs`, `inria`, `inserm`, `umr`) and
+  `boilerplate_terms` gains French standalone headings (`résumé`, `mots-clés`,
+  `mots clés`, `bibliographie`, `références`, `remerciements`).
+- **`tests/test_french_ingestion.py`** — 26 tests: segmenter selection and
   abbreviation handling, Latin script gate, chunk gate (French accepted /
-  English rejected), French-only allowed set, document gate (French, English,
-  short text, no-lingua fallback), postprocess accept/reject, prompt language
-  naming for both workers.
+  English rejected), French-only allowed set, block packing, document gate
+  (French, English, non-Latin, mid-length frontmatter, short text, no-lingua
+  fallback), French bibliography headings and accented entries, affiliations,
+  alias parity across modules, postprocess accept/reject, prompt language naming
+  for both workers.
 
 ### Corpus mapping
 
@@ -103,11 +123,12 @@ confirmed the mapping JSON is sufficient).
 
 ### Local
 
-- `tests/test_french_ingestion.py`: **14 passed**.
-- Existing language suites (`test_chinese_ingestion.py`,
-  `test_russian_ingestion.py`, `test_source_language_gate.py`): **217 passed,
-  3 skipped** — no zh/ru behaviour change.
-- Full suite: **790 passed, 8 skipped, 2 failed**. Both failures are unrelated
+- `tests/test_french_ingestion.py`: **26 passed**.
+- Existing language and gate suites (`test_chinese_ingestion.py`,
+  `test_russian_ingestion.py`, `test_source_language_gate.py`,
+  `test_source_math_gate.py`): **234 passed, 3 skipped** — no zh/ru behaviour
+  change.
+- Full suite: **802 passed, 8 skipped, 2 failed**. Both failures are unrelated
   to this work: `tests/test_catalog_export.py` uses `duckdb.Relation.fetchone`,
   removed by the locally installed duckdb; the catalog code/tests predate this
   branch and were not touched.
@@ -126,7 +147,32 @@ confirmed the mapping JSON is sufficient).
 - Test state removed afterwards: `test_pdfs/`, chunk cache deleted, DB tables
   truncated (`RESTART IDENTITY`), `input_root` restored to `./pdfs`.
 
-## 4. Instance
+## 4. Round-1 review fixes
 
-See [PROD_INSTANCES.md §4](PROD_INSTANCES.md#4-instance-4--fr_papers_pipeline-french-papers-frfa)
+The first code review ([CODE_REVIEW_FRENCH_SUPPORT_2026-12-11.md](CODE_REVIEW_FRENCH_SUPPORT_2026-12-11.md))
+found one High and five lower-severity issues; all are fixed in this change set.
+
+- **High — Markdown block packing**: the ingest-time gate now injects
+  `source_language: fr`, so `pymupdf4llm`/fallback extraction packs French prose
+  instead of isolating every French block. `en`/`ru` packing and the Chinese-only
+  section gate are unchanged. Regression tests build the real gate and assert
+  French blocks pack while an English block stays isolated.
+- **Medium — document gate**: added the `min_doc_latin_ratio` floor for
+  non-Latin PDFs, shrank the sampling window to a third of a 4,001–7,999-char
+  paper, and made the single-verdict rule apply only when there is truly one
+  window. Tests cover Russian/Chinese quarantine and a mid-length French paper
+  with a 3,200-char English frontmatter.
+- **Medium — French artifacts**: French bibliography headings, accented
+  reference entries and affiliation/institutional terms are now recognized; the
+  YAML lists and regexes have direct tests.
+- **Low — inference/parity**: `source_script_ok` no longer infers `en` when the
+  allowed list contains French, and a parametrized test asserts all
+  `FR_SOURCE_ALIASES` produce the French segmenter and prompt names in every
+  module.
+- **Low — docs/lint**: config comments, README links and the §5 instance link
+  are corrected, and the new file/blocks pass `ruff check`.
+
+## 5. Instance
+
+See [PROD_INSTANCES.md §5](PROD_INSTANCES.md#5-instance-4--fr_papers_pipeline-french-papers-frfa)
 for paths, database, config highlights, and the first-run checklist.

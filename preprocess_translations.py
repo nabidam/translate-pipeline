@@ -74,12 +74,25 @@ DEFAULT_MAX_DOI_COUNT = 2
 # numbered ("[253] A. Czarnecki, Phys. Rev...") and author-initial at line start
 # ("Wakeford, R. and Little, M. P. (2003). ..."). Inline citations in prose
 # ("as shown in [41,50]") never take this shape, which is what separates a
-# reference list from a page of prose that happens to cite one.
+# reference list from a page of prose that happens to cite one. The Latin
+# classes cover Western European diacritics so French entries ("[1] É. Galois",
+# "Lefèvre, J.", "Benoît, A.") match too.
+_REF_ENTRY_UPPER = (
+    r"A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u017F\u0410-\u042F\u0401"
+)
+_REF_ENTRY_LOWER = (
+    r"a-z\u00DF-\u00F6\u00F8-\u00FF\u0100-\u017F\u0410-\u044F\u0401\u0451"
+)
 REFERENCE_ENTRY_RE = re.compile(
-    r"(?:^|\s)\[\d{1,3}\]\s+[A-Z\u0410-\u042F\u0401]"
-    r"|(?m:^\s*\d{1,3}\.\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451])"
-    r"|(?m:^\s*\d{1,3}\.\s+[A-Z\u0410-\u042F\u0401][a-z\u0410-\u044F\u0401\u0451'\-]{1,25},?\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+)"
-    r"|(?m:^)[A-Z\u0410-\u042F\u0401][A-Za-z\u0410-\u044F\u0401\u0451'\-]{1,20},\s+(?:[A-Z\u0410-\u042F\u0401]\.\s*)+"
+    r"(?:^|\s)\[\d{1,3}\]\s+[" + _REF_ENTRY_UPPER + r"]"
+    r"|(?m:^\s*\d{1,3}\.\s+(?:[" + _REF_ENTRY_UPPER + r"]\.\s*)+"
+    r"[" + _REF_ENTRY_UPPER + r"][" + _REF_ENTRY_LOWER + r"])"
+    r"|(?m:^\s*\d{1,3}\.\s+[" + _REF_ENTRY_UPPER + r"]"
+    r"[" + _REF_ENTRY_LOWER + r"'\-]{1,25},?\s+"
+    r"(?:[" + _REF_ENTRY_UPPER + r"]\.\s*)+)"
+    r"|(?m:^)[" + _REF_ENTRY_UPPER + r"]"
+    r"[" + _REF_ENTRY_UPPER + _REF_ENTRY_LOWER + r"'\-]{1,20},\s+"
+    r"(?:[" + _REF_ENTRY_UPPER + r"]\.\s*)+"
 )
 # A Chinese bibliography ENTRY starts a line with "[n]" then Han, and carries
 # bibliographic evidence: a GB/T 7714 publication-type code used as a title
@@ -247,7 +260,11 @@ _ZH_JOURNAL_TITLE_CONNECTORS = {"a", "an", "and", "for", "in", "of", "on", "the"
 _ZH_AUTHOR_DIGIT_RE = re.compile(r"\d")
 _ZH_AUTHOR_MAX_CHARS = 40
 REFERENCE_HEADING_RE = re.compile(
-    r"^(?:references|bibliography|список\s+литературы|библиографический\s+список|библиографические\s+ссылки|литература|参考文献|引用文献|参考资料)\b",
+    r"^(?:references|bibliography|bibliographie"
+    r"|références(?:\s+bibliographiques)?"
+    r"|references\s+bibliographiques"
+    r"|список\s+литературы|библиографический\s+список"
+    r"|библиографические\s+ссылки|литература|参考文献|引用文献|参考资料)\b",
     re.IGNORECASE,
 )
 # A Chinese bibliography heading is the whole line, with optional Markdown
@@ -1027,6 +1044,7 @@ def source_document_language_reason(
     min_doc_cyrillic_ratio=0.15,
     min_doc_han_ratio=0.15,
     max_doc_kana_share=0.20,
+    min_doc_latin_ratio=0.15,
 ):
     """Document-level foreign-language quarantine reason, or None.
 
@@ -1038,9 +1056,12 @@ def source_document_language_reason(
     judged (too little signal). Chinese uses the thresholds at any length that
     passed the ingester's minimum-text check: a short Japanese PDF (below the
     100-character guard) would otherwise be admitted. The chunk gate separately
-    checks for Japanese sections in otherwise Chinese documents. French samples
-    up to three windows with lingua and quarantines only when no window is
-    French (a French paper with an English abstract page still passes).
+    checks for Japanese sections in otherwise Chinese documents. French first
+    applies a Latin-script floor (non-Latin documents can never be French), then
+    samples up to three windows with lingua and quarantines only when no window
+    is French (a French paper with an English abstract page still passes).
+    Windows shrink to a third of a mid-length document so all three samples do
+    not land inside the same English frontmatter.
     """
     text = full_text or ""
     lang = str(source_language or "").strip().lower()
@@ -1056,17 +1077,25 @@ def source_document_language_reason(
         return None
     if lang in FR_SOURCE_ALIASES:
         # French shares the Latin alphabet with English/German/Spanish/Italian,
-        # so no character-range ratio can separate it. Classify up to three
-        # windows (start, middle, end) with lingua and quarantine only when no
-        # window is French and at least two are confidently another language.
-        # HAL-style French papers often open with an English title/abstract
-        # page; a single lead window would quarantine them wrongly, while a
-        # genuinely English paper has no French window anywhere.
+        # so no character-range ratio can separate it. A Latin floor does catch
+        # non-Latin documents (Russian/Chinese/Arabic), which lingua cannot
+        # classify at all with a Western-European candidate set. Classify up to
+        # three windows (start, middle, end) with lingua and quarantine only
+        # when no window is French and at least two are confidently another
+        # language. HAL-style French papers often open with an English
+        # title/abstract page; a single lead window would quarantine them
+        # wrongly, while a genuinely English paper has no French window anywhere.
         stripped = text.strip()
         if len(stripped) < 100:
             return None
+        latin = char_ratio(LATIN_RE, text)
+        if latin < min_doc_latin_ratio:
+            return (
+                "foreign_language_document "
+                f"(latin_ratio={latin:.3f} < {min_doc_latin_ratio:.2f})"
+            )
         try:
-            from source_gate import _get_detector, Language
+            from source_gate import Language, _get_detector
         except ImportError:
             return None
         detector = _get_detector(
@@ -1075,8 +1104,19 @@ def source_document_language_reason(
         if detector is None:
             return None
         window = 4000
-        starts = sorted({0, max(0, len(stripped) // 2 - window // 2),
-                         max(0, len(stripped) - window)})
+        if len(stripped) > window:
+            # Mid-length papers (4,001-7,999 chars) would otherwise sample the
+            # same English frontmatter in all three overlapping 4,000-char
+            # windows. Shrink each window to a third of the document so the
+            # tail window reaches the French body.
+            window = min(window, max(1000, len(stripped) // 3))
+        starts = sorted(
+            {
+                0,
+                max(0, len(stripped) // 2 - window // 2),
+                max(0, len(stripped) - window),
+            }
+        )
         verdicts = []
         for start in starts:
             sample = stripped[start:start + window]
@@ -1089,9 +1129,10 @@ def source_document_language_reason(
         other = [v for v in verdicts if v[0] != Language.FRENCH]
         if french:
             return None
-        # A long document needs two independent non-French windows; a short one
-        # has a single window and that verdict is enough.
-        if len(other) < 2 and not (len(other) == 1 and len(stripped) < 2 * window):
+        # A document long enough for more than one window needs two independent
+        # non-French windows; only a truly single-window document is decided by
+        # its one verdict.
+        if len(other) < 2 and not (len(other) == 1 and len(starts) == 1):
             return None
         return (
             "foreign_language_document "
@@ -1176,7 +1217,12 @@ def source_script_ok(text, cfg, *, short=None):
             src_lang = "zh"
         elif "french" in allowed and "english" not in allowed:
             src_lang = "fr"
-        elif "english" in allowed and "russian" not in allowed and "chinese" not in allowed:
+        elif (
+            "english" in allowed
+            and "russian" not in allowed
+            and "chinese" not in allowed
+            and "french" not in allowed
+        ):
             src_lang = "en"
 
     if src_lang in ("ru", "russian"):
@@ -1253,11 +1299,12 @@ def foreign_language_candidates(cfg, src_lang, default=None):
         for extra in ("Chinese", "Japanese"):
             if extra.upper() not in present:
                 names.append(extra)
-    elif src_lang in FR_SOURCE_ALIASES:
+    elif src_lang in FR_SOURCE_ALIASES and not any(
+        name.upper() == "FRENCH" for name in names
+    ):
         # A French pipeline must always be able to answer "French"; the YAML
         # baseline already lists it, this only guards a trimmed config.
-        if not any(name.upper() == "FRENCH" for name in names):
-            names.append("French")
+        names.append("French")
     return names
 
 
@@ -1347,7 +1394,7 @@ def reject_foreign_language(row, cfg, *, default_languages=None):
         return None
 
     try:
-        from source_gate import _get_detector, Language
+        from source_gate import Language, _get_detector
     except ImportError:
         return None
 

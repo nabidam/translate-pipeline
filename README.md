@@ -267,7 +267,7 @@ language-identity checks (lingua), not character-range checks.
   segmenter, so French abbreviations and quotation marks (`M.`, `Dr`, `par ex.`,
   `« … »`) do not split sentences. French never switches per paragraph from
   script detection; en/ru pipelines keep their legacy per-paragraph choice. See
-  [translate_text.py](../translate_text.py) `_split_language`.
+  [translate_text.py](translate_text.py) `_split_language`.
 - **Script gate**: `source_script_ok` applies the Latin floor
   (`filters.language_validation.min_en_latin_ratio`, 0.30 / 0.20 short). French
   identity is decided by the lingua rules below.
@@ -276,14 +276,25 @@ language-identity checks (lingua), not character-range checks.
   `preprocess_translations.yaml`. English abstracts and quoted English passages
   inside a French paper are rejected `non_english_language`; only French prose is
   translated.
-- **Document-level quarantine**: `source_document_language_reason` samples up to
-  three 4,000-character windows (start, middle, end) with lingua and quarantines
-  only when **no window is French** and at least two windows are confidently
-  another language (one window is enough for a short document). Reason:
-  `foreign_language_document (lingua=english conf=1.000)`. This is deliberate:
-  HAL-style French papers often open with an English title/abstract page and
-  must stay ACTIVE. Without `lingua-language-detector` the check is inert, like
-  the en/ru lingua rule.
+- **Document-level quarantine**: `source_document_language_reason` first applies
+  `source.min_doc_latin_ratio` (0.15), so a Russian/Chinese/Arabic PDF is
+  quarantined `foreign_language_document (latin_ratio=…)` before lingua (its
+  candidate set cannot classify those scripts). It then samples up to three
+  windows (start, middle, end) with lingua and quarantines only when **no window
+  is French** and at least two windows are confidently another language (one
+  window is enough for a short document). Windows shrink to a third of a
+  4,001–7,999 character paper so an English title/abstract page cannot occupy
+  every sample. Reason: `foreign_language_document (lingua=english conf=1.000)`.
+  This is deliberate: HAL-style French papers often open with an English
+  title/abstract page and must stay ACTIVE. Without `lingua-language-detector`
+  the check is inert, like the en/ru lingua rule.
+- **Markdown packing**: a `fr` pipeline injects its source language into the
+  ingest-time block gate, so French prose packs up to `max_chars` while English
+  abstract blocks are isolated. The section-break gate stays Chinese-only.
+- **Bibliography and affiliations**: `REFERENCE_HEADING_RE` matches
+  `Références`/`Bibliographie`, `REFERENCE_ENTRY_RE` covers accented French
+  initials and surnames, and `affiliation_keywords`/`boilerplate_terms` include
+  French institutional terms and standalone headings.
 - **Prompts**: the translation system prompt names `French academic and
   scientific text`, and the approval prompt names `from French to Persian`.
 - **Corpus mapping**: the HAL corpus is copied as

@@ -248,6 +248,11 @@ class PdfIngesterWorker:
         self.max_doc_kana_share = float(
             source_cfg.get("max_doc_kana_share", 0.20)
         )
+        # French document-level gate: a Latin-script floor rejects non-Latin
+        # documents before lingua, whose candidate list has no answer for them.
+        self.min_doc_latin_ratio = float(
+            source_cfg.get("min_doc_latin_ratio", 0.15)
+        )
         self.chunks_dir = cfg.get("chunks_dir", "translate_chunks")
         self.max_chars = cfg["max_chars"]
         self.split_workers = max(1, int(cfg.get("split_workers", os.cpu_count() or 4)))
@@ -287,20 +292,22 @@ class PdfIngesterWorker:
             return None, None
         # The shared gate config does not know the pipeline source language;
         # without this the script check falls back to its en/ru heuristic and
-        # isolates every Chinese block (huge chunk explosion). Only Chinese
-        # needs the override: injecting it for en/ru would change Markdown
-        # packing (chunk indices/hashes) for sources that already work, and the
-        # Russian books instance extracts Markdown by default.
+        # isolates every Chinese/French block (huge chunk explosion). Chinese
+        # and French need the override: injecting it for en/ru would change
+        # Markdown packing (chunk indices/hashes) for sources that already
+        # work, and the Russian books instance extracts Markdown by default.
+        # Section breaks stay Chinese-only: they split references/abstracts and
+        # are not needed to make French packing correct.
         src_lang = str(
             cfg.get("source_language")
             or (cfg.get("translate") or {}).get("source_language")
             or ""
         ).strip().lower()
         section_gate_cfg = None
-        if src_lang in pp.ZH_SOURCE_ALIASES:
+        if src_lang in pp.ZH_SOURCE_ALIASES or src_lang in pp.FR_SOURCE_ALIASES:
             gate_config["source_language"] = src_lang
-            if approval_gate.get("enabled", True):
-                section_gate_cfg = gate_config
+        if src_lang in pp.ZH_SOURCE_ALIASES and approval_gate.get("enabled", True):
+            section_gate_cfg = gate_config
         block_gate = partial(
             source_gate_reason, cfg=gate_config, math_protection_enabled=math_enabled
         )
@@ -676,6 +683,7 @@ class PdfIngesterWorker:
             min_doc_cyrillic_ratio=self.min_doc_cyrillic_ratio,
             min_doc_han_ratio=self.min_doc_han_ratio,
             max_doc_kana_share=self.max_doc_kana_share,
+            min_doc_latin_ratio=self.min_doc_latin_ratio,
         )
         if language_reason:
             self._quarantine(

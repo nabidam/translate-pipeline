@@ -71,6 +71,19 @@ filters:
       - лаборатории
       - академия
       - академии
+      # French institutional tokens. `affiliation_keywords` requires two matches
+      # within a block of at most 30 words, so these do not affect prose.
+      - université
+      - département
+      - institut
+      - laboratoire
+      - faculté
+      - école
+      - équipe
+      - cnrs
+      - inria
+      - inserm
+      - umr
     boilerplate_terms:
       - abstract
       - introduction
@@ -86,6 +99,14 @@ filters:
       - выводы
       - литература
       - ключевые слова
+      # French standalone headings. Matched only when the whole short text
+      # normalizes to the term (word_count <= 3).
+      - résumé
+      - mots-clés
+      - mots clés
+      - bibliographie
+      - références
+      - remerciements
 
   language_validation:
     enabled: true

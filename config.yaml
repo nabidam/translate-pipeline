@@ -12,12 +12,16 @@ source:
   # as Japanese rather than Chinese.
   min_doc_han_ratio: 0.15
   max_doc_kana_share: 0.20
-  # French-source pipelines (source_language: fr): French shares the Latin
-  # alphabet with English/German/Spanish/Italian, so there is no character-range
-  # threshold here. The document-level quarantine classifies a lead sample with
-  # lingua (same 0.65 confidence floor as the chunk gate) and records
-  # `foreign_language_document (lingua=... conf=...)` for a confidently
-  # non-French document.
+  # French-source pipelines (source_language: fr): a Latin-script floor
+  # quarantines non-Latin documents (lingua has no candidate that can classify
+  # them). Beyond that, French shares the Latin alphabet with
+  # English/German/Spanish/Italian, so the document-level quarantine samples up to
+  # three windows (start, middle, end) with lingua (same 0.65 confidence floor as
+  # the chunk gate) and records `foreign_language_document (lingua=... conf=...)`
+  # only when no window is French and at least two are confidently another
+  # language. Windows shrink to a third of a 4,001-7,999 character paper so the
+  # English frontmatter cannot occupy every sample.
+  min_doc_latin_ratio: 0.15
   # Text-extraction backend (see extractors.py):
   #   plain        PyMuPDF get_text("text"). Default, zero extra deps.
   #   pymupdf4llm  layout/table-aware Markdown, light & offline (no OCR).
