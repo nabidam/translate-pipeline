@@ -592,7 +592,17 @@ ingests the HAL French corpus and translates it to Persian. Design record:
 
 ### Config highlights (live `config.yaml`)
 
-- `source_language: fr`, `target_language: fa`, model `gpt-4o-mini`
+- `source_language: fr`, `target_language: fa`
+- `backend: normal` — **synchronous per-chunk chat completions**, not the Batch
+  API (changed Dec 11 2026). Each daemon cycle submits chunks immediately and
+  stores results; there is no batch file/poll step, so `--poll-only` and the
+  `max_concurrent_batches` / key-rotation batch logic do not apply.
+- `translate.llm`: local OpenAI-compatible gateway `http://127.0.0.1:40004/v1`,
+  `model: /models/deep`, `timeout: 300`, `max_retries: 3`, single account
+  `OPENAI_API_KEY_1`, `disabled_keys: []` (changed Dec 11 2026). With `backend:
+  normal` the key is only a client-required placeholder for the local gateway.
+  Throughput comes from `translate.normal.workers: 8` (concurrent requests) and
+  `normal.batch_size: 500` (chunks locked per cycle).
 - `input_root: ./pdfs`; `domain_dirs` maps the **generalized** directory names
   back to themselves, so the ingester walks every
   `pdfs/<Domain>/<Subfield>/` tree: Chemical Sciences, Computer Science,
@@ -608,12 +618,20 @@ ingests the HAL French corpus and translates it to Persian. Design record:
   gate quarantines non-Latin PDFs before lingua, then samples up to three
   windows (4,000 chars start/middle/end, shrunk to a third of a 4,001–7,999-char
   paper) and keeps the document when any window is French
-- `api_key_envs: [OPENAI_API_KEY_1, OPENAI_API_KEY_2]`,
-  `disabled_keys: [OPENAI_API_KEY_1]` (inherited default; only KEY_2 submits)
 - approval: `llm.enabled: false`, `source_gate.enabled: true`
-- `math_protection.enabled: true`, `domain_clean_limits` inherited defaults
-  (the HAL corpus has no `Mathematics`-only cap issue; per-domain limits are
-  the repo defaults)
+- `math_protection.enabled: true`
+- `domain_clean_limits` inherited from the repo (soft caps on cleaned rows):
+  Mathematics 100k, Physics 160k, Materials Science 150k, Computer Science 75k,
+  Earth and Environmental Sciences 100k, Mechanical/Electrical 150k each,
+  Aerospace 60k, Energy 60k, Interdisciplinary 75k; Chemical Sciences and Life
+  Sciences are **absent = unlimited**. Caps are checked against
+  `dataset_metrics` (`dataset=clean`) and only stop *new* submissions/approvals
+  in a capped domain; existing chunks/rows are untouched. At the measured
+  corpus-wide rate (~27 approved chunks per PDF), no inherited cap binds:
+  Earth/Env (1,974 PDFs) ≈ 53k rows vs 100k, Mathematics (1,000) ≈ 27k vs 100k,
+  Physics (1,026) ≈ 28k vs 160k, Computer Science (1,010) ≈ 27k vs 75k.
+  Leave them as-is unless a smaller, balanced dataset is wanted — then add
+  explicit caps for Chemical Sciences / Life Sciences too.
 
 ### Corpus mapping
 
