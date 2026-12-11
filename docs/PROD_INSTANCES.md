@@ -46,7 +46,7 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 | ru_papers_pipeline | `7d33769` (Nov 13 2026 deploy) | `preprocess_translations.py`, `source_gate.py`, `pdf_ingester.py`, `worker_approver.py`, `translate_batch.py` all match `7d33769` |
 | ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`) |
 | zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; branch is **not on `main` yet** |
-| fr_papers_pipeline | `feat/french-support` @ `eb5b9d5` + docs (Dec 11 2026) | `main.py` md5-verified by `deploy.sh`; branch is **not on `main` yet** |
+| fr_papers_pipeline | `feat/french-support` @ `3237333` (Dec 11 2026; Round-1 fixes, Round-2 PASS) | `main.py` md5-verified by `deploy.sh`; branch is **not on `main` yet** |
 
 ---
 
@@ -586,9 +586,9 @@ ingests the HAL French corpus and translates it to Persian. Design record:
 | Database | `fr_papers_db` (created Dec 11 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
 | Corpus | Copied from `/mnt/c/paper/french` into `pdfs/<Domain>/<Subfield>/` inside the instance (HAL tree: 9 top dirs, 175 level-2 dirs, **7,327 PDFs, 13 GB**); `input_root: ./pdfs` |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
-| Code | branch `feat/french-support` (deployed Dec 11 2026, `./deploy.sh --clean --dir .../fr_papers_pipeline`). **Not on `main` yet.** |
+| Code | branch `feat/french-support` @ `3237333` (Round-1 review fixes; Round-2 PASS), deployed Dec 11 2026 with `./deploy.sh --clean --dir .../fr_papers_pipeline`. **Not on `main` yet.** |
 | Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
-| Config backups | none yet (the deployed `config.yaml` is the first French config) |
+| Config backups | `config.yaml.pre-latin-floor.bak` (before the Round-1 document-gate comment + `min_doc_latin_ratio` sync) |
 
 ### Config highlights (live `config.yaml`)
 
@@ -630,8 +630,12 @@ generated; the mapping JSON carries the subfield).
 
 ### Validation performed (Dec 11 2026, no paid calls)
 
-- `tests/test_french_ingestion.py`: **14 passed**. Existing zh/ru suites:
-  **217 passed, 3 skipped** (no regression).
+- `tests/test_french_ingestion.py`: **26 passed**. French + language/gate
+  subset (zh, ru, source gate, math gate, extraction fallback): **272 passed,
+  3 skipped** (no regression).
+- Round-1 review had one High (Markdown block packing) and five lower findings;
+  all fixed at `3237333` and verified `PASS` in Round 2 (see
+  [FRENCH_SUPPORT.md §4–5](FRENCH_SUPPORT.md)).
 - Document-gate sample of 120 random corpus PDFs: **116 pass, 4 quarantined**,
   all four with English titles — French papers opening with an English
   abstract page pass.
@@ -649,8 +653,9 @@ generated; the mapping JSON carries the subfield).
 ### Before the first (paid) run
 
 1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
-2. Merge `feat/french-support` into `main` (or keep deploying the branch
-   commit), then `./deploy.sh --clean --dir .../fr_papers_pipeline`.
+2. The branch is already deployed at `3237333` (Round-1 fixes live). Redeploy
+   again only if further commits land:
+   `./deploy.sh --clean --dir .../fr_papers_pipeline`.
 3. Start the daemon in the background; the first cycle submits batches (cost).
    A canary (a few documents, then `--poll-only`) is the cheap path.
 

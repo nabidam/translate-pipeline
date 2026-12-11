@@ -51,6 +51,10 @@ Code review and readiness reports are historical snapshots. Their findings may
 have been addressed by later changes; check the current source and git history
 before treating a finding as still applicable.
 
+- [French support review, round 2 (Dec 11, 2026)](CODE_REVIEW_FRENCH_SUPPORT_2026-12-11_ROUND_2.md):
+  PASS — all Round-1 findings verified fixed, no blocking finding.
+- [French support review (Dec 11, 2026)](CODE_REVIEW_FRENCH_SUPPORT_2026-12-11.md):
+  Round-1 findings (one High, two Medium, three Low) with resolutions.
 - [OCR recovery review, round 3 (Nov 24, 2026)](CODE_REVIEW_OCR_2026-11-24_ROUND_3.md):
   latest P1 fix independently verified; PASS with 550 repository tests passing.
 - [OCR recovery review, round 2 (Nov 24, 2026)](CODE_REVIEW_OCR_2026-11-24_ROUND_2.md):

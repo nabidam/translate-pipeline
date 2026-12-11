@@ -124,10 +124,11 @@ confirmed the mapping JSON is sufficient).
 ### Local
 
 - `tests/test_french_ingestion.py`: **26 passed**.
-- Existing language and gate suites (`test_chinese_ingestion.py`,
-  `test_russian_ingestion.py`, `test_source_language_gate.py`,
-  `test_source_math_gate.py`): **234 passed, 3 skipped** — no zh/ru behaviour
-  change.
+- French + existing language/gate suites (`test_french_ingestion.py`,
+  `test_chinese_ingestion.py`, `test_russian_ingestion.py`,
+  `test_source_language_gate.py`, `test_source_math_gate.py`,
+  `test_ingest_extraction_fallback.py`): **272 passed, 3 skipped** — no zh/ru
+  behaviour change (re-verified at `3237333` after the Round-1 fixes).
 - Full suite: **802 passed, 8 skipped, 2 failed**. Both failures are unrelated
   to this work: `tests/test_catalog_export.py` uses `duckdb.Relation.fetchone`,
   removed by the locally installed duckdb; the catalog code/tests predate this
@@ -172,7 +173,18 @@ found one High and five lower-severity issues; all are fixed in this change set.
 - **Low — docs/lint**: config comments, README links and the §5 instance link
   are corrected, and the new file/blocks pass `ruff check`.
 
-## 5. Instance
+## 5. Round-2 review
+
+The second review
+([CODE_REVIEW_FRENCH_SUPPORT_2026-12-11_ROUND_2.md](CODE_REVIEW_FRENCH_SUPPORT_2026-12-11_ROUND_2.md))
+reviewed `3237333` (the Round-1 fix commit plus its documentation) and returned
+**PASS**: all six Round-1 findings verified fixed against the updated code and
+covered by tests, and no blocking finding. It also re-ran the suite (272 passed,
+3 skipped on the language/gate subset; 26 French tests) and `ruff` on the new
+test file (clean). No code change came out of Round 2; the only follow-up was
+redeploying the instance so the Round-1 fixes are live.
+
+## 6. Instance
 
 See [PROD_INSTANCES.md §5](PROD_INSTANCES.md#5-instance-4--fr_papers_pipeline-french-papers-frfa)
 for paths, database, config highlights, and the first-run checklist.
