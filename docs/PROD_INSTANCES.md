@@ -597,6 +597,11 @@ ingests the HAL French corpus and translates it to Persian. Design record:
   API (changed Dec 11 2026). Each daemon cycle submits chunks immediately and
   stores results; there is no batch file/poll step, so `--poll-only` and the
   `max_concurrent_batches` / key-rotation batch logic do not apply.
+  `api_batches` and `translation_requests` therefore stay **empty by design**;
+  monitor `documents` + `chunks` instead. Results are written only after the
+  whole `normal.batch_size` group finishes, so a 500-chunk group appears as
+  `SUBMITTING` for the length of the cycle and then flips to `DONE` at once.
+  A restart recovers orphaned `SUBMITTING` chunks back to `PENDING`.
 - `translate.llm`: local OpenAI-compatible gateway `http://127.0.0.1:40004/v1`,
   `model: /models/deep`, `timeout: 300`, `max_retries: 3`, single account
   `OPENAI_API_KEY_1`, `disabled_keys: []` (changed Dec 11 2026). With `backend:
