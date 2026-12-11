@@ -107,7 +107,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks. **On by default when `ocr.enabled` is true** — the default shape is the minimal safe one: Gemma4 alone (`config` names the judge LLM section, default `local_gemma`), `mode: reject`, no second judge; `enabled: false` runs OCR ungated. Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed, so the judge endpoint must be reachable). Opt-in extensions (measured split): `mode: repair` adds one LLM repair attempt per dirty chunk (repairer → math-span invariance → verifier re-judge; `repair_config`/`verify_config`, default `local_qwen`); `judge2_config` (e.g. `local_deepseek`) OR-rejects with a second judge that catches proper-name garbles the primary misses. Every gated chunk (kept or rejected) is persisted with its full original text to `store_dir` (default `<chunks_dir>/ocr_store`), so rejected OCR text can be completed later without re-OCR (`scripts/complete_rejected_chunks.py`). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
 | `translate` | `backend` | Translation execution backend: `batch` (default, OpenAI Batch API), `codex` (per-chunk via OpenAI Codex CLI), or `normal` (one synchronous chat completion per chunk). |
-| | `source_language` | Source language code/name (`en`, `ru` or `zh`, default `en`). Parameterizes system prompts for the translation and approver workers, the script gate, and the document-level language quarantine. |
+| | `source_language` | Source language code/name (`en`, `ru`, `zh`, or `fr`, default `en`). Parameterizes system prompts for the translation and approver workers, the script gate, and the document-level language quarantine. |
 | | `target_language` | Target language code/name (`fa`, default `fa`). |
 | `translate.codex` | `model` | OpenAI model for Codex CLI (default `gpt-6-luna`). |
 | | `reasoning_effort` | Reasoning effort: `off`/`none` (disabled) or `low` (light reasoning). |
@@ -148,7 +148,7 @@ primary defence is `source.extraction_fallback` in `config.yaml`.
 
 ### Multi-Language & Russian (`ru→fa`) Academic Ingestion
 
-The pipeline supports English, Russian and Chinese scientific literature, configured via `config.yaml` (`translate.source_language: ru` / `zh`, `translate.target_language: fa`) and `preprocess_translations.yaml`. Chinese specifics are described in the section below.
+The pipeline supports English, Russian, Chinese, and French scientific literature, configured via `config.yaml` (`translate.source_language: ru` / `zh` / `fr`, `translate.target_language: fa`) and `preprocess_translations.yaml`. Chinese specifics are described in the section below; French has its own section after it.
 
 Key features for Russian academic ingestion (e.g., CyberLeninka papers):
 - **Dynamic Sentence Boundary Disambiguation (SBD)**: Sentence chunking automatically selects the `pysbd` Russian segmenter (`ru`) when Cyrillic prose is detected, keeping multi-token academic abbreviations intact (`т.е.`, `и т.д.`, `рис. 1`, `табл. 2`, `см.`, `с. 88–94`).
@@ -256,6 +256,42 @@ references or a foreign abstract, re-ingest its PDF to separate them. Ingestion
 skips paths already in the database. Use a fresh instance for those PDFs if
 you need to retain existing translations, or see the domain-scoped
 [reset instructions](#restarting-a-corpus-from-scratch).
+
+### French (`fr→fa`) Academic Ingestion
+
+Set `translate.source_language: fr` in `config.yaml`. French shares the Latin
+alphabet with English/German/Spanish/Italian, so the French checks are
+language-identity checks (lingua), not character-range checks.
+
+- **Sentence splitting**: a `fr` pipeline always uses the `pysbd` French
+  segmenter, so French abbreviations and quotation marks (`M.`, `Dr`, `par ex.`,
+  `« … »`) do not split sentences. French never switches per paragraph from
+  script detection; en/ru pipelines keep their legacy per-paragraph choice. See
+  [translate_text.py](../translate_text.py) `_split_language`.
+- **Script gate**: `source_script_ok` applies the Latin floor
+  (`filters.language_validation.min_en_latin_ratio`, 0.30 / 0.20 short). French
+  identity is decided by the lingua rules below.
+- **Chunk language gate**: `foreign_language_allowed` returns `["French"]` for
+  an `fr` pipeline, independent of the shared `allowed` list in
+  `preprocess_translations.yaml`. English abstracts and quoted English passages
+  inside a French paper are rejected `non_english_language`; only French prose is
+  translated.
+- **Document-level quarantine**: `source_document_language_reason` samples up to
+  three 4,000-character windows (start, middle, end) with lingua and quarantines
+  only when **no window is French** and at least two windows are confidently
+  another language (one window is enough for a short document). Reason:
+  `foreign_language_document (lingua=english conf=1.000)`. This is deliberate:
+  HAL-style French papers often open with an English title/abstract page and
+  must stay ACTIVE. Without `lingua-language-detector` the check is inert, like
+  the en/ru lingua rule.
+- **Prompts**: the translation system prompt names `French academic and
+  scientific text`, and the approval prompt names `from French to Persian`.
+- **Corpus mapping**: the HAL corpus is copied as
+  `pdfs/<Pipeline Domain>/<English Subfield>/`; a `source.domain_dirs` entry per
+  top-level domain is enough because the ingester walks one level deeper.
+  [docs/fr_domain_mapping.json](docs/fr_domain_mapping.json) records the
+  dir → domain/subfield mapping, and `domains.json` carries the new
+  `Life Sciences` domain used by the HAL `sdv` tree.
 
 ### Mathematics and LaTex training pairs
 

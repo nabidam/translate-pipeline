@@ -1378,3 +1378,42 @@ To prevent third-party parser crashes while preserving exact source text:
 ### 20.4 Infrastructure vs document fault isolation
 
 Infrastructure failures (such as `BrokenProcessPool` or `RuntimeError: cannot schedule new futures after shutdown` from the process pool executor) must never quarantine innocent documents. Infrastructure exceptions are propagated to abort and restart the execution pool cleanly, isolating true document data corruptions from worker system faults.
+
+## 21. Source-language support matrix
+
+`translate.source_language` parameterizes every language decision; there is no
+per-language code path that can be reached accidentally. The invariant is that a
+pipeline's language appears in exactly four places: the sentence segmenter, the
+script gate, the language-identity gate (chunk + document), and the prompt
+naming.
+
+| Source | Segmenter | Script gate | Identity gate | Document quarantine |
+|---|---|---|---|---|
+| `en` | per-paragraph en/ru legacy | Latin ratio | lingua: English/Russian allowed | lingua chunk gate only |
+| `ru` | per-paragraph en/ru legacy | Cyrillic ratio ≥ 0.30 (0.20 short) | lingua: English/Russian allowed | Cyrillic ratio < 0.15 |
+| `zh` | `pysbd` `zh` | Han ratio ≥ 0.30 (0.20 short) | kana share + lingua Chinese/Japanese | Han ratio < 0.15 or kana share > 0.20 |
+| `fr` | `pysbd` `fr` | Latin ratio ≥ 0.30 (0.20 short) | lingua: French only | no French window (start/middle/end) and ≥ 2 confident non-French windows |
+
+### 21.1 French (`fr`)
+
+French shares the Latin alphabet, so no character range separates it from
+English/German/Spanish/Italian. The `fr` pipeline therefore:
+
+- fixes the segmenter to `fr` (`translate_text._DEDICATED_SEGMENTERS`), so a
+  Cyrillic or Han quotation inside a French paragraph cannot move chunk
+  boundaries, and French abbreviations (`M.`, `Dr`, `par ex.`, `« … »`) are
+  respected;
+- gates the source on the Latin floor and decides language identity with lingua;
+- forces the allowed chunk set to `["French"]`
+  (`foreign_language_allowed`), so an English abstract inside a French paper is
+  rejected at chunk level even though the shared YAML `allowed` list contains
+  English;
+- quarantines a document only when up to three lingua-classified windows
+  (4,000 chars at start/middle/end) contain **no** French window and at least
+  two windows are confidently another language — HAL papers that open with an
+  English title/abstract page stay ACTIVE, while an English or German paper is
+  quarantined `foreign_language_document (lingua=… conf=…)`.
+
+Without `lingua-language-detector` the identity gates go inert for every
+language, exactly as the en/ru rule already did. The zh kana check is the only
+identity rule that works without the package.

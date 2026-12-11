@@ -6,9 +6,13 @@ operations topics.
 
 ## Operations
 
-- [Production instances: hrms-wsl](PROD_INSTANCES.md): the two prod
-  instances (`ru_papers_pipeline`, `ru_books_pipeline`) — paths, databases,
-  running code revisions, config highlights, and state snapshots.
+- [Production instances: hrms-wsl](PROD_INSTANCES.md): the four prod
+  instances (`ru_papers_pipeline`, `ru_books_pipeline`, `zh_papers_pipeline`,
+  `fr_papers_pipeline`) — paths, databases, running code revisions, config
+  highlights, and state snapshots.
+- [French (`fr→fa`) source support](FRENCH_SUPPORT.md): readiness audit, the
+  `fr` code changes, the HAL corpus → taxonomy mapping
+  ([fr_domain_mapping.json](fr_domain_mapping.json)), and validation.
 - [Prod tasks: books domains, code upgrade, gate rejections](PROD_TASKS_INVESTIGATION.md):
   investigation + plan for the three Nov 15 tasks, with the phase log.
   Working review artifact: [BOOK_DOMAIN_MAPPING_REVIEW.csv](BOOK_DOMAIN_MAPPING_REVIEW.csv).

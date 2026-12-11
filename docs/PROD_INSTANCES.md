@@ -1,7 +1,7 @@
 # Production Instances: hrms-wsl
 
 Reference document for the `quick_pipeline` instances on the production host
-(two Russian pipelines plus the newly prepared Chinese one). This is the single source of truth for *where each instance
+(two Russian pipelines plus the prepared Chinese and French ones). This is the single source of truth for *where each instance
 lives and what state it is in*; the root [README](../README.md) describes how
 the pipeline itself works.
 
@@ -45,6 +45,8 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 |---|---|---|
 | ru_papers_pipeline | `7d33769` (Nov 13 2026 deploy) | `preprocess_translations.py`, `source_gate.py`, `pdf_ingester.py`, `worker_approver.py`, `translate_batch.py` all match `7d33769` |
 | ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`) |
+| zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; branch is **not on `main` yet** |
+| fr_papers_pipeline | `feat/french-support` @ `eb5b9d5` + docs (Dec 11 2026) | `main.py` md5-verified by `deploy.sh`; branch is **not on `main` yet** |
 
 ---
 
@@ -571,7 +573,89 @@ ingest Chinese papers and translate them to Persian.
 
 ---
 
-## 5. Cross-Instance Notes
+## 5. Instance 4 — `fr_papers_pipeline` (French papers, fr→fa)
+
+Prepared Dec 11 2026. **Daemon has never been started** and no OpenAI call has
+been made for this instance; the database tables exist and are empty. It
+ingests the HAL French corpus and translates it to Persian. Design record:
+[FRENCH_SUPPORT.md](FRENCH_SUPPORT.md).
+
+| | |
+|---|---|
+| Path | `/mnt/g/Translator/projects/abaspour_test/fr_papers_pipeline` |
+| Database | `fr_papers_db` (created Dec 11 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
+| Corpus | Copied from `/mnt/c/paper/french` into `pdfs/<Domain>/<Subfield>/` inside the instance (HAL tree: 9 top dirs, 175 level-2 dirs, **7,327 PDFs, 13 GB**); `input_root: ./pdfs` |
+| `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
+| Code | branch `feat/french-support` (deployed Dec 11 2026, `./deploy.sh --clean --dir .../fr_papers_pipeline`). **Not on `main` yet.** |
+| Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
+| Config backups | none yet (the deployed `config.yaml` is the first French config) |
+
+### Config highlights (live `config.yaml`)
+
+- `source_language: fr`, `target_language: fa`, model `gpt-4o-mini`
+- `input_root: ./pdfs`; `domain_dirs` maps the **generalized** directory names
+  back to themselves, so the ingester walks every
+  `pdfs/<Domain>/<Subfield>/` tree: Chemical Sciences, Computer Science,
+  Mathematics, Physics, Materials Science, Earth and Environmental Sciences,
+  Life Sciences, Mechanical Engineering, Electrical and Electronic Engineering,
+  Aerospace Engineering, Energy Engineering, Interdisciplinary Domains
+  (12 keys). Subfields are not named in `domain_dirs`; `os.walk` recurses and
+  the top-level directory decides the domain.
+- `include_domain_context: true` (first instance with it on)
+- `extractor: plain` + `extraction_fallback` → `pymupdf4llm`
+- `max_chars: 4000` (Latin script, same as the Russian instances)
+- **No** `min_doc_han_ratio`/`min_doc_cyrillic` decision for this instance:
+  the French document gate is lingua-based (three windows, French-passes)
+  and needs no extra numeric threshold
+- `api_key_envs: [OPENAI_API_KEY_1, OPENAI_API_KEY_2]`,
+  `disabled_keys: [OPENAI_API_KEY_1]` (inherited default; only KEY_2 submits)
+- approval: `llm.enabled: false`, `source_gate.enabled: true`
+- `math_protection.enabled: true`, `domain_clean_limits` inherited defaults
+  (the HAL corpus has no `Mathematics`-only cap issue; per-domain limits are
+  the repo defaults)
+
+### Corpus mapping
+
+`docs/fr_domain_mapping.json` (committed) is the authoritative source →
+target map: 175 entries with source dir, HAL code, HAL French label, pipeline
+domain, English subfield, `generalized_path`, and PDF count. It is also copied
+into the instance as `fr_domain_mapping.json` so the live corpus can be
+audited against it. Distribution: Earth and Environmental Sciences 1,974,
+Physics 1,026, Mathematics 1,000, Life Sciences 1,000, Computer Science 1,010,
+Chemical Sciences 779, Mechanical Engineering 289, Materials Science 82,
+Electrical and Electronic Engineering 81, Interdisciplinary Domains 80,
+Energy Engineering 6. `documents.subfield` is `NULL` (no `book_catalog`
+generated; the mapping JSON carries the subfield).
+
+### Validation performed (Dec 11 2026, no paid calls)
+
+- `tests/test_french_ingestion.py`: **14 passed**. Existing zh/ru suites:
+  **217 passed, 3 skipped** (no regression).
+- Document-gate sample of 120 random corpus PDFs: **116 pass, 4 quarantined**,
+  all four with English titles — French papers opening with an English
+  abstract page pass.
+- Test ingestion over 33 symlinked PDFs (3 per mapped domain),
+  `main.py --once --poll-only`: **32 ACTIVE + 1 English quarantine**,
+  **1,077 chunks**, max chunk **3,999 chars**, **892 approved / 185
+  source-gate rejects**, 0 extraction/split errors. Domain attribution matched
+  the mapping for all 11 domains present.
+- Copy verification: 175/175 directories match `pdf_count` (7,327 PDFs
+  total), 0 mismatches.
+- Test state removed: `test_pdfs/`, `translate_chunks/`,
+  `translate_batches/` deleted, DB tables truncated (`RESTART IDENTITY`),
+  `input_root` restored to `./pdfs`.
+
+### Before the first (paid) run
+
+1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
+2. Merge `feat/french-support` into `main` (or keep deploying the branch
+   commit), then `./deploy.sh --clean --dir .../fr_papers_pipeline`.
+3. Start the daemon in the background; the first cycle submits batches (cost).
+   A canary (a few documents, then `--poll-only`) is the cheap path.
+
+---
+
+## 6. Cross-Instance Notes
 
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
@@ -597,8 +681,12 @@ ingest Chinese papers and translate them to Persian.
   is deployed from that branch, so redeploying it from an older commit would
   silently drop Chinese support; redeploying either Russian instance from this
   branch is safe (all zh paths key off `source_language`).
+- `fr_papers_pipeline` is the only instance running `feat/french-support`
+  (same rule: keep deploying the branch until it merges). All `fr` paths key
+  off `source_language`, so deploying that branch to the ru/zh instances is
+  safe, but no redeploy is needed for them.
 
-## 6. Refreshing This Snapshot
+## 7. Refreshing This Snapshot
 
 Read-only checks (run from this repo):
 
@@ -608,7 +696,7 @@ ssh -p 2256 hrms@hrms-wsl 'ps -eo pid,rss,etime,args | grep -E "[m]ain.py"'
 
 # per-instance DB funnel (SELECTs only)
 ssh -p 2256 hrms@hrms-wsl 'bash -s' <<'REMOTE'
-for d in ru_papers_pipeline ru_books_pipeline; do
+for d in ru_papers_pipeline ru_books_pipeline zh_papers_pipeline fr_papers_pipeline; do
   echo "== $d =="
   cd /mnt/g/Translator/projects/abaspour_test/$d
   .venv/bin/python - <<'PY'
