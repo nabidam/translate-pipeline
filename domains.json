@@ -242,6 +242,33 @@
       "Energy Efficiency"
     ]
   },
+  "Life Sciences": [
+    "Food and Nutrition",
+    "Animal Biology",
+    "Biochemistry and Molecular Biology",
+    "Cell Biology",
+    "Developmental Biology",
+    "Reproductive Biology",
+    "Bioinformatics and Systems Biology",
+    "Biodiversity",
+    "Biotechnology",
+    "Plant Biology",
+    "Cancer",
+    "Ecology and Environment",
+    "Ethics",
+    "Genetics",
+    "Biomedical Engineering",
+    "Food Engineering",
+    "Immunology",
+    "Human Medicine and Pathology",
+    "Microbiology and Parasitology",
+    "Neuroscience",
+    "Agricultural Sciences",
+    "Pharmaceutical Sciences",
+    "Public Health and Epidemiology",
+    "Toxicology",
+    "Other Life Sciences"
+  ],
   "Interdisciplinary Domains": [
     "Computational Physics",
     "Computational Materials Science",

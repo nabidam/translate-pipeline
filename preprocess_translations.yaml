@@ -91,6 +91,9 @@ filters:
     enabled: true
     min_en_latin_ratio: 0.30
     min_source_cyrillic_ratio: 0.30
+    # French (source_language: fr) is Latin script: the Latin floor above doubles
+    # as its script check, and language identity is decided by the lingua
+    # foreign_language_filter below (allowed is forced to French in code).
     # Chinese (source_language: zh): require Han in the source and limit Han
     # prose in the Persian target. Exact source TeX and links are exempt.
     min_source_han_ratio: 0.30
@@ -125,6 +128,9 @@ filters:
     allowed:              # accepted source languages (parameterized by pipeline source_language)
       - English
       - Russian
+      # source_language: ru/zh/en/fr override this list in code. A fr pipeline
+      # accepts only French chunks, so English abstracts inside French papers
+      # are rejected as non-French.
 
   # Publisher / legal boilerplate common in standards & manuals. Reject only when
   # marker lines DOMINATE the chunk (dominance, not a naive substring drop), so a

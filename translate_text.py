@@ -15,6 +15,12 @@ _SPAN_SEGMENTERS: dict[str, pysbd.Segmenter] = {}
 _HAN_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]")
 _KANA_RE = re.compile(r"[\u3040-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]")
 _ZH_SOURCE_ALIASES = ("zh", "chinese", "zho", "cmn", "中文")
+# Languages with a dedicated pysbd segmenter that must be chosen from the
+# configured source language rather than from the paragraph's script. French
+# is Latin script, so the legacy Cyrillic-vs-Latin guess would always pick the
+# English segmenter and mis-handle French abbreviations/quotation marks.
+_FR_SOURCE_ALIASES = ("fr", "french", "fra", "français", "francais")
+_DEDICATED_SEGMENTERS = {"zh": "zh", "fr": "fr"}
 
 
 def _detect_language(text):
@@ -44,14 +50,17 @@ def _legacy_segmenter_language(text):
 def _split_language(text, source_language=None):
     """Segmenter language for a paragraph in this pipeline.
 
-    A Chinese pipeline always uses `zh`. Every other configured pipeline keeps
-    the legacy per-paragraph English/Russian choice, so a Han quotation inside a
-    Russian paragraph cannot switch that paragraph (and its chunk boundaries) to
-    Chinese. Callers without a pipeline config fall back to script detection.
+    Chinese and French pipelines always use their dedicated `zh`/`fr` segmenter.
+    Every other configured pipeline keeps the legacy per-paragraph
+    English/Russian choice, so a Han quotation inside a Russian paragraph cannot
+    switch that paragraph (and its chunk boundaries) to Chinese. Callers without
+    a pipeline config fall back to script detection.
     """
     lang = str(source_language or "").strip().lower()
     if lang in _ZH_SOURCE_ALIASES:
-        return "zh"
+        return _DEDICATED_SEGMENTERS["zh"]
+    if lang in _FR_SOURCE_ALIASES:
+        return _DEDICATED_SEGMENTERS["fr"]
     if lang:
         return _legacy_segmenter_language(text)
     return _detect_language(text)

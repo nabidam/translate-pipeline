@@ -39,6 +39,11 @@ _SOURCE_LANGUAGE_NAMES = {
     "cmn": "Chinese",
     "chinese": "Chinese",
     "中文": "Chinese",
+    "fr": "French",
+    "fra": "French",
+    "french": "French",
+    "français": "French",
+    "francais": "French",
 }
 
 

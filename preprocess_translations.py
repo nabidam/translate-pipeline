@@ -1030,14 +1030,17 @@ def source_document_language_reason(
 ):
     """Document-level foreign-language quarantine reason, or None.
 
-    Shared by the PDF ingester for ``source_language: ru`` (Cyrillic share) and
-    ``source_language: zh`` (Han share + kana share).
+    Shared by the PDF ingester for ``source_language: ru`` (Cyrillic share),
+    ``source_language: zh`` (Han share + kana share) and ``source_language: fr``
+    (lingua classification, since French is Latin script).
 
     Russian documents shorter than 100 non-whitespace characters are never
     judged (too little signal). Chinese uses the thresholds at any length that
     passed the ingester's minimum-text check: a short Japanese PDF (below the
     100-character guard) would otherwise be admitted. The chunk gate separately
-    checks for Japanese sections in otherwise Chinese documents.
+    checks for Japanese sections in otherwise Chinese documents. French uses a
+    bounded lead sample and the same 0.65 lingua confidence floor as the chunk
+    gate, so a French paper with an English abstract is still a French document.
     """
     text = full_text or ""
     lang = str(source_language or "").strip().lower()
@@ -1049,6 +1052,36 @@ def source_document_language_reason(
             return (
                 "foreign_language_document "
                 f"(cyrillic_ratio={ratio:.3f} < {min_doc_cyrillic_ratio:.2f})"
+            )
+        return None
+    if lang in FR_SOURCE_ALIASES:
+        # French shares the Latin alphabet with English/German/Spanish/Italian,
+        # so no character-range ratio can separate it. Classify a bounded lead
+        # sample with lingua and quarantine a document confidently written in a
+        # different Latin language, mirroring the ru/zh document gates. The
+        # same 0.65 confidence floor as the chunk gate keeps this conservative.
+        sample = text.strip()[:8000]
+        if len(sample) < 100 or word_count(sample) < 20:
+            return None
+        try:
+            from source_gate import _get_detector, Language
+        except ImportError:
+            return None
+        detector = _get_detector(
+            ["English", "French", "German", "Spanish", "Italian"]
+        )
+        if detector is None:
+            return None
+        ranked = detector.compute_language_confidence_values(sample)
+        if (
+            ranked
+            and ranked[0].language != Language.FRENCH
+            and ranked[0].value >= 0.65
+        ):
+            return (
+                "foreign_language_document "
+                f"(lingua={ranked[0].language.name.lower()} "
+                f"conf={ranked[0].value:.3f})"
             )
         return None
     if lang in ("zh", "chinese", "zho", "cmn", "中文"):
@@ -1078,6 +1111,9 @@ def source_script_ok(text, cfg, *, short=None):
       separately so Japanese quotes don't change the Han floor.
     - For English sources (source_language='en'):
       requires Latin content (char_ratio(LATIN_RE) >= min_en).
+    - For French sources (source_language='fr'): shares the Latin script, so the
+      same Latin floor applies; language identity comes from the lingua
+      foreign-language rule.
     - If unspecified, falls back to checking configured thresholds.
     """
     if short is None:
@@ -1124,6 +1160,8 @@ def source_script_ok(text, cfg, *, short=None):
             src_lang = "ru"
         elif "chinese" in allowed and "english" not in allowed:
             src_lang = "zh"
+        elif "french" in allowed and "english" not in allowed:
+            src_lang = "fr"
         elif "english" in allowed and "russian" not in allowed and "chinese" not in allowed:
             src_lang = "en"
 
@@ -1134,6 +1172,11 @@ def source_script_ok(text, cfg, *, short=None):
     if src_lang in ("zh", "chinese", "zho", "cmn", "中文"):
         return char_ratio(HAN_RE, text) >= min_han
 
+    if src_lang in FR_SOURCE_ALIASES:
+        # French is Latin script: the Latin floor is the whole script check.
+        # Language identity is decided by the lingua foreign-language rule.
+        return char_ratio(LATIN_RE, text) >= min_en
+
     if src_lang in ("en", "english"):
         return char_ratio(LATIN_RE, text) >= min_en
 
@@ -1143,6 +1186,7 @@ def source_script_ok(text, cfg, *, short=None):
 
 
 ZH_SOURCE_ALIASES = ("zh", "chinese", "zho", "cmn", "中文")
+FR_SOURCE_ALIASES = ("fr", "french", "fra", "français", "francais")
 # Pre-Chinese-support lingua candidate set. Chinese/Japanese are added only for
 # a zh pipeline (see foreign_language_candidates): with them enabled for every
 # pipeline, a Russian chunk quoting Han could be classified Chinese and rejected.
@@ -1195,6 +1239,11 @@ def foreign_language_candidates(cfg, src_lang, default=None):
         for extra in ("Chinese", "Japanese"):
             if extra.upper() not in present:
                 names.append(extra)
+    elif src_lang in FR_SOURCE_ALIASES:
+        # A French pipeline must always be able to answer "French"; the YAML
+        # baseline already lists it, this only guards a trimmed config.
+        if not any(name.upper() == "FRENCH" for name in names):
+            names.append("French")
     return names
 
 
@@ -1206,6 +1255,11 @@ def foreign_language_allowed(cfg, src_lang):
         # Lingua can label a Chinese document Japanese on sight of a few kana.
         # The zh gate uses its own kana thresholds and section boundaries.
         return ["Chinese", "Japanese"]
+    if src_lang in FR_SOURCE_ALIASES:
+        # French papers often quote an English abstract; those chunks are
+        # rejected as non-French by the same rule. Only French prose is
+        # translated, regardless of the shared allowed list in the YAML.
+        return ["French"]
     if src_lang in ("en", "english"):
         return ["English"]
     return [
@@ -2002,7 +2056,7 @@ def main():
     parser.add_argument(
         "--source-language",
         default=None,
-        help="Source language override ('en', 'ru', or 'zh')",
+        help="Source language override ('en', 'ru', 'zh', or 'fr')",
     )
     args = parser.parse_args()
 

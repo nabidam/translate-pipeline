@@ -78,6 +78,8 @@ def build_system_prompt(
         lang_desc = "Russian academic and scientific text"
     elif src_lang.lower() in ("zh", "chinese", "zho", "cmn", "中文"):
         lang_desc = "Chinese academic and scientific text"
+    elif src_lang.lower() in ("fr", "french", "fra", "français", "francais"):
+        lang_desc = "French academic and scientific text"
     elif src_lang.lower() in ("en", "english"):
         lang_desc = "English academic and scientific text"
     else:

@@ -12,6 +12,12 @@ source:
   # as Japanese rather than Chinese.
   min_doc_han_ratio: 0.15
   max_doc_kana_share: 0.20
+  # French-source pipelines (source_language: fr): French shares the Latin
+  # alphabet with English/German/Spanish/Italian, so there is no character-range
+  # threshold here. The document-level quarantine classifies a lead sample with
+  # lingua (same 0.65 confidence floor as the chunk gate) and records
+  # `foreign_language_document (lingua=... conf=...)` for a confidently
+  # non-French document.
   # Text-extraction backend (see extractors.py):
   #   plain        PyMuPDF get_text("text"). Default, zero extra deps.
   #   pymupdf4llm  layout/table-aware Markdown, light & offline (no OCR).
@@ -148,7 +154,7 @@ translate:
   # Note: text-level ingestion gating and post-translation filtering thresholds
   # (e.g. min_source_cyrillic_ratio, foreign_language_filter.allowed) are governed
   # separately by preprocess_translations.yaml.
-  source_language: ru # 'en' | 'ru' | 'zh' (default: 'en')
+  source_language: ru # 'en' | 'ru' | 'zh' | 'fr' (default: 'en')
   target_language: fa # 'fa' (default: 'fa')
   # zh pipelines use the pysbd Chinese segmenter and a Han/kana script gate;
   # see preprocess_translations.yaml filters.language_validation.

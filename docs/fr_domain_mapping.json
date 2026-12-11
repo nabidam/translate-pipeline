@@ -1,0 +1,1800 @@
+{
+  "generated_for": "fr_papers_pipeline",
+  "source_root": "/mnt/c/paper/french",
+  "note": "HAL (hal.science) 2-level corpus tree mapped to the quick_pipeline taxonomy. Directory levels: 0.<HAL domain>_<Label>/1.<HAL code>_<HAL code>/. Copied to pdfs/<domain>/<subfield>/ inside the instance.",
+  "domains": {
+    "0.chim_Chemistry": {
+      "domain": "Chemical Sciences",
+      "hal_label": "Chimie"
+    },
+    "0.info_Computer Science": {
+      "domain": "Computer Science",
+      "hal_label": "Informatique [cs]"
+    },
+    "0.math_Mathematics": {
+      "domain": "Mathematics",
+      "hal_label": "Math\u00e9matiques [math]"
+    },
+    "0.phys_Physics": {
+      "domain": "Physics",
+      "hal_label": "Physique [physics]"
+    },
+    "0.sde_Environmental Sciences": {
+      "domain": "Earth and Environmental Sciences",
+      "hal_label": "Sciences de l'environnement"
+    },
+    "0.sdu_Earth and Space Sciences": {
+      "domain": "Earth and Environmental Sciences",
+      "hal_label": "Plan\u00e8te et Univers [physics]"
+    },
+    "0.sdv_Life Sciences": {
+      "domain": "Life Sciences",
+      "hal_label": "Sciences du Vivant [q-bio]"
+    },
+    "0.spi_Engineering Sciences": {
+      "domain": "Mechanical Engineering",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]"
+    },
+    "0.stat_Statistics": {
+      "domain": "Mathematics",
+      "hal_label": "Statistiques [stat]"
+    }
+  },
+  "directories": [
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.anal_chim.anal",
+      "hal_code": "chim.anal",
+      "hal_label": "Chimie/Chimie analytique",
+      "domain": "Chemical Sciences",
+      "subfield": "Analytical Chemistry",
+      "generalized_path": "Chemical Sciences/Analytical Chemistry",
+      "pdf_count": 104,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.cata_chim.cata",
+      "hal_code": "chim.cata",
+      "hal_label": "Chimie/Catalyse",
+      "domain": "Chemical Sciences",
+      "subfield": "Catalysis",
+      "generalized_path": "Chemical Sciences/Catalysis",
+      "pdf_count": 25,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.chem_chim.chem",
+      "hal_code": "chim.chem",
+      "hal_label": "Chimie/Chemo-informatique",
+      "domain": "Chemical Sciences",
+      "subfield": "Cheminformatics",
+      "generalized_path": "Chemical Sciences/Cheminformatics",
+      "pdf_count": 4,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.coor_chim.coor",
+      "hal_code": "chim.coor",
+      "hal_label": "Chimie/Chimie de coordination",
+      "domain": "Chemical Sciences",
+      "subfield": "Coordination Chemistry",
+      "generalized_path": "Chemical Sciences/Coordination Chemistry",
+      "pdf_count": 14,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.cris_chim.cris",
+      "hal_code": "chim.cris",
+      "hal_label": "Chimie/Cristallographie",
+      "domain": "Chemical Sciences",
+      "subfield": "Crystallography",
+      "generalized_path": "Chemical Sciences/Crystallography",
+      "pdf_count": 14,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.geni_chim.geni",
+      "hal_code": "chim.geni",
+      "hal_label": "Chimie/G\u00e9nie chimique",
+      "domain": "Chemical Sciences",
+      "subfield": "Chemical Engineering",
+      "generalized_path": "Chemical Sciences/Chemical Engineering",
+      "pdf_count": 37,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.inor_chim.inor",
+      "hal_code": "chim.inor",
+      "hal_label": "Chimie/Chimie inorganique",
+      "domain": "Chemical Sciences",
+      "subfield": "Inorganic Chemistry",
+      "generalized_path": "Chemical Sciences/Inorganic Chemistry",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.mate_chim.mate",
+      "hal_code": "chim.mate",
+      "hal_label": "Chimie/Mat\u00e9riaux",
+      "domain": "Chemical Sciences",
+      "subfield": "Materials Chemistry",
+      "generalized_path": "Chemical Sciences/Materials Chemistry",
+      "pdf_count": 315,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.orga_chim.orga",
+      "hal_code": "chim.orga",
+      "hal_label": "Chimie/Chimie organique",
+      "domain": "Chemical Sciences",
+      "subfield": "Organic Chemistry",
+      "generalized_path": "Chemical Sciences/Organic Chemistry",
+      "pdf_count": 30,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.othe_chim.othe",
+      "hal_code": "chim.othe",
+      "hal_label": "Chimie/Autre",
+      "domain": "Chemical Sciences",
+      "subfield": "Other Chemistry",
+      "generalized_path": "Chemical Sciences/Other Chemistry",
+      "pdf_count": 37,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.poly_chim.poly",
+      "hal_code": "chim.poly",
+      "hal_label": "Chimie/Polym\u00e8res",
+      "domain": "Chemical Sciences",
+      "subfield": "Polymer Chemistry",
+      "generalized_path": "Chemical Sciences/Polymer Chemistry",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.radio_chim.radio",
+      "hal_code": "chim.radio",
+      "hal_label": "Chimie/Radiochimie",
+      "domain": "Chemical Sciences",
+      "subfield": "Radiochemistry",
+      "generalized_path": "Chemical Sciences/Radiochemistry",
+      "pdf_count": 7,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.theo_chim.theo",
+      "hal_code": "chim.theo",
+      "hal_label": "Chimie/Chimie th\u00e9orique et/ou physique",
+      "domain": "Chemical Sciences",
+      "subfield": "Theoretical Chemistry",
+      "generalized_path": "Chemical Sciences/Theoretical Chemistry",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.chim_Chemistry/1.chim.ther_chim.ther",
+      "hal_code": "chim.ther",
+      "hal_label": "Chimie/Chimie th\u00e9rapeutique",
+      "domain": "Chemical Sciences",
+      "subfield": "Medicinal Chemistry",
+      "generalized_path": "Chemical Sciences/Medicinal Chemistry",
+      "pdf_count": 15,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.eiah_info.eiah",
+      "hal_code": "info.eiah",
+      "hal_label": "Informatique [cs]/Environnements Informatiques pour l'Apprentissage Humain",
+      "domain": "Computer Science",
+      "subfield": "Technology-Enhanced Learning",
+      "generalized_path": "Computer Science/Technology-Enhanced Learning",
+      "pdf_count": 25,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ai_info.info-ai",
+      "hal_code": "info.info-ai",
+      "hal_label": "Informatique [cs]/Intelligence artificielle [cs.AI]",
+      "domain": "Computer Science",
+      "subfield": "Artificial Intelligence",
+      "generalized_path": "Computer Science/Artificial Intelligence",
+      "pdf_count": 22,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ao_info.info-ao",
+      "hal_code": "info.info-ao",
+      "hal_label": "Informatique [cs]/Arithm\u00e9tique des ordinateurs",
+      "domain": "Computer Science",
+      "subfield": "Computer Arithmetic",
+      "generalized_path": "Computer Science/Computer Arithmetic",
+      "pdf_count": 6,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ar_info.info-ar",
+      "hal_code": "info.info-ar",
+      "hal_label": "Informatique [cs]/Architectures Mat\u00e9rielles [cs.AR]",
+      "domain": "Computer Science",
+      "subfield": "Computer Architecture",
+      "generalized_path": "Computer Science/Computer Architecture",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-au_info.info-au",
+      "hal_code": "info.info-au",
+      "hal_label": "Informatique [cs]/Automatique",
+      "domain": "Computer Science",
+      "subfield": "Automatic Control",
+      "generalized_path": "Computer Science/Automatic Control",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-bi_info.info-bi",
+      "hal_code": "info.info-bi",
+      "hal_label": "Informatique [cs]/Bio-informatique [q-bio.QM]",
+      "domain": "Computer Science",
+      "subfield": "Bioinformatics",
+      "generalized_path": "Computer Science/Bioinformatics",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-bt_info.info-bt",
+      "hal_code": "info.info-bt",
+      "hal_label": "Informatique [cs]/Biotechnologie",
+      "domain": "Computer Science",
+      "subfield": "Biotechnology",
+      "generalized_path": "Computer Science/Biotechnology",
+      "pdf_count": 12,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-cc_info.info-cc",
+      "hal_code": "info.info-cc",
+      "hal_label": "Informatique [cs]/Complexit\u00e9 [cs.CC]",
+      "domain": "Computer Science",
+      "subfield": "Computational Complexity",
+      "generalized_path": "Computer Science/Computational Complexity",
+      "pdf_count": 14,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ce_info.info-ce",
+      "hal_code": "info.info-ce",
+      "hal_label": "Informatique [cs]/Ing\u00e9nierie, finance et science [cs.CE]",
+      "domain": "Computer Science",
+      "subfield": "Computational Engineering and Science",
+      "generalized_path": "Computer Science/Computational Engineering and Science",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-cg_info.info-cg",
+      "hal_code": "info.info-cg",
+      "hal_label": "Informatique [cs]/G\u00e9om\u00e9trie algorithmique [cs.CG]",
+      "domain": "Computer Science",
+      "subfield": "Computational Geometry",
+      "generalized_path": "Computer Science/Computational Geometry",
+      "pdf_count": 7,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-cl_info.info-cl",
+      "hal_code": "info.info-cl",
+      "hal_label": "Informatique [cs]/Informatique et langage [cs.CL]",
+      "domain": "Computer Science",
+      "subfield": "Computation and Language",
+      "generalized_path": "Computer Science/Computation and Language",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-cr_info.info-cr",
+      "hal_code": "info.info-cr",
+      "hal_label": "Informatique [cs]/Cryptographie et s\u00e9curit\u00e9 [cs.CR]",
+      "domain": "Computer Science",
+      "subfield": "Cryptography and Security",
+      "generalized_path": "Computer Science/Cryptography and Security",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-cv_info.info-cv",
+      "hal_code": "info.info-cv",
+      "hal_label": "Informatique [cs]/Vision par ordinateur et reconnaissance de formes [cs.CV]",
+      "domain": "Computer Science",
+      "subfield": "Computer Vision and Pattern Recognition",
+      "generalized_path": "Computer Science/Computer Vision and Pattern Recognition",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-cy_info.info-cy",
+      "hal_code": "info.info-cy",
+      "hal_label": "Informatique [cs]/Ordinateur et soci\u00e9t\u00e9 [cs.CY]",
+      "domain": "Computer Science",
+      "subfield": "Computers and Society",
+      "generalized_path": "Computer Science/Computers and Society",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-db_info.info-db",
+      "hal_code": "info.info-db",
+      "hal_label": "Informatique [cs]/Base de donn\u00e9es [cs.DB]",
+      "domain": "Computer Science",
+      "subfield": "Databases",
+      "generalized_path": "Computer Science/Databases",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-dc_info.info-dc",
+      "hal_code": "info.info-dc",
+      "hal_label": "Informatique [cs]/Calcul parall\u00e8le, distribu\u00e9 et partag\u00e9 [cs.DC]",
+      "domain": "Computer Science",
+      "subfield": "Distributed and Parallel Computing",
+      "generalized_path": "Computer Science/Distributed and Parallel Computing",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-dl_info.info-dl",
+      "hal_code": "info.info-dl",
+      "hal_label": "Informatique [cs]/Biblioth\u00e8que \u00e9lectronique [cs.DL]",
+      "domain": "Computer Science",
+      "subfield": "Digital Libraries",
+      "generalized_path": "Computer Science/Digital Libraries",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-dm_info.info-dm",
+      "hal_code": "info.info-dm",
+      "hal_label": "Informatique [cs]/Math\u00e9matique discr\u00e8te [cs.DM]",
+      "domain": "Computer Science",
+      "subfield": "Discrete Mathematics",
+      "generalized_path": "Computer Science/Discrete Mathematics",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ds_info.info-ds",
+      "hal_code": "info.info-ds",
+      "hal_label": "Informatique [cs]/Algorithme et structure de donn\u00e9es [cs.DS]",
+      "domain": "Computer Science",
+      "subfield": "Data Structures and Algorithms",
+      "generalized_path": "Computer Science/Data Structures and Algorithms",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-es_info.info-es",
+      "hal_code": "info.info-es",
+      "hal_label": "Informatique [cs]/Syst\u00e8mes embarqu\u00e9s",
+      "domain": "Computer Science",
+      "subfield": "Embedded Systems",
+      "generalized_path": "Computer Science/Embedded Systems",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-et_info.info-et",
+      "hal_code": "info.info-et",
+      "hal_label": "Informatique [cs]/Technologies \u00c9mergeantes [cs.ET]",
+      "domain": "Computer Science",
+      "subfield": "Emerging Technologies",
+      "generalized_path": "Computer Science/Emerging Technologies",
+      "pdf_count": 16,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-fl_info.info-fl",
+      "hal_code": "info.info-fl",
+      "hal_label": "Informatique [cs]/Th\u00e9orie et langage formel [cs.FL]",
+      "domain": "Computer Science",
+      "subfield": "Formal Languages and Automata Theory",
+      "generalized_path": "Computer Science/Formal Languages and Automata Theory",
+      "pdf_count": 12,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-gl_info.info-gl",
+      "hal_code": "info.info-gl",
+      "hal_label": "Informatique [cs]/Litt\u00e9rature g\u00e9n\u00e9rale [cs.GL]",
+      "domain": "Computer Science",
+      "subfield": "General Literature",
+      "generalized_path": "Computer Science/General Literature",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-gr_info.info-gr",
+      "hal_code": "info.info-gr",
+      "hal_label": "Informatique [cs]/Synth\u00e8se d'image et r\u00e9alit\u00e9 virtuelle [cs.GR]",
+      "domain": "Computer Science",
+      "subfield": "Computer Graphics",
+      "generalized_path": "Computer Science/Computer Graphics",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-gt_info.info-gt",
+      "hal_code": "info.info-gt",
+      "hal_label": "Informatique [cs]/Informatique et th\u00e9orie des jeux [cs.GT]",
+      "domain": "Computer Science",
+      "subfield": "Computer Science and Game Theory",
+      "generalized_path": "Computer Science/Computer Science and Game Theory",
+      "pdf_count": 13,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-hc_info.info-hc",
+      "hal_code": "info.info-hc",
+      "hal_label": "Informatique [cs]/Interface homme-machine [cs.HC]",
+      "domain": "Computer Science",
+      "subfield": "Human-Computer Interaction",
+      "generalized_path": "Computer Science/Human-Computer Interaction",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ia_info.info-ia",
+      "hal_code": "info.info-ia",
+      "hal_label": "Informatique [cs]/Ing\u00e9nierie assist\u00e9e par ordinateur",
+      "domain": "Computer Science",
+      "subfield": "Computer-Aided Engineering",
+      "generalized_path": "Computer Science/Computer-Aided Engineering",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-im_info.info-im",
+      "hal_code": "info.info-im",
+      "hal_label": "Informatique [cs]/Imagerie m\u00e9dicale",
+      "domain": "Computer Science",
+      "subfield": "Medical Imaging",
+      "generalized_path": "Computer Science/Medical Imaging",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ir_info.info-ir",
+      "hal_code": "info.info-ir",
+      "hal_label": "Informatique [cs]/Recherche d'information [cs.IR]",
+      "domain": "Computer Science",
+      "subfield": "Information Retrieval",
+      "generalized_path": "Computer Science/Information Retrieval",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-it_info.info-it",
+      "hal_code": "info.info-it",
+      "hal_label": "Informatique [cs]/Th\u00e9orie de l'information [cs.IT]",
+      "domain": "Computer Science",
+      "subfield": "Information Theory",
+      "generalized_path": "Computer Science/Information Theory",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-iu_info.info-iu",
+      "hal_code": "info.info-iu",
+      "hal_label": "Informatique [cs]/Informatique ubiquitaire",
+      "domain": "Computer Science",
+      "subfield": "Ubiquitous Computing",
+      "generalized_path": "Computer Science/Ubiquitous Computing",
+      "pdf_count": 17,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-lg_info.info-lg",
+      "hal_code": "info.info-lg",
+      "hal_label": "Informatique [cs]/Apprentissage [cs.LG]",
+      "domain": "Computer Science",
+      "subfield": "Machine Learning",
+      "generalized_path": "Computer Science/Machine Learning",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-lo_info.info-lo",
+      "hal_code": "info.info-lo",
+      "hal_label": "Informatique [cs]/Logique en informatique [cs.LO]",
+      "domain": "Computer Science",
+      "subfield": "Logic in Computer Science",
+      "generalized_path": "Computer Science/Logic in Computer Science",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ma_info.info-ma",
+      "hal_code": "info.info-ma",
+      "hal_label": "Informatique [cs]/Syst\u00e8me multi-agents [cs.MA]",
+      "domain": "Computer Science",
+      "subfield": "Multiagent Systems",
+      "generalized_path": "Computer Science/Multiagent Systems",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-mc_info.info-mc",
+      "hal_code": "info.info-mc",
+      "hal_label": "Informatique [cs]/Informatique mobile",
+      "domain": "Computer Science",
+      "subfield": "Mobile Computing",
+      "generalized_path": "Computer Science/Mobile Computing",
+      "pdf_count": 11,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-mm_info.info-mm",
+      "hal_code": "info.info-mm",
+      "hal_label": "Informatique [cs]/Multim\u00e9dia [cs.MM]",
+      "domain": "Computer Science",
+      "subfield": "Multimedia",
+      "generalized_path": "Computer Science/Multimedia",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-mo_info.info-mo",
+      "hal_code": "info.info-mo",
+      "hal_label": "Informatique [cs]/Mod\u00e9lisation et simulation",
+      "domain": "Computer Science",
+      "subfield": "Modeling and Simulation",
+      "generalized_path": "Computer Science/Modeling and Simulation",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ms_info.info-ms",
+      "hal_code": "info.info-ms",
+      "hal_label": "Informatique [cs]/Logiciel math\u00e9matique [cs.MS]",
+      "domain": "Computer Science",
+      "subfield": "Mathematical Software",
+      "generalized_path": "Computer Science/Mathematical Software",
+      "pdf_count": 6,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-na_info.info-na",
+      "hal_code": "info.info-na",
+      "hal_label": "Informatique [cs]/Analyse num\u00e9rique [cs.NA]",
+      "domain": "Computer Science",
+      "subfield": "Numerical Analysis",
+      "generalized_path": "Computer Science/Numerical Analysis",
+      "pdf_count": 9,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ne_info.info-ne",
+      "hal_code": "info.info-ne",
+      "hal_label": "Informatique [cs]/R\u00e9seau de neurones [cs.NE]",
+      "domain": "Computer Science",
+      "subfield": "Neural and Evolutionary Computing",
+      "generalized_path": "Computer Science/Neural and Evolutionary Computing",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ni_info.info-ni",
+      "hal_code": "info.info-ni",
+      "hal_label": "Informatique [cs]/R\u00e9seaux et t\u00e9l\u00e9communications [cs.NI]",
+      "domain": "Computer Science",
+      "subfield": "Networking and Internet Architecture",
+      "generalized_path": "Computer Science/Networking and Internet Architecture",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-oh_info.info-oh",
+      "hal_code": "info.info-oh",
+      "hal_label": "Informatique [cs]/Autre [cs.OH]",
+      "domain": "Computer Science",
+      "subfield": "Other Computer Science",
+      "generalized_path": "Computer Science/Other Computer Science",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-os_info.info-os",
+      "hal_code": "info.info-os",
+      "hal_label": "Informatique [cs]/Syst\u00e8me d'exploitation [cs.OS]",
+      "domain": "Computer Science",
+      "subfield": "Operating Systems",
+      "generalized_path": "Computer Science/Operating Systems",
+      "pdf_count": 17,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-pf_info.info-pf",
+      "hal_code": "info.info-pf",
+      "hal_label": "Informatique [cs]/Performance et fiabilit\u00e9 [cs.PF]",
+      "domain": "Computer Science",
+      "subfield": "Performance and Reliability",
+      "generalized_path": "Computer Science/Performance and Reliability",
+      "pdf_count": 11,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-pl_info.info-pl",
+      "hal_code": "info.info-pl",
+      "hal_label": "Informatique [cs]/Langage de programmation [cs.PL]",
+      "domain": "Computer Science",
+      "subfield": "Programming Languages",
+      "generalized_path": "Computer Science/Programming Languages",
+      "pdf_count": 19,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-rb_info.info-rb",
+      "hal_code": "info.info-rb",
+      "hal_label": "Informatique [cs]/Robotique [cs.RO]",
+      "domain": "Computer Science",
+      "subfield": "Robotics",
+      "generalized_path": "Computer Science/Robotics",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ro_info.info-ro",
+      "hal_code": "info.info-ro",
+      "hal_label": "Informatique [cs]/Recherche op\u00e9rationnelle [cs.RO]",
+      "domain": "Computer Science",
+      "subfield": "Operations Research",
+      "generalized_path": "Computer Science/Operations Research",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-sc_info.info-sc",
+      "hal_code": "info.info-sc",
+      "hal_label": "Informatique [cs]/Calcul formel [cs.SC]",
+      "domain": "Computer Science",
+      "subfield": "Symbolic Computation",
+      "generalized_path": "Computer Science/Symbolic Computation",
+      "pdf_count": 10,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-sd_info.info-sd",
+      "hal_code": "info.info-sd",
+      "hal_label": "Informatique [cs]/Son [cs.SD]",
+      "domain": "Computer Science",
+      "subfield": "Sound Processing",
+      "generalized_path": "Computer Science/Sound Processing",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-se_info.info-se",
+      "hal_code": "info.info-se",
+      "hal_label": "Informatique [cs]/G\u00e9nie logiciel [cs.SE]",
+      "domain": "Computer Science",
+      "subfield": "Software Engineering",
+      "generalized_path": "Computer Science/Software Engineering",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-si_info.info-si",
+      "hal_code": "info.info-si",
+      "hal_label": "Informatique [cs]/R\u00e9seaux sociaux et d'information [cs.SI]",
+      "domain": "Computer Science",
+      "subfield": "Social and Information Networks",
+      "generalized_path": "Computer Science/Social and Information Networks",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-sy_info.info-sy",
+      "hal_code": "info.info-sy",
+      "hal_label": "Informatique [cs]/Syst\u00e8mes et contr\u00f4le [cs.SY]",
+      "domain": "Computer Science",
+      "subfield": "Systems and Control",
+      "generalized_path": "Computer Science/Systems and Control",
+      "pdf_count": 12,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ti_info.info-ti",
+      "hal_code": "info.info-ti",
+      "hal_label": "Informatique [cs]/Traitement des images [eess.IV]",
+      "domain": "Computer Science",
+      "subfield": "Image Processing",
+      "generalized_path": "Computer Science/Image Processing",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-ts_info.info-ts",
+      "hal_code": "info.info-ts",
+      "hal_label": "Informatique [cs]/Traitement du signal et de l'image [eess.SP]",
+      "domain": "Computer Science",
+      "subfield": "Signal and Image Processing",
+      "generalized_path": "Computer Science/Signal and Image Processing",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-tt_info.info-tt",
+      "hal_code": "info.info-tt",
+      "hal_label": "Informatique [cs]/Traitement du texte et du document",
+      "domain": "Computer Science",
+      "subfield": "Text and Document Processing",
+      "generalized_path": "Computer Science/Text and Document Processing",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.info_Computer Science/1.info.info-wb_info.info-wb",
+      "hal_code": "info.info-wb",
+      "hal_label": "Informatique [cs]/Web",
+      "domain": "Computer Science",
+      "subfield": "Web",
+      "generalized_path": "Computer Science/Web",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.appl_math.appl",
+      "hal_code": "math.appl",
+      "hal_label": "Math\u00e9matiques [math]/Math\u00e9matiques appliqu\u00e9es",
+      "domain": "Mathematics",
+      "subfield": "Applied Mathematics",
+      "generalized_path": "Mathematics/Applied Mathematics",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-ac_math.math-ac",
+      "hal_code": "math.math-ac",
+      "hal_label": "Math\u00e9matiques [math]/Alg\u00e8bre commutative [math.AC]",
+      "domain": "Mathematics",
+      "subfield": "Commutative Algebra",
+      "generalized_path": "Mathematics/Commutative Algebra",
+      "pdf_count": 14,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-ag_math.math-ag",
+      "hal_code": "math.math-ag",
+      "hal_label": "Math\u00e9matiques [math]/G\u00e9om\u00e9trie alg\u00e9brique [math.AG]",
+      "domain": "Mathematics",
+      "subfield": "Algebraic Geometry",
+      "generalized_path": "Mathematics/Algebraic Geometry",
+      "pdf_count": 93,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-ap_math.math-ap",
+      "hal_code": "math.math-ap",
+      "hal_label": "Math\u00e9matiques [math]/Equations aux d\u00e9riv\u00e9es partielles [math.AP]",
+      "domain": "Mathematics",
+      "subfield": "Partial Differential Equations",
+      "generalized_path": "Mathematics/Partial Differential Equations",
+      "pdf_count": 48,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-at_math.math-at",
+      "hal_code": "math.math-at",
+      "hal_label": "Math\u00e9matiques [math]/Topologie alg\u00e9brique [math.AT]",
+      "domain": "Mathematics",
+      "subfield": "Algebraic Topology",
+      "generalized_path": "Mathematics/Algebraic Topology",
+      "pdf_count": 10,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-ca_math.math-ca",
+      "hal_code": "math.math-ca",
+      "hal_label": "Math\u00e9matiques [math]/Analyse classique [math.CA]",
+      "domain": "Mathematics",
+      "subfield": "Classical Analysis",
+      "generalized_path": "Mathematics/Classical Analysis",
+      "pdf_count": 17,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-co_math.math-co",
+      "hal_code": "math.math-co",
+      "hal_label": "Math\u00e9matiques [math]/Combinatoire [math.CO]",
+      "domain": "Mathematics",
+      "subfield": "Combinatorics",
+      "generalized_path": "Mathematics/Combinatorics",
+      "pdf_count": 27,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-ct_math.math-ct",
+      "hal_code": "math.math-ct",
+      "hal_label": "Math\u00e9matiques [math]/Cat\u00e9gories et ensembles [math.CT]",
+      "domain": "Mathematics",
+      "subfield": "Category Theory",
+      "generalized_path": "Mathematics/Category Theory",
+      "pdf_count": 14,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-cv_math.math-cv",
+      "hal_code": "math.math-cv",
+      "hal_label": "Math\u00e9matiques [math]/Variables complexes [math.CV]",
+      "domain": "Mathematics",
+      "subfield": "Complex Variables",
+      "generalized_path": "Mathematics/Complex Variables",
+      "pdf_count": 19,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-dg_math.math-dg",
+      "hal_code": "math.math-dg",
+      "hal_label": "Math\u00e9matiques [math]/G\u00e9om\u00e9trie diff\u00e9rentielle [math.DG]",
+      "domain": "Mathematics",
+      "subfield": "Differential Geometry",
+      "generalized_path": "Mathematics/Differential Geometry",
+      "pdf_count": 44,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-ds_math.math-ds",
+      "hal_code": "math.math-ds",
+      "hal_label": "Math\u00e9matiques [math]/Syst\u00e8mes dynamiques [math.DS]",
+      "domain": "Mathematics",
+      "subfield": "Dynamical Systems",
+      "generalized_path": "Mathematics/Dynamical Systems",
+      "pdf_count": 37,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-fa_math.math-fa",
+      "hal_code": "math.math-fa",
+      "hal_label": "Math\u00e9matiques [math]/Analyse fonctionnelle [math.FA]",
+      "domain": "Mathematics",
+      "subfield": "Functional Analysis",
+      "generalized_path": "Mathematics/Functional Analysis",
+      "pdf_count": 18,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-gm_math.math-gm",
+      "hal_code": "math.math-gm",
+      "hal_label": "Math\u00e9matiques [math]/Math\u00e9matiques g\u00e9n\u00e9rales [math.GM]",
+      "domain": "Mathematics",
+      "subfield": "General Mathematics",
+      "generalized_path": "Mathematics/General Mathematics",
+      "pdf_count": 57,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-gn_math.math-gn",
+      "hal_code": "math.math-gn",
+      "hal_label": "Math\u00e9matiques [math]/Topologie g\u00e9n\u00e9rale [math.GN]",
+      "domain": "Mathematics",
+      "subfield": "General Topology",
+      "generalized_path": "Mathematics/General Topology",
+      "pdf_count": 9,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-gr_math.math-gr",
+      "hal_code": "math.math-gr",
+      "hal_label": "Math\u00e9matiques [math]/Th\u00e9orie des groupes [math.GR]",
+      "domain": "Mathematics",
+      "subfield": "Group Theory",
+      "generalized_path": "Mathematics/Group Theory",
+      "pdf_count": 24,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-gt_math.math-gt",
+      "hal_code": "math.math-gt",
+      "hal_label": "Math\u00e9matiques [math]/Topologie g\u00e9om\u00e9trique [math.GT]",
+      "domain": "Mathematics",
+      "subfield": "Geometric Topology",
+      "generalized_path": "Mathematics/Geometric Topology",
+      "pdf_count": 23,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-ho_math.math-ho",
+      "hal_code": "math.math-ho",
+      "hal_label": "Math\u00e9matiques [math]/Histoire et perspectives sur les math\u00e9matiques [math.HO]",
+      "domain": "Mathematics",
+      "subfield": "History and Overview",
+      "generalized_path": "Mathematics/History and Overview",
+      "pdf_count": 92,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-it_math.math-it",
+      "hal_code": "math.math-it",
+      "hal_label": "Math\u00e9matiques [math]/Th\u00e9orie de l'information et codage [math.IT]",
+      "domain": "Mathematics",
+      "subfield": "Information Theory and Coding",
+      "generalized_path": "Mathematics/Information Theory and Coding",
+      "pdf_count": 4,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-kt_math.math-kt",
+      "hal_code": "math.math-kt",
+      "hal_label": "Math\u00e9matiques [math]/K-th\u00e9orie et homologie [math.KT]",
+      "domain": "Mathematics",
+      "subfield": "K-Theory and Homology",
+      "generalized_path": "Mathematics/K-Theory and Homology",
+      "pdf_count": 10,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-lo_math.math-lo",
+      "hal_code": "math.math-lo",
+      "hal_label": "Math\u00e9matiques [math]/Logique [math.LO]",
+      "domain": "Mathematics",
+      "subfield": "Logic",
+      "generalized_path": "Mathematics/Logic",
+      "pdf_count": 34,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-mg_math.math-mg",
+      "hal_code": "math.math-mg",
+      "hal_label": "Math\u00e9matiques [math]/G\u00e9om\u00e9trie m\u00e9trique [math.MG]",
+      "domain": "Mathematics",
+      "subfield": "Metric Geometry",
+      "generalized_path": "Mathematics/Metric Geometry",
+      "pdf_count": 21,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-mp_math.math-mp",
+      "hal_code": "math.math-mp",
+      "hal_label": "Math\u00e9matiques [math]/Physique math\u00e9matique [math-ph]",
+      "domain": "Mathematics",
+      "subfield": "Mathematical Physics",
+      "generalized_path": "Mathematics/Mathematical Physics",
+      "pdf_count": 14,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-na_math.math-na",
+      "hal_code": "math.math-na",
+      "hal_label": "Math\u00e9matiques [math]/Analyse num\u00e9rique [math.NA]",
+      "domain": "Mathematics",
+      "subfield": "Numerical Analysis",
+      "generalized_path": "Mathematics/Numerical Analysis",
+      "pdf_count": 24,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-nt_math.math-nt",
+      "hal_code": "math.math-nt",
+      "hal_label": "Math\u00e9matiques [math]/Th\u00e9orie des nombres [math.NT]",
+      "domain": "Mathematics",
+      "subfield": "Number Theory",
+      "generalized_path": "Mathematics/Number Theory",
+      "pdf_count": 93,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-oa_math.math-oa",
+      "hal_code": "math.math-oa",
+      "hal_label": "Math\u00e9matiques [math]/Alg\u00e8bres d'op\u00e9rateurs [math.OA]",
+      "domain": "Mathematics",
+      "subfield": "Operator Algebras",
+      "generalized_path": "Mathematics/Operator Algebras",
+      "pdf_count": 7,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-oc_math.math-oc",
+      "hal_code": "math.math-oc",
+      "hal_label": "Math\u00e9matiques [math]/Optimisation et contr\u00f4le [math.OC]",
+      "domain": "Mathematics",
+      "subfield": "Optimization and Control",
+      "generalized_path": "Mathematics/Optimization and Control",
+      "pdf_count": 25,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-pr_math.math-pr",
+      "hal_code": "math.math-pr",
+      "hal_label": "Math\u00e9matiques [math]/Probabilit\u00e9s [math.PR]",
+      "domain": "Mathematics",
+      "subfield": "Probability",
+      "generalized_path": "Mathematics/Probability",
+      "pdf_count": 51,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-qa_math.math-qa",
+      "hal_code": "math.math-qa",
+      "hal_label": "Math\u00e9matiques [math]/Alg\u00e8bres quantiques [math.QA]",
+      "domain": "Mathematics",
+      "subfield": "Quantum Algebra",
+      "generalized_path": "Mathematics/Quantum Algebra",
+      "pdf_count": 14,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-ra_math.math-ra",
+      "hal_code": "math.math-ra",
+      "hal_label": "Math\u00e9matiques [math]/Anneaux et alg\u00e8bres [math.RA]",
+      "domain": "Mathematics",
+      "subfield": "Rings and Algebras",
+      "generalized_path": "Mathematics/Rings and Algebras",
+      "pdf_count": 11,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-rt_math.math-rt",
+      "hal_code": "math.math-rt",
+      "hal_label": "Math\u00e9matiques [math]/Th\u00e9orie des repr\u00e9sentations [math.RT]",
+      "domain": "Mathematics",
+      "subfield": "Representation Theory",
+      "generalized_path": "Mathematics/Representation Theory",
+      "pdf_count": 33,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-sg_math.math-sg",
+      "hal_code": "math.math-sg",
+      "hal_label": "Math\u00e9matiques [math]/G\u00e9om\u00e9trie symplectique [math.SG]",
+      "domain": "Mathematics",
+      "subfield": "Symplectic Geometry",
+      "generalized_path": "Mathematics/Symplectic Geometry",
+      "pdf_count": 6,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-sp_math.math-sp",
+      "hal_code": "math.math-sp",
+      "hal_label": "Math\u00e9matiques [math]/Th\u00e9orie spectrale [math.SP]",
+      "domain": "Mathematics",
+      "subfield": "Spectral Theory",
+      "generalized_path": "Mathematics/Spectral Theory",
+      "pdf_count": 14,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.math_Mathematics/1.math.math-st_math.math-st",
+      "hal_code": "math.math-st",
+      "hal_label": "Math\u00e9matiques [math]/Statistiques [math.ST]",
+      "domain": "Mathematics",
+      "subfield": "Statistics",
+      "generalized_path": "Mathematics/Statistics",
+      "pdf_count": 93,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.astr_phys.astr",
+      "hal_code": "phys.astr",
+      "hal_label": "Physique [physics]/Astrophysique [astro-ph]",
+      "domain": "Physics",
+      "subfield": "Astrophysics",
+      "generalized_path": "Physics/Astrophysics (phys.astr)",
+      "pdf_count": 27,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.cond_phys.cond",
+      "hal_code": "phys.cond",
+      "hal_label": "Physique [physics]/Mati\u00e8re Condens\u00e9e [cond-mat]",
+      "domain": "Physics",
+      "subfield": "Condensed Matter Physics",
+      "generalized_path": "Physics/Condensed Matter Physics",
+      "pdf_count": 116,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.grqc_phys.grqc",
+      "hal_code": "phys.grqc",
+      "hal_label": "Physique [physics]/Relativit\u00e9 G\u00e9n\u00e9rale et Cosmologie Quantique [gr-qc]",
+      "domain": "Physics",
+      "subfield": "General Relativity and Quantum Cosmology",
+      "generalized_path": "Physics/General Relativity and Quantum Cosmology",
+      "pdf_count": 6,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.hexp_phys.hexp",
+      "hal_code": "phys.hexp",
+      "hal_label": "Physique [physics]/Physique des Hautes Energies - Exp\u00e9rience [hep-ex]",
+      "domain": "Physics",
+      "subfield": "High Energy Physics - Experiment",
+      "generalized_path": "Physics/High Energy Physics - Experiment",
+      "pdf_count": 3,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.hist_phys.hist",
+      "hal_code": "phys.hist",
+      "hal_label": "Physique [physics]/Articles anciens",
+      "domain": "Physics",
+      "subfield": "History of Physics",
+      "generalized_path": "Physics/History of Physics",
+      "pdf_count": 242,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.hphe_phys.hphe",
+      "hal_code": "phys.hphe",
+      "hal_label": "Physique [physics]/Physique des Hautes Energies - Ph\u00e9nom\u00e9nologie [hep-ph]",
+      "domain": "Physics",
+      "subfield": "High Energy Physics - Phenomenology",
+      "generalized_path": "Physics/High Energy Physics - Phenomenology",
+      "pdf_count": 2,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.hthe_phys.hthe",
+      "hal_code": "phys.hthe",
+      "hal_label": "Physique [physics]/Physique des Hautes Energies - Th\u00e9orie [hep-th]",
+      "domain": "Physics",
+      "subfield": "High Energy Physics - Theory",
+      "generalized_path": "Physics/High Energy Physics - Theory",
+      "pdf_count": 1,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.meca_phys.meca",
+      "hal_code": "phys.meca",
+      "hal_label": "Physique [physics]/M\u00e9canique [physics]",
+      "domain": "Physics",
+      "subfield": "Mechanics",
+      "generalized_path": "Physics/Mechanics",
+      "pdf_count": 242,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.mphy_phys.mphy",
+      "hal_code": "phys.mphy",
+      "hal_label": "Physique [physics]/Physique math\u00e9matique [math-ph]",
+      "domain": "Physics",
+      "subfield": "Mathematical Physics",
+      "generalized_path": "Physics/Mathematical Physics",
+      "pdf_count": 3,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.nexp_phys.nexp",
+      "hal_code": "phys.nexp",
+      "hal_label": "Physique [physics]/Physique Nucl\u00e9aire Exp\u00e9rimentale [nucl-ex]",
+      "domain": "Physics",
+      "subfield": "Nuclear Physics - Experiment",
+      "generalized_path": "Physics/Nuclear Physics - Experiment",
+      "pdf_count": 78,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.nucl_phys.nucl",
+      "hal_code": "phys.nucl",
+      "hal_label": "Physique [physics]/Physique Nucl\u00e9aire Th\u00e9orique [nucl-th]",
+      "domain": "Physics",
+      "subfield": "Nuclear Physics - Theory",
+      "generalized_path": "Physics/Nuclear Physics - Theory",
+      "pdf_count": 18,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.phys_phys.phys",
+      "hal_code": "phys.phys",
+      "hal_label": "Physique [physics]/Physique [physics]",
+      "domain": "Physics",
+      "subfield": "General Physics",
+      "generalized_path": "Physics/General Physics",
+      "pdf_count": 242,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.phys_Physics/1.phys.qphy_phys.qphy",
+      "hal_code": "phys.qphy",
+      "hal_label": "Physique [physics]/Physique Quantique [quant-ph]",
+      "domain": "Physics",
+      "subfield": "Quantum Physics",
+      "generalized_path": "Physics/Quantum Physics",
+      "pdf_count": 20,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sde_Environmental Sciences/1.sde.be_sde.be",
+      "hal_code": "sde.be",
+      "hal_label": "Sciences de l'environnement/Biodiversit\u00e9 et Ecologie",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Biodiversity and Ecology",
+      "generalized_path": "Earth and Environmental Sciences/Biodiversity and Ecology",
+      "pdf_count": 227,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sde_Environmental Sciences/1.sde.dev-dur_sde.dev-dur",
+      "hal_code": "sde.dev-dur",
+      "hal_label": "Sciences de l'environnement/D\u00e9veloppement durable",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Sustainable Development",
+      "generalized_path": "Earth and Environmental Sciences/Sustainable Development",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sde_Environmental Sciences/1.sde.es_sde.es",
+      "hal_code": "sde.es",
+      "hal_label": "Sciences de l'environnement/Environnement et Soci\u00e9t\u00e9",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Environment and Society",
+      "generalized_path": "Earth and Environmental Sciences/Environment and Society",
+      "pdf_count": 227,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sde_Environmental Sciences/1.sde.ie_sde.ie",
+      "hal_code": "sde.ie",
+      "hal_label": "Sciences de l'environnement/Ing\u00e9nierie de l'environnement",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Environmental Engineering",
+      "generalized_path": "Earth and Environmental Sciences/Environmental Engineering",
+      "pdf_count": 228,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sde_Environmental Sciences/1.sde.mcg_sde.mcg",
+      "hal_code": "sde.mcg",
+      "hal_label": "Sciences de l'environnement/Milieux et Changements globaux",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Global Change and Environment",
+      "generalized_path": "Earth and Environmental Sciences/Global Change and Environment",
+      "pdf_count": 314,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sde_Environmental Sciences/1.sde.plan_sde.plan",
+      "hal_code": "sde.plan",
+      "hal_label": "Sciences de l'environnement/Planification environnementale",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Environmental Planning",
+      "generalized_path": "Earth and Environmental Sciences/Environmental Planning",
+      "pdf_count": 3,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sde_Environmental Sciences/1.sde.plt_sde.plt",
+      "hal_code": "sde.plt",
+      "hal_label": "Sciences de l'environnement/Politique environnementale",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Environmental Policy",
+      "generalized_path": "Earth and Environmental Sciences/Environmental Policy",
+      "pdf_count": 1,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdu_Earth and Space Sciences/1.sdu.astr_sdu.astr",
+      "hal_code": "sdu.astr",
+      "hal_label": "Plan\u00e8te et Univers [physics]/Astrophysique [astro-ph]",
+      "domain": "Physics",
+      "subfield": "Astrophysics",
+      "generalized_path": "Physics/Astrophysics (sdu.astr)",
+      "pdf_count": 26,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdu_Earth and Space Sciences/1.sdu.envi_sdu.envi",
+      "hal_code": "sdu.envi",
+      "hal_label": "Plan\u00e8te et Univers [physics]/Interfaces continentales, environnement",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Continental Interfaces and Environment",
+      "generalized_path": "Earth and Environmental Sciences/Continental Interfaces and Environment",
+      "pdf_count": 122,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdu_Earth and Space Sciences/1.sdu.ocean_sdu.ocean",
+      "hal_code": "sdu.ocean",
+      "hal_label": "Plan\u00e8te et Univers [physics]/Oc\u00e9an, Atmosph\u00e8re",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Ocean and Atmosphere",
+      "generalized_path": "Earth and Environmental Sciences/Ocean and Atmosphere",
+      "pdf_count": 198,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdu_Earth and Space Sciences/1.sdu.other_sdu.other",
+      "hal_code": "sdu.other",
+      "hal_label": "Plan\u00e8te et Univers [physics]/Autre",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Other Earth Sciences",
+      "generalized_path": "Earth and Environmental Sciences/Other Earth Sciences",
+      "pdf_count": 3,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdu_Earth and Space Sciences/1.sdu.stu_sdu.stu",
+      "hal_code": "sdu.stu",
+      "hal_label": "Plan\u00e8te et Univers [physics]/Sciences de la Terre",
+      "domain": "Earth and Environmental Sciences",
+      "subfield": "Earth Sciences",
+      "generalized_path": "Earth and Environmental Sciences/Earth Sciences",
+      "pdf_count": 651,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.aen_sdv.aen",
+      "hal_code": "sdv.aen",
+      "hal_label": "Sciences du Vivant [q-bio]/Alimentation et Nutrition",
+      "domain": "Life Sciences",
+      "subfield": "Food and Nutrition",
+      "generalized_path": "Life Sciences/Food and Nutrition",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.ba_sdv.ba",
+      "hal_code": "sdv.ba",
+      "hal_label": "Sciences du Vivant [q-bio]/Biologie animale",
+      "domain": "Life Sciences",
+      "subfield": "Animal Biology",
+      "generalized_path": "Life Sciences/Animal Biology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.bbm_sdv.bbm",
+      "hal_code": "sdv.bbm",
+      "hal_label": "Sciences du Vivant [q-bio]/Biochimie, Biologie Mol\u00e9culaire",
+      "domain": "Life Sciences",
+      "subfield": "Biochemistry and Molecular Biology",
+      "generalized_path": "Life Sciences/Biochemistry and Molecular Biology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.bc_sdv.bc",
+      "hal_code": "sdv.bc",
+      "hal_label": "Sciences du Vivant [q-bio]/Biologie cellulaire",
+      "domain": "Life Sciences",
+      "subfield": "Cell Biology",
+      "generalized_path": "Life Sciences/Cell Biology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.bdd_sdv.bdd",
+      "hal_code": "sdv.bdd",
+      "hal_label": "Sciences du Vivant [q-bio]/Biologie du d\u00e9veloppement",
+      "domain": "Life Sciences",
+      "subfield": "Developmental Biology",
+      "generalized_path": "Life Sciences/Developmental Biology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.bdlr_sdv.bdlr",
+      "hal_code": "sdv.bdlr",
+      "hal_label": "Sciences du Vivant [q-bio]/Biologie de la reproduction",
+      "domain": "Life Sciences",
+      "subfield": "Reproductive Biology",
+      "generalized_path": "Life Sciences/Reproductive Biology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.bibs_sdv.bibs",
+      "hal_code": "sdv.bibs",
+      "hal_label": "Sciences du Vivant [q-bio]/Bio-Informatique, Biologie Syst\u00e9mique [q-bio.QM]",
+      "domain": "Life Sciences",
+      "subfield": "Bioinformatics and Systems Biology",
+      "generalized_path": "Life Sciences/Bioinformatics and Systems Biology",
+      "pdf_count": 6,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.bid_sdv.bid",
+      "hal_code": "sdv.bid",
+      "hal_label": "Sciences du Vivant [q-bio]/Biodiversit\u00e9",
+      "domain": "Life Sciences",
+      "subfield": "Biodiversity",
+      "generalized_path": "Life Sciences/Biodiversity",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.bio_sdv.bio",
+      "hal_code": "sdv.bio",
+      "hal_label": "Sciences du Vivant [q-bio]/Biotechnologies",
+      "domain": "Life Sciences",
+      "subfield": "Biotechnology",
+      "generalized_path": "Life Sciences/Biotechnology",
+      "pdf_count": 33,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.bv_sdv.bv",
+      "hal_code": "sdv.bv",
+      "hal_label": "Sciences du Vivant [q-bio]/Biologie v\u00e9g\u00e9tale",
+      "domain": "Life Sciences",
+      "subfield": "Plant Biology",
+      "generalized_path": "Life Sciences/Plant Biology",
+      "pdf_count": 39,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.can_sdv.can",
+      "hal_code": "sdv.can",
+      "hal_label": "Sciences du Vivant [q-bio]/Cancer",
+      "domain": "Life Sciences",
+      "subfield": "Cancer",
+      "generalized_path": "Life Sciences/Cancer",
+      "pdf_count": 39,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.ee_sdv.ee",
+      "hal_code": "sdv.ee",
+      "hal_label": "Sciences du Vivant [q-bio]/Ecologie, Environnement",
+      "domain": "Life Sciences",
+      "subfield": "Ecology and Environment",
+      "generalized_path": "Life Sciences/Ecology and Environment",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.eth_sdv.eth",
+      "hal_code": "sdv.eth",
+      "hal_label": "Sciences du Vivant [q-bio]/Ethique",
+      "domain": "Life Sciences",
+      "subfield": "Ethics",
+      "generalized_path": "Life Sciences/Ethics",
+      "pdf_count": 39,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.gen_sdv.gen",
+      "hal_code": "sdv.gen",
+      "hal_label": "Sciences du Vivant [q-bio]/G\u00e9n\u00e9tique",
+      "domain": "Life Sciences",
+      "subfield": "Genetics",
+      "generalized_path": "Life Sciences/Genetics",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.ib_sdv.ib",
+      "hal_code": "sdv.ib",
+      "hal_label": "Sciences du Vivant [q-bio]/Ing\u00e9nierie biom\u00e9dicale",
+      "domain": "Life Sciences",
+      "subfield": "Biomedical Engineering",
+      "generalized_path": "Life Sciences/Biomedical Engineering",
+      "pdf_count": 51,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.ida_sdv.ida",
+      "hal_code": "sdv.ida",
+      "hal_label": "Sciences du Vivant [q-bio]/Ing\u00e9nierie des aliments",
+      "domain": "Life Sciences",
+      "subfield": "Food Engineering",
+      "generalized_path": "Life Sciences/Food Engineering",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.imm_sdv.imm",
+      "hal_code": "sdv.imm",
+      "hal_label": "Sciences du Vivant [q-bio]/Immunologie",
+      "domain": "Life Sciences",
+      "subfield": "Immunology",
+      "generalized_path": "Life Sciences/Immunology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.mhep_sdv.mhep",
+      "hal_code": "sdv.mhep",
+      "hal_label": "Sciences du Vivant [q-bio]/M\u00e9decine humaine et pathologie",
+      "domain": "Life Sciences",
+      "subfield": "Human Medicine and Pathology",
+      "generalized_path": "Life Sciences/Human Medicine and Pathology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.mp_sdv.mp",
+      "hal_code": "sdv.mp",
+      "hal_label": "Sciences du Vivant [q-bio]/Microbiologie et Parasitologie",
+      "domain": "Life Sciences",
+      "subfield": "Microbiology and Parasitology",
+      "generalized_path": "Life Sciences/Microbiology and Parasitology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.neu_sdv.neu",
+      "hal_code": "sdv.neu",
+      "hal_label": "Sciences du Vivant [q-bio]/Neurosciences [q-bio.NC]",
+      "domain": "Life Sciences",
+      "subfield": "Neuroscience",
+      "generalized_path": "Life Sciences/Neuroscience",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.ot_sdv.ot",
+      "hal_code": "sdv.ot",
+      "hal_label": "Sciences du Vivant [q-bio]/Autre [q-bio.OT]",
+      "domain": "Life Sciences",
+      "subfield": "Other Life Sciences",
+      "generalized_path": "Life Sciences/Other Life Sciences",
+      "pdf_count": 66,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.sa_sdv.sa",
+      "hal_code": "sdv.sa",
+      "hal_label": "Sciences du Vivant [q-bio]/Sciences agricoles",
+      "domain": "Life Sciences",
+      "subfield": "Agricultural Sciences",
+      "generalized_path": "Life Sciences/Agricultural Sciences",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.sp_sdv.sp",
+      "hal_code": "sdv.sp",
+      "hal_label": "Sciences du Vivant [q-bio]/Sciences pharmaceutiques",
+      "domain": "Life Sciences",
+      "subfield": "Pharmaceutical Sciences",
+      "generalized_path": "Life Sciences/Pharmaceutical Sciences",
+      "pdf_count": 80,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.spee_sdv.spee",
+      "hal_code": "sdv.spee",
+      "hal_label": "Sciences du Vivant [q-bio]/Sant\u00e9 publique et \u00e9pid\u00e9miologie",
+      "domain": "Life Sciences",
+      "subfield": "Public Health and Epidemiology",
+      "generalized_path": "Life Sciences/Public Health and Epidemiology",
+      "pdf_count": 38,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.sdv_Life Sciences/1.sdv.tox_sdv.tox",
+      "hal_code": "sdv.tox",
+      "hal_label": "Sciences du Vivant [q-bio]/Toxicologie",
+      "domain": "Life Sciences",
+      "subfield": "Toxicology",
+      "generalized_path": "Life Sciences/Toxicology",
+      "pdf_count": 39,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.acou_spi.acou",
+      "hal_code": "spi.acou",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Acoustique [physics.class-ph]",
+      "domain": "Mechanical Engineering",
+      "subfield": "Acoustics",
+      "generalized_path": "Mechanical Engineering/Acoustics",
+      "pdf_count": 81,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.auto_spi.auto",
+      "hal_code": "spi.auto",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Automatique / Robotique",
+      "domain": "Mechanical Engineering",
+      "subfield": "Automation and Robotics",
+      "generalized_path": "Mechanical Engineering/Automation and Robotics",
+      "pdf_count": 81,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.elec_spi.elec",
+      "hal_code": "spi.elec",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Electromagn\u00e9tisme",
+      "domain": "Electrical and Electronic Engineering",
+      "subfield": "Electromagnetism",
+      "generalized_path": "Electrical and Electronic Engineering/Electromagnetism",
+      "pdf_count": 81,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.energ_spi.energ",
+      "hal_code": "spi.energ",
+      "hal_label": "Sciences de l'ing\u00e9nieur/\u00c9nergie",
+      "domain": "Energy Engineering",
+      "subfield": "Energy",
+      "generalized_path": "Energy Engineering/Energy",
+      "pdf_count": 6,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.fluid_spi.fluid",
+      "hal_code": "spi.fluid",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Milieux fluides et r\u00e9actifs",
+      "domain": "Mechanical Engineering",
+      "subfield": "Fluid and Reactive Media",
+      "generalized_path": "Mechanical Engineering/Fluid and Reactive Media",
+      "pdf_count": 47,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.gciv_spi.gciv",
+      "hal_code": "spi.gciv",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/G\u00e9nie civil",
+      "domain": "Interdisciplinary Domains",
+      "subfield": "Civil Engineering",
+      "generalized_path": "Interdisciplinary Domains/Civil Engineering",
+      "pdf_count": 80,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.gproc_spi.gproc",
+      "hal_code": "spi.gproc",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/G\u00e9nie des proc\u00e9d\u00e9s",
+      "domain": "Chemical Sciences",
+      "subfield": "Process Engineering",
+      "generalized_path": "Chemical Sciences/Process Engineering",
+      "pdf_count": 81,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.mat_spi.mat",
+      "hal_code": "spi.mat",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Mat\u00e9riaux",
+      "domain": "Materials Science",
+      "subfield": "Materials",
+      "generalized_path": "Materials Science/Materials",
+      "pdf_count": 80,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.meca_spi.meca",
+      "hal_code": "spi.meca",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/M\u00e9canique [physics.med-ph]",
+      "domain": "Mechanical Engineering",
+      "subfield": "Mechanics",
+      "generalized_path": "Mechanical Engineering/Mechanics",
+      "pdf_count": 80,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.nano_spi.nano",
+      "hal_code": "spi.nano",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Micro et nanotechnologies/Micro\u00e9lectronique",
+      "domain": "Materials Science",
+      "subfield": "Micro and Nanotechnologies",
+      "generalized_path": "Materials Science/Micro and Nanotechnologies",
+      "pdf_count": 2,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.nrj_spi.nrj",
+      "hal_code": "spi.nrj",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Energie \u00e9lectrique",
+      "domain": "Energy Engineering",
+      "subfield": "Electrical Energy",
+      "generalized_path": "Energy Engineering/Electrical Energy",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.opti_spi.opti",
+      "hal_code": "spi.opti",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Optique / photonique",
+      "domain": "Physics",
+      "subfield": "Optics and Photonics",
+      "generalized_path": "Physics/Optics and Photonics",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.other_spi.other",
+      "hal_code": "spi.other",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Autre",
+      "domain": "Interdisciplinary Domains",
+      "subfield": "Other Engineering Sciences",
+      "generalized_path": "Interdisciplinary Domains/Other Engineering Sciences",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.plasma_spi.plasma",
+      "hal_code": "spi.plasma",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Plasmas",
+      "domain": "Physics",
+      "subfield": "Plasmas",
+      "generalized_path": "Physics/Plasmas",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.signal_spi.signal",
+      "hal_code": "spi.signal",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Traitement du signal et de l'image [eess.SP]",
+      "domain": "Electrical and Electronic Engineering",
+      "subfield": "Signal and Image Processing",
+      "generalized_path": "Electrical and Electronic Engineering/Signal and Image Processing",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.spi_Engineering Sciences/1.spi.tron_spi.tron",
+      "hal_code": "spi.tron",
+      "hal_label": "Sciences de l'ing\u00e9nieur [physics]/Electronique",
+      "domain": "Electrical and Electronic Engineering",
+      "subfield": "Electronics",
+      "generalized_path": "Electrical and Electronic Engineering/Electronics",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.stat_Statistics/1.stat.ap_stat.ap",
+      "hal_code": "stat.ap",
+      "hal_label": "Statistiques [stat]/Applications [stat.AP]",
+      "domain": "Mathematics",
+      "subfield": "Applications of Statistics",
+      "generalized_path": "Mathematics/Applications of Statistics",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.stat_Statistics/1.stat.co_stat.co",
+      "hal_code": "stat.co",
+      "hal_label": "Statistiques [stat]/Calcul [stat.CO]",
+      "domain": "Mathematics",
+      "subfield": "Statistical Computing",
+      "generalized_path": "Mathematics/Statistical Computing",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.stat_Statistics/1.stat.me_stat.me",
+      "hal_code": "stat.me",
+      "hal_label": "Statistiques [stat]/M\u00e9thodologie [stat.ME]",
+      "domain": "Mathematics",
+      "subfield": "Statistical Methodology",
+      "generalized_path": "Mathematics/Statistical Methodology",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.stat_Statistics/1.stat.ml_stat.ml",
+      "hal_code": "stat.ml",
+      "hal_label": "Statistiques [stat]/Machine Learning [stat.ML]",
+      "domain": "Mathematics",
+      "subfield": "Machine Learning (Statistics)",
+      "generalized_path": "Mathematics/Machine Learning (Statistics)",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.stat_Statistics/1.stat.ot_stat.ot",
+      "hal_code": "stat.ot",
+      "hal_label": "Statistiques [stat]/Autres [stat.ML]",
+      "domain": "Mathematics",
+      "subfield": "Other Statistics",
+      "generalized_path": "Mathematics/Other Statistics",
+      "pdf_count": 0,
+      "other_file_count": 0
+    },
+    {
+      "source_dir": "0.stat_Statistics/1.stat.th_stat.th",
+      "hal_code": "stat.th",
+      "hal_label": "Statistiques [stat]/Th\u00e9orie [stat.TH]",
+      "domain": "Mathematics",
+      "subfield": "Statistical Theory",
+      "generalized_path": "Mathematics/Statistical Theory",
+      "pdf_count": 0,
+      "other_file_count": 0
+    }
+  ],
+  "totals": {
+    "source_dirs": 175,
+    "pdf_count": 7327,
+    "other_file_count": 0
+  }
+}
