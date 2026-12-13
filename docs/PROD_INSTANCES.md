@@ -1,9 +1,13 @@
 # Production Instances: hrms-wsl
 
 Reference document for the `quick_pipeline` instances on the production host
-(two Russian pipelines plus the prepared Chinese and French ones). This is the single source of truth for *where each instance
+(two Russian pipelines plus the Chinese papers, French papers, and Chinese
+books ones). This is the single source of truth for *where each instance
 lives and what state it is in*; the root [README](../README.md) describes how
 the pipeline itself works.
+
+Each section carries its own verification date. §6 (`zh_books_pipeline`) was
+added 2026-12-13; the earlier state snapshots are kept as dated records.
 
 **Last verified:** 2026-11-16 ~19:50 (host local time), via read-only SSH
 inspection + read-only PostgreSQL queries. Books state reflects the
@@ -45,8 +49,9 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 |---|---|---|
 | ru_papers_pipeline | `7d33769` (Nov 13 2026 deploy) | `preprocess_translations.py`, `source_gate.py`, `pdf_ingester.py`, `worker_approver.py`, `translate_batch.py` all match `7d33769` |
 | ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`) |
-| zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; branch is **not on `main` yet** |
+| zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; that commit is merged into `main` (ancestor of `6247d2a`) |
 | fr_papers_pipeline | `feat/french-support` @ `3237333` (Dec 11 2026; Round-1 fixes, Round-2 PASS) | `main.py` md5-verified by `deploy.sh`; branch is **not on `main` yet** |
+| zh_books_pipeline | `feat/zh-books-ingestion` on `main` @ `6247d2a` (Dec 13 2026) | `source_gate.py` + `pdf_ingester.py` copied to the instance by hand (not yet through `deploy.sh`); adds the opt-in `source.repeated_glyph_cleanup`. Branch is **not on `main` yet** |
 
 ---
 
@@ -497,7 +502,7 @@ ingest Chinese papers and translate them to Persian.
 | Database | `zh_papers_db` (created Dec 1 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
 | Corpus | `/mnt/c/paper/chinese/downloads` (Chinese + some Japanese journals) in preparation; **currently pointed at `./pdfs` inside the instance for a test/investigation run** (`input_root: ./pdfs`) |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
-| Code | branch `feat/chinese-support` @ `fd29313` (deployed Dec 1 2026 with `./deploy.sh --clean --dir .../zh_papers_pipeline`). **Not on `main` yet.** |
+| Code | `feat/chinese-support` @ `fd29313` (deployed Dec 1 2026 with `./deploy.sh --clean --dir .../zh_papers_pipeline`). Merged into `main`; later fixes land on `main`. |
 | Config backups | `config.yaml.pre-zh.bak` (default, before the zh edits), `config.yaml.pre-testdir.bak` (before `input_root: .`), `config.yaml.pre-pdfs.bak` (before `input_root: ./pdfs`) |
 
 ### Config highlights (live `config.yaml`, edited Dec 1 2026)
@@ -566,8 +571,8 @@ ingest Chinese papers and translate them to Persian.
 ### Before the first (paid) run
 
 1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
-2. `./deploy.sh --clean --dir .../zh_papers_pipeline` after merging
-   `feat/chinese-support` (or keep deploying the branch commit).
+2. `./deploy.sh --clean --dir .../zh_papers_pipeline` from `main`
+   (`fd29313` + any later fixes).
 3. Start the daemon in the background; the first cycle submits batches
    (cost). A canary (a few documents, then `--poll-only`) is the cheap path.
 
@@ -684,7 +689,155 @@ generated; the mapping JSON carries the subfield).
 
 ---
 
-## 6. Cross-Instance Notes
+## 6. Instance 5 — `zh_books_pipeline` (Chinese books, zh→fa)
+
+Prepared 2026-12-13. The database was initialized and the corpus ingested and
+gate-evaluated; the daemon has **never been started** and no translation call
+has been made (approval LLM is off, and the translator is the local DeepSeek
+gateway, not OpenAI). This is the long-form Chinese counterpart of
+`zh_papers_pipeline`.
+
+| | |
+|---|---|
+| Path | `/mnt/g/Translator/projects/abaspour_test/zh_books_pipeline` |
+| Database | `zh_books_db` (created 2026-12-13; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`) |
+| Corpus | `books/general/` — **39 Chinese textbooks, 1.7 GB**, 27–708 pages each |
+| Input root | `./books`; only directories named in `source.domain_dirs` are walked, so every PDF lives in `books/general/` |
+| `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
+| Code | `feat/zh-books-ingestion` on `main` @ `6247d2a` (Dec 13 2026). `source_gate.py` + `pdf_ingester.py` were copied to the instance by hand for validation; **not yet deployed with `deploy.sh`**, and the branch is **not on `main` yet**. |
+| Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
+| Config backups | `config.yaml.pre-zh-books.bak` (repo default, before this instance's edits) |
+| Removed file | `rejected/顧樵_量子力學 I_2014_MP.pdf` — a 55.9 MB PDF that is all zero bytes and fails every extractor with `FileDataError` |
+
+### Config highlights (live `config.yaml`)
+
+- `source_language: zh`, `target_language: fa`
+- `backend: normal` with the **local** OpenAI-compatible gateway
+  `http://127.0.0.1:40004/v1`, `model: /models/deep`, `timeout: 300`,
+  `max_retries: 3`, `api_key_envs: [OPENAI_API_KEY_1]`, `disabled_keys: []`
+  (the key is only a client placeholder). Same translator as
+  `zh_papers_pipeline`/`fr_papers_pipeline`.
+  `translate.normal.workers: 8`, `normal.batch_size: 500`.
+- `input_root: ./books`; `domain_dirs` maps `general` → `general` plus all 12
+  `domains.json` taxonomy dirs. `general` is a deliberate legacy/uncapped
+  bucket (same as the Russian books instance): it is not a `domains.json`
+  domain and has no `domain_clean_limits` entry, so exported rows carry
+  domain `general` and nothing caps them.
+- `extractor: plain` + `extraction_fallback` → `pymupdf4llm`
+  (`max_doc_explosion: 0.5`, quarantine when unresolved)
+- `max_chars: 2000` (Chinese density; keeps a full zh→fa chunk inside
+  `filters.length_filter.max_fa_cjk_chars`), `split_workers: 8`
+- `min_chars_per_page: 100`, `min_doc_han_ratio: 0.15`,
+  `max_doc_kana_share: 0.20`
+- **`repeated_glyph_cleanup: {enabled: true, min_run: 8}`** — new opt-in
+  source option added on this branch (see below)
+- approval: `llm.enabled: false`, `source_gate.enabled: true`;
+  `math_protection.enabled: true`
+- `source.ocr` left **disabled** (the OCR service and its judge are down)
+
+### Corpus state (first ingest + approval pass, 2026-12-13)
+
+```
+documents : ACTIVE 15 | QUARANTINED 24 (all no_text_layer)   (39 PDFs)
+chunks    : PENDING 18,162
+approved  : true 6,913 (38.1%) | false 11,249 | NULL 0
+batches   : 0   requests: 0   (nothing translated yet)
+```
+
+The 24 quarantined books are scans (10,424 pages total) with no usable text
+layer; they stay quarantined until `source.ocr` is enabled and the 50005
+service is up. `books/download_report.xlsx` (the download manifest) is ignored
+by the ingester — it is not under a domain dir, and only PDFs are discovered.
+
+Active books and gate approval (chunks / approved):
+
+| Book | Pages | Chunks | Approved |
+|---|---:|---:|---:|
+| `0023_软件工程` | 236 | 785 | 688 (88%) |
+| `0032_机械制造技术基础_第2版_` | 323 | 749 | 419 (56%) |
+| `0034_电路分析基础` | 233 | 297 | 260 (88%) |
+| `0038_自动控制原理_第2版_` | 324 | 6,054 | 150 (2%) |
+| `105870-01` | 66 | 628 | 509 (81%) |
+| `141498` | 192 | 192 | 180 (94%) |
+| `385630520` | 146 | 529 | 484 (92%) |
+| `6740294440162` | 515 | 795 | 388 (49%) |
+| `AI_funenghuaxueshengwuxue` | 27 | 57 | 33 (58%) |
+| `LinearAlgebra` | 312 | 643 | 262 (41%) |
+| `[HIT教材]模拟电子技术基础` | 489 | 609 | 480 (79%) |
+| `《数据库原理及应用》` | 360 | 4,229 | 1,177 (28%) |
+| `人工智能导论(第2版)` | 282 | 950 | 525 (55%) |
+| `无机化学 (原书第五版)` | 708 | 826 | 579 (70%) |
+| `课程学习笔记第四版` | 391 | 819 | 779 (95%) |
+
+### Investigation: running-header glyph junk (code change on this branch)
+
+Seven of the 15 text-layer books map a running header/footer glyph to one
+arbitrary character repeated dozens of times (`櫁櫁櫁…`, long runs of a PUA or
+mis-mapped Han character). The paragraph text is otherwise clean, but
+`repeated_character_run` rejects **every chunk that carries the header** — one
+book (`141498`, 192 pages) approved only 9 of 192 chunks (5%) and would have
+translated almost nothing.
+
+`source.repeated_glyph_cleanup` (opt-in, disabled by default) strips runs of one
+non-whitespace content character (`min_run`, default 8) at ingest, before
+splitting. Punctuation/rule runs (`----`, `……`, `。。`, table rules) are
+preserved. On this corpus it cleaned 283–9,189 chars from seven books:
+
+- `141498`: 9 → **180** approved chunks (5% → 94%)
+- `0034_电路分析基础`: 248 → 260 (86% → 88%)
+- `[HIT教材]模拟电子技术基础`: 480 approved (79%)
+- `LinearAlgebra`: 262, `6740294440162`: 388, `《数据库原理及应用》`: 1,177,
+  `无机化学`: 579 (smaller gains)
+
+Corpus total after cleanup: 6,913 approved vs 6,668 before (+245 chunks).
+`main` without the flag is byte-identical for every existing instance.
+
+Two books remain low-yield for source reasons, not bugs:
+
+- `0038_自动控制原理_第2版_` (6,054 chunks, 150 approved): equation-dense
+  control theory. `pymupdf4llm` emits thousands of symbol-only table cells and
+  formula fragments; `low_english_latin_signal` rejects them (5,640 chunks).
+  There is little running prose to translate, and rejecting the math costs no
+  LLM call.
+- `0032_机械制造技术基础_第2版_` (56%): 322 rejects are page numbers, running
+  heads, and short labels (`low_english_latin_signal`). The approved prose is
+  unaffected.
+
+Minor observations: 362 of `0023`'s 688 approved chunks are ≤40 chars
+(headings/labels) and will be translated as short fragments; the extractor also
+emits Word field junk (`错误！文档中没有指定样式的文字。`). Neither blocks a
+run; revisit `filters.short_text_policy` if the output looks noisy.
+
+### Validation performed (2026-12-13, no translation calls)
+
+- `tests/test_chinese_ingestion.py`: **195 passed** (192 existing + 3 new
+  cleanup tests), run on the instance venv.
+- Related suites (`source_gate`, extraction fallback, extractors, ru/fr
+  ingestion): **98 passed, 3 skipped**.
+- `./.venv/bin/python main.py --once --poll-only`: exit 0; 39 PDFs discovered,
+  15 ACTIVE, 24 `no_text_layer`, 18,162 chunks split, approval fully evaluated
+  (`NULL 0`), 0 batches — the zero-cost startup path.
+- The ingest was re-run from a clean DB (`TRUNCATE … RESTART IDENTITY`,
+  `translate_chunks/` recreated) with the cleanup enabled, so the state above is
+  a fresh single pass, not a patch of the earlier run.
+
+### Before starting the daemon
+
+Safe to start as-is; the first cycle translates the 6,913 approved chunks
+through the local gateway (GPU time, no OpenAI spend). Remaining decisions:
+
+1. OCR: leave `source.ocr` off (24 scans stay quarantined), or bring up
+   `127.0.0.1:50005` + the judge at `127.0.0.1:40002` and re-queue with
+   `scripts/reingest_no_text_layer.py --apply` before starting.
+2. If the branch merges, deploy with
+   `./deploy.sh --clean --dir .../zh_books_pipeline`; until then a redeploy
+   from `main` would silently drop `repeated_glyph_cleanup` and the 141498 fix.
+3. Start: `nohup .venv/bin/python main.py >> logs/daemon_zh_books.log 2>&1 &`
+   from the instance dir.
+
+---
+
+## 7. Cross-Instance Notes
 
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
@@ -705,17 +858,21 @@ generated; the mapping JSON carries the subfield).
 - The dataset catalog (`docs/DATASET_CATALOG.md`) is the intended way to
   aggregate rows from both instances with stable, dedup-safe splits; document
   identity via `source_sha256` works across instances.
-- `zh_papers_pipeline` is the only instance running `feat/chinese-support`
-  (merged into `main` only after review). Its `preprocess_translations.yaml`
-  is deployed from that branch, so redeploying it from an older commit would
-  silently drop Chinese support; redeploying either Russian instance from this
-  branch is safe (all zh paths key off `source_language`).
+- Chinese support (`feat/chinese-support` @ `fd29313`) is merged into `main`, so
+  `zh_papers_pipeline`, `zh_books_pipeline`, and `fr_papers_pipeline` all carry
+  it. Redeploying `zh_papers_pipeline` from a pre-`fd29313` commit would
+  silently drop Chinese support; redeploying either Russian instance from
+  `main` is safe (all zh paths key off `source_language`).
 - `fr_papers_pipeline` is the only instance running `feat/french-support`
   (same rule: keep deploying the branch until it merges). All `fr` paths key
   off `source_language`, so deploying that branch to the ru/zh instances is
   safe, but no redeploy is needed for them.
+- `zh_books_pipeline` runs `main` @ `6247d2a` plus two hand-copied files from
+  `feat/zh-books-ingestion` (`source_gate.py`, `pdf_ingester.py`) that add the
+  opt-in `source.repeated_glyph_cleanup`. A redeploy from `main` alone would
+  drop that fix; deploy the branch (or merge it) first.
 
-## 7. Refreshing This Snapshot
+## 8. Refreshing This Snapshot
 
 Read-only checks (run from this repo):
 
@@ -725,7 +882,7 @@ ssh -p 2256 hrms@hrms-wsl 'ps -eo pid,rss,etime,args | grep -E "[m]ain.py"'
 
 # per-instance DB funnel (SELECTs only)
 ssh -p 2256 hrms@hrms-wsl 'bash -s' <<'REMOTE'
-for d in ru_papers_pipeline ru_books_pipeline zh_papers_pipeline fr_papers_pipeline; do
+for d in ru_papers_pipeline ru_books_pipeline zh_papers_pipeline fr_papers_pipeline zh_books_pipeline; do
   echo "== $d =="
   cd /mnt/g/Translator/projects/abaspour_test/$d
   .venv/bin/python - <<'PY'
