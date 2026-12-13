@@ -51,7 +51,7 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 | ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`) |
 | zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; that commit is merged into `main` (ancestor of `6247d2a`) |
 | fr_papers_pipeline | `feat/french-support` @ `3237333` (Dec 11 2026; Round-1 fixes, Round-2 PASS) | `main.py` md5-verified by `deploy.sh`; branch is **not on `main` yet** |
-| zh_books_pipeline | `feat/zh-books-ingestion` on `main` @ `6247d2a` (Dec 13 2026) | `source_gate.py` + `pdf_ingester.py` copied to the instance by hand (not yet through `deploy.sh`); adds the opt-in `source.repeated_glyph_cleanup`. Branch is **not on `main` yet** |
+| zh_books_pipeline | `feat/zh-books-ingestion` @ `3bbb09b` on top of `main` `6247d2a` (Dec 13 2026) | deployed with `./deploy.sh --clean` (main.py md5-verified); adds the opt-in `source.repeated_glyph_cleanup`. Branch is **not on `main` yet** |
 
 ---
 
@@ -704,7 +704,7 @@ gateway, not OpenAI). This is the long-form Chinese counterpart of
 | Corpus | `books/general/` — **39 Chinese textbooks, 1.7 GB**, 27–708 pages each |
 | Input root | `./books`; only directories named in `source.domain_dirs` are walked, so every PDF lives in `books/general/` |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
-| Code | `feat/zh-books-ingestion` on `main` @ `6247d2a` (Dec 13 2026). `source_gate.py` + `pdf_ingester.py` were copied to the instance by hand for validation; **not yet deployed with `deploy.sh`**, and the branch is **not on `main` yet**. |
+| Code | `feat/zh-books-ingestion` @ `3bbb09b` on top of `main` `6247d2a` (Dec 13 2026), deployed with `./deploy.sh --clean --dir .../zh_books_pipeline`; `main.py` md5-verified, `config.yaml` protected. Branch is **not on `main` yet**. |
 | Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
 | Config backups | `config.yaml.pre-zh-books.bak` (repo default, before this instance's edits) |
 | Removed file | `rejected/顧樵_量子力學 I_2014_MP.pdf` — a 55.9 MB PDF that is all zero bytes and fails every extractor with `FileDataError` |
@@ -816,7 +816,8 @@ run; revisit `filters.short_text_policy` if the output looks noisy.
   ingestion): **98 passed, 3 skipped**.
 - `./.venv/bin/python main.py --once --poll-only`: exit 0; 39 PDFs discovered,
   15 ACTIVE, 24 `no_text_layer`, 18,162 chunks split, approval fully evaluated
-  (`NULL 0`), 0 batches — the zero-cost startup path.
+  (`NULL 0`), 0 batches — the zero-cost startup path. Re-run after the deploy:
+  `glyph_cleanup=on (min_run=8)`, `root=./books`, 13 domain dirs, same counts.
 - The ingest was re-run from a clean DB (`TRUNCATE … RESTART IDENTITY`,
   `translate_chunks/` recreated) with the cleanup enabled, so the state above is
   a fresh single pass, not a patch of the earlier run.
@@ -829,9 +830,9 @@ through the local gateway (GPU time, no OpenAI spend). Remaining decisions:
 1. OCR: leave `source.ocr` off (24 scans stay quarantined), or bring up
    `127.0.0.1:50005` + the judge at `127.0.0.1:40002` and re-queue with
    `scripts/reingest_no_text_layer.py --apply` before starting.
-2. If the branch merges, deploy with
-   `./deploy.sh --clean --dir .../zh_books_pipeline`; until then a redeploy
-   from `main` would silently drop `repeated_glyph_cleanup` and the 141498 fix.
+2. The branch is already deployed; if further commits land, deploy with
+   `./deploy.sh --clean --dir .../zh_books_pipeline`. A redeploy from `main`
+   alone would silently drop `repeated_glyph_cleanup` and the 141498 fix.
 3. Start: `nohup .venv/bin/python main.py >> logs/daemon_zh_books.log 2>&1 &`
    from the instance dir.
 
@@ -867,10 +868,10 @@ through the local gateway (GPU time, no OpenAI spend). Remaining decisions:
   (same rule: keep deploying the branch until it merges). All `fr` paths key
   off `source_language`, so deploying that branch to the ru/zh instances is
   safe, but no redeploy is needed for them.
-- `zh_books_pipeline` runs `main` @ `6247d2a` plus two hand-copied files from
-  `feat/zh-books-ingestion` (`source_gate.py`, `pdf_ingester.py`) that add the
-  opt-in `source.repeated_glyph_cleanup`. A redeploy from `main` alone would
-  drop that fix; deploy the branch (or merge it) first.
+- `zh_books_pipeline` runs `feat/zh-books-ingestion` @ `3bbb09b` (two commits on
+  top of `main` `6247d2a`) and is the only instance with the opt-in
+  `source.repeated_glyph_cleanup`. A redeploy from `main` alone would drop that
+  fix; deploy the branch (or merge it) first.
 
 ## 8. Refreshing This Snapshot
 
