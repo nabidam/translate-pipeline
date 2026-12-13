@@ -1349,6 +1349,36 @@ ingest cycle re-run them. Gate quarantines are retryable the same way with
 `--reason-prefix ocr_quality_gate` (the OCR text comes from the cache, so
 only the judge pass is re-paid).
 
+### 19.10 Repeated-glyph running headers (Chinese books)
+
+A second extraction defect, independent of glyph explosion: some PDFs map a
+running header/footer glyph to one arbitrary character repeated dozens of times
+(`櫁櫁櫁…`, or a long run of a PUA/mis-mapped Han character). The body text is
+otherwise clean, but `filters.repetition_filter` (`repeated_character_run`, any
+non-whitespace character repeated `max_repeated_char_run` times, default 8)
+rejects **every chunk that carries the header**. On the first
+`zh_books_pipeline` corpus this cost one 192-page book 183 of its 192 chunks
+(5% approved); seven of the 15 text-layer books were affected.
+
+**Fix — `source.repeated_glyph_cleanup` (opt-in, default off).** After the
+primary extraction / OCR and before splitting, `strip_repeated_glyph_runs`
+removes runs of a single non-whitespace character at or above `min_run`
+(default 8). Runs of whitespace, punctuation, table rules and bullets
+(`-—_=_.·…、,，。;；:：!！?？'"“”‘’()（）[]【】{}<>《》|/\*#•●○◇◆★☆~`^&%$@+`)
+are left untouched, because those are legitimate formatting (dotted TOC
+leaders, ellipses, table rules). Matching is per line (`.` does not cross
+newlines), and the cleanup runs before chunking so the chunk cache and hashes
+reflect the cleaned text.
+
+Why opt-in: cleaning rewrites chunk text, so without a flag every existing
+instance's chunk hashes and exports would change for sources that already work.
+`zh_books_pipeline` is the first instance with `enabled: true`. With it, the
+worst book moved from 9 to 180 approved chunks (5% → 94%) and the corpus total
+rose by 245 approved chunks; the seven affected books lost 283–9,189 junk
+characters each. Tests:
+`tests/test_chinese_ingestion.py::test_strip_repeated_glyph_runs_removes_header_junk`,
+`…_keeps_punctuation_and_short_runs`, `…_is_opt_in`.
+
 ## 20. Ingestion robustness, SBD shadow-string segmentation, and quarantine invariants
 
 ### 20.1 The C0 numbered-list parser crash

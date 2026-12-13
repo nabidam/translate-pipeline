@@ -103,6 +103,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `extraction_fallback.backend` | Backend used for the retry (default `pymupdf4llm`). |
 | | `extraction_fallback.backend_options` | Options passed to that backend. |
 | | `extraction_fallback.quarantine_when_unresolved` | Quarantine when the fallback ran and the text is still exploded (default true) — the OCR fallback only covers the `no_text_layer` check. |
+| | `repeated_glyph_cleanup.enabled` / `min_run` | Opt-in ingest cleanup for running-header glyph junk (`櫁櫁櫁…`): drop runs of one content character at or above `min_run` (default 8) before splitting. Punctuation/rule runs are preserved. Default off; enabled on `zh_books_pipeline`. ARCHITECTURE §19.10. |
 | | `ocr.enabled` / `ocr.base_url` / `ocr.timeout_seconds` | Optional dots.ocr service (e.g. `http://127.0.0.1:50005`) for scanned PDFs at the no-text-layer check (default disabled). ARCHITECTURE §19.9. |
 | | `ocr.quality_gate.enabled` / `ocr.quality_gate.config` | LLM judge over the OCR'd chunks. **On by default when `ocr.enabled` is true** — the default shape is the minimal safe one: Gemma4 alone (`config` names the judge LLM section, default `local_gemma`), `mode: reject`, no second judge; `enabled: false` runs OCR ungated. Dirty chunks are dropped + logged to `reject_log`; judge outage quarantines the document (fail-closed, so the judge endpoint must be reachable). Opt-in extensions (measured split): `mode: repair` adds one LLM repair attempt per dirty chunk (repairer → math-span invariance → verifier re-judge; `repair_config`/`verify_config`, default `local_qwen`); `judge2_config` (e.g. `local_deepseek`) OR-rejects with a second judge that catches proper-name garbles the primary misses. Every gated chunk (kept or rejected) is persisted with its full original text to `store_dir` (default `<chunks_dir>/ocr_store`), so rejected OCR text can be completed later without re-OCR (`scripts/complete_rejected_chunks.py`). ARCHITECTURE §19.9. |
 | | `duplicate_detection.enabled` | Skip a PDF whose sha256 matches an ACTIVE document, recording a QUARANTINED row (default true). ARCHITECTURE §19.6. |
@@ -244,6 +245,15 @@ Set `translate.source_language: zh` in `config.yaml`. The CJK settings in
   or an interior initial (`Eur. Phys. J. C`). Entry-end, identifier, and trailer
   checks use match offsets, and a trailer URL stops at a bracketed type marker to
   avoid rescanning overlapping entry tails.
+- **Book running headers**: some Chinese book PDFs map a running header/footer
+  glyph to one arbitrary character repeated dozens of times (`櫁櫁櫁…`). The
+  paragraph is otherwise clean, but `repeated_character_run` rejects every
+  chunk carrying the header, so one 192-page book approved only 5% of its
+  chunks. `source.repeated_glyph_cleanup` (opt-in, `enabled: true`,
+  `min_run: 8`) strips such runs at ingest before splitting; punctuation and
+  rule runs are preserved. Enabled on `zh_books_pipeline` (7 books cleaned,
+  the worst going 5% → 94% approved). Default off so existing sources stay
+  byte-identical.
 - **Prompts**: `translate_batch.build_system_prompt` and
   `worker_approver.build_approval_prompt` name `Chinese` as the source language.
 

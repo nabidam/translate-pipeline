@@ -31,7 +31,12 @@ import pymupdf
 import preprocess_translations as pp
 from db_manager import DBManager
 from models import Document, DocumentStatus, Chunk, ChunkStatus
-from source_gate import en_dedup_hash, glyph_explosion_ratio, source_gate_reason
+from source_gate import (
+    en_dedup_hash,
+    glyph_explosion_ratio,
+    source_gate_reason,
+    strip_repeated_glyph_runs,
+)
 from translate_text import split_into_chunks, split_markdown_into_chunks
 from chunk_cache import cache_path
 from extractors import extract as extract_document
@@ -253,6 +258,18 @@ class PdfIngesterWorker:
         self.min_doc_latin_ratio = float(
             source_cfg.get("min_doc_latin_ratio", 0.15)
         )
+        # Optional extraction-junk cleanup: some PDFs map a running header to a
+        # repeated arbitrary glyph (e.g. 櫁櫁櫁…), which makes every paragraph
+        # containing it fail the repeated-character gate. Opt-in per instance
+        # because it changes chunk text (and therefore hashes) for sources that
+        # already work; the default keeps every existing pipeline byte-identical.
+        glyph_cfg = dict(source_cfg.get("repeated_glyph_cleanup", {}) or {})
+        self.glyph_cleanup_enabled = bool(glyph_cfg.get("enabled", False))
+        self.glyph_cleanup_min_run = int(glyph_cfg.get("min_run", 8))
+        if self.glyph_cleanup_min_run < 2:
+            raise ValueError(
+                "source.repeated_glyph_cleanup.min_run must be at least 2"
+            )
         self.chunks_dir = cfg.get("chunks_dir", "translate_chunks")
         self.max_chars = cfg["max_chars"]
         self.split_workers = max(1, int(cfg.get("split_workers", os.cpu_count() or 4)))
@@ -269,10 +286,16 @@ class PdfIngesterWorker:
             if self.ocr_gate is not None
             else "quality_gate=off"
         )
+        glyph_state = (
+            f"on (min_run={self.glyph_cleanup_min_run})"
+            if self.glyph_cleanup_enabled
+            else "off"
+        )
         logger.info(
             f"PDF ingester initialized: root={self.input_root}, "
             f"{len(self.domain_dirs)} domain dir(s), extractor={self.extractor}, "
-            f"ocr={ocr_state}, {gate_state}, split_workers={self.split_workers}"
+            f"ocr={ocr_state}, {gate_state}, glyph_cleanup={glyph_state}, "
+            f"split_workers={self.split_workers}"
         )
 
     def _build_chunk_gates(self, cfg):
@@ -534,6 +557,18 @@ class PdfIngesterWorker:
                 .first()
             )
 
+    def _clean_extracted_text(self, text, rel_path):
+        """Apply the opt-in repeated-glyph cleanup to extracted/OCR text."""
+        if not self.glyph_cleanup_enabled or not text:
+            return text
+        cleaned = strip_repeated_glyph_runs(text, self.glyph_cleanup_min_run)
+        removed = len(text) - len(cleaned)
+        if removed:
+            logger.info(
+                f"Removed {removed} repeated-glyph char(s) from {rel_path}"
+            )
+        return cleaned
+
     def _extract_with_fallback(self, abs_path):
         """Extract, re-extracting with the fallback backend if output is shredded.
 
@@ -627,6 +662,7 @@ class PdfIngesterWorker:
             return
 
         full_text, page_count = result.text, result.page_count
+        full_text = self._clean_extracted_text(full_text, rel_path)
         text_len = len(full_text.strip())
         ocr_used = False
         thin_text = (
@@ -651,6 +687,7 @@ class PdfIngesterWorker:
                         f"{time.monotonic() - t0:.0f}s"
                     )
             if ocr_text is not None:
+                ocr_text = self._clean_extracted_text(ocr_text, rel_path)
                 ocr_len = len(ocr_text.strip())
                 if ocr_len >= self.min_chars_per_page * page_count:
                     logger.info(
