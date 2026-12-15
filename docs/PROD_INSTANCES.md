@@ -51,7 +51,7 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 | ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`) |
 | zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; that commit is merged into `main` (ancestor of `6247d2a`) |
 | fr_papers_pipeline | `feat/french-support` @ `3237333` (Dec 11 2026; Round-1 fixes, Round-2 PASS) | `main.py` md5-verified by `deploy.sh`; branch is **not on `main` yet** |
-| zh_books_pipeline | `feat/zh-books-ingestion` @ `3bbb09b` on top of `main` `6247d2a` (Dec 13 2026) | deployed with `./deploy.sh --clean` (main.py md5-verified); adds the opt-in `source.repeated_glyph_cleanup`. Branch is **not on `main` yet** |
+| zh_books_pipeline | `feat/zh-books-ingestion` @ `6001a9c` on top of `main` `6247d2a` (Dec 15 2026) | deployed with `./deploy.sh --clean` (main.py md5-verified); adds the opt-in `source.repeated_glyph_cleanup` and the stale-`SUBMITTING` sweep. Branch is **not on `main` yet** |
 
 ---
 
@@ -704,7 +704,7 @@ gateway, not OpenAI). This is the long-form Chinese counterpart of
 | Corpus | `books/general/` — **39 Chinese textbooks, 1.7 GB**, 27–708 pages each |
 | Input root | `./books`; only directories named in `source.domain_dirs` are walked, so every PDF lives in `books/general/` |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
-| Code | `feat/zh-books-ingestion` @ `3bbb09b` on top of `main` `6247d2a` (Dec 13 2026), deployed with `./deploy.sh --clean --dir .../zh_books_pipeline`; `main.py` md5-verified, `config.yaml` protected. Branch is **not on `main` yet**. |
+| Code | `feat/zh-books-ingestion` @ `6001a9c` on top of `main` `6247d2a` (Dec 15 2026), deployed with `./deploy.sh --clean --dir .../zh_books_pipeline`; `main.py` md5-verified, `config.yaml` protected. Branch is **not on `main` yet**. |
 | Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
 | Config backups | `config.yaml.pre-zh-books.bak` (repo default, before this instance's edits) |
 | Removed file | `rejected/顧樵_量子力學 I_2014_MP.pdf` — a 55.9 MB PDF that is all zero bytes and fails every extractor with `FileDataError` |
@@ -822,20 +822,97 @@ run; revisit `filters.short_text_policy` if the output looks noisy.
   `translate_chunks/` recreated) with the cleanup enabled, so the state above is
   a fresh single pass, not a patch of the earlier run.
 
-### Before starting the daemon
+### Translation run (2026-12-14 → 2026-12-15)
 
-Safe to start as-is; the first cycle translates the 6,913 approved chunks
-through the local gateway (GPU time, no OpenAI spend). Remaining decisions:
+The daemon ran `13:36` → `01:04` local and translated the whole approved set:
 
-1. OCR: leave `source.ocr` off (24 scans stay quarantined), or bring up
-   `127.0.0.1:50005` + the judge at `127.0.0.1:40002` and re-queue with
-   `scripts/reingest_no_text_layer.py --apply` before starting.
-2. The branch is already deployed; if further commits land, deploy with
-   `./deploy.sh --clean --dir .../zh_books_pipeline`. A redeploy from `main`
-   alone would silently drop `repeated_glyph_cleanup` and the 141498 fix.
-3. Start: `nohup .venv/bin/python main.py >> logs/daemon_zh_books.log 2>&1 &`
-   from the instance dir.
+| | |
+|---|---|
+| Result | **DONE 6,913 / 6,913 approved** (100%), `FAILED 0`, `SUBMITTING 0` |
+| Left behind | `PENDING 11,249` — all rejected by the source gate, never translated by design |
+| Documents | 15 `COMPLETED`, 24 `QUARANTINED` (`no_text_layer`), 0 `ACTIVE` |
+| Output | `final_translations.csv` 23.4 MB / 294,106 lines; `preprocessed_translations.csv` 22.0 MB / 268,204 lines |
+| Wall clock | ~11.5 h for 6,913 chunks (~0.17 chunks/s), shared GPU with `fr_papers_pipeline` |
 
+Two operational facts from that run:
+
+- **Stale `SUBMITTING` leak (fixed in `6001a9c`).** One `normal` cycle logged
+  "finished" while 500 approved rows stayed `SUBMITTING`; every later cycle
+  settled only its own lock, so those chunks were never translated until they
+  were released by hand (`UPDATE chunks SET status='PENDING' …`). The
+  per-chunk cycles now sweep leftover `SUBMITTING` rows before and after every
+  cycle (ARCHITECTURE §19.11), and startup recovery still covers a killed
+  process.
+- **`logs/daemon_zh_books.log` is unreliable on `/mnt/g` (drvfs).** Its stdout
+  stream shows duplicated and overwritten lines; `logs/quick_pipeline.log`
+  (rotating FileHandler) is the authoritative log. One daemon only — verified
+  with `pgrep -af main.py` and an `/proc/*/fd` scan of the log file.
+
+### OCR enabled (2026-12-15)
+
+`source.ocr` is now on in the instance config (backup:
+`config.yaml.pre-ocr.bak`), so a PDF that fails `min_chars_per_page` is sent to
+dots.ocr instead of being quarantined:
+
+```yaml
+ocr:
+  enabled: true
+  base_url: http://127.0.0.1:50005
+  timeout_seconds: 600
+  quality_gate:
+    enabled: true
+    mode: reject
+    config: local_deepseek     # judge @40004
+    workers: 8
+    min_clean_ratio: 0.2       # quarantine rather than silently gut a doc
+    reject_log: ocr_gate_rejects.jsonl
+```
+
+`local_deepseek.model` was still `gemma4`-era `DeepSeek-V4-Flash`; it is now
+`/models/deep`, the id `GET http://127.0.0.1:40004/v1/models` returns (the same
+model the translator uses). Gemma4 @40002 is **not** serving on this host, so
+the gate cannot use the `local_gemma` default. `min_clean_ratio: 0.2` is
+deliberate: the judge prompt in `ocr_quality_gate.py` is word/Cyrillic-tuned
+(`"scanned Russian books"`), so a wholesale rejection of a Chinese scan must
+quarantine visibly instead of producing a three-chunk document.
+
+Validated on the live services (2026-12-15, no DB writes):
+
+- OCR: 4-page slice of the quarantined `LinearAlgebra.pdf` → 4,638 chars, Han
+  ratio 0.76, clean Chinese including tables (as HTML), 10 s.
+- Judge: 5 chunks of that text → **3 kept / 2 rejected**, and both rejections
+  are real artifacts (garbled `授课量子涨落选讲`, stray `r>` markup, a cut table
+  row), ~2.6 s/chunk. So the Russian-tuned prompt still separates clean from
+  dirty Chinese; making it language-aware remains a follow-up.
+- Gate wiring: `PdfIngesterWorker` builds
+  `reject:/models/deep`, `min_clean_ratio=0.2`, cache `translate_chunks/ocr_cache`,
+  store `translate_chunks/ocr_store`, reject log `ocr_gate_rejects.jsonl`.
+
+### Next: re-queue the 24 scans
+
+The quarantined rows must be removed before the ingester retries them
+(`discover_pdfs` skips every rel_path already in `documents`):
+
+```bash
+cd /mnt/g/Translator/projects/abaspour_test/zh_books_pipeline
+./.venv/bin/python scripts/reingest_no_text_layer.py           # dry run: 24 docs
+./.venv/bin/python scripts/reingest_no_text_layer.py --apply
+setsid nohup ./.venv/bin/python main.py >> logs/daemon_zh_books.log 2>&1 < /dev/null &
+```
+
+Scale: **10,424 scanned pages** across those 24 books, at ~5 s/page OCR plus
+~2.6 s/chunk judge time — tens of hours of GPU work, all cached by PDF sha256
+so a gate quarantine can be retried without re-OCR.
+
+### Deploy notes
+
+- Instance code is `6001a9c`; a redeploy from `main` alone would drop
+  `repeated_glyph_cleanup`, the 141498 fix and the `SUBMITTING` sweep. Deploy
+  the branch or merge it first.
+- Start: `nohup .venv/bin/python main.py >> logs/daemon_zh_books.log 2>&1 &`
+  from the instance dir (prefer `setsid` so an SSH drop cannot kill it).
+
+---
 ---
 
 ## 7. Cross-Instance Notes
@@ -868,10 +945,10 @@ through the local gateway (GPU time, no OpenAI spend). Remaining decisions:
   (same rule: keep deploying the branch until it merges). All `fr` paths key
   off `source_language`, so deploying that branch to the ru/zh instances is
   safe, but no redeploy is needed for them.
-- `zh_books_pipeline` runs `feat/zh-books-ingestion` @ `3bbb09b` (two commits on
-  top of `main` `6247d2a`) and is the only instance with the opt-in
-  `source.repeated_glyph_cleanup`. A redeploy from `main` alone would drop that
-  fix; deploy the branch (or merge it) first.
+- `zh_books_pipeline` runs `feat/zh-books-ingestion` @ `6001a9c` (three commits
+  on top of `main` `6247d2a`) and is the only instance with the opt-in
+  `source.repeated_glyph_cleanup` plus the stale-`SUBMITTING` sweep. A redeploy
+  from `main` alone would drop both; deploy the branch (or merge it) first.
 
 ## 8. Refreshing This Snapshot
 
