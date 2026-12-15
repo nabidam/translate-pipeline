@@ -642,7 +642,10 @@ Daemon behavior:
 - When every account is rate-limited for the day and nothing is in flight,
   the daemon sleeps until UTC midnight.
 - On startup, chunks stranded in SUBMITTING by a crash are recovered to
-  PENDING automatically.
+  PENDING automatically. The per-chunk backends (`normal`, `codex`) also
+  release any row still in SUBMITTING at the start of every cycle, so a leak
+  inside a long-lived daemon cannot strand approved chunks permanently.
+
 
 Logs: console + rotating `logs/quick_pipeline.log` (10 MB × 10).
 
@@ -784,8 +787,11 @@ WHERE status = 'PENDING'
 - **Submission atomicity**: chunks are locked PENDING→SUBMITTING
   (`FOR UPDATE SKIP LOCKED`), moved to SUBMITTED only after the OpenAI batch
   is created, and rolled back to PENDING if any step fails.
-- **Crash recovery**: startup resets stranded SUBMITTING chunks; batches
-  already created on OpenAI keep being polled by id.
+- **Crash recovery**: startup resets stranded SUBMITTING chunks; the
+  per-chunk backends additionally release leftover SUBMITTING rows at the
+  start of each cycle (they commit inside the cycle, so a leftover row is
+  abandoned by definition — a batch-backend row may still be in flight);
+  batches already created on OpenAI keep being polled by id.
 - **Silently dropped results**: chunks a completed batch never answered are
   reverted to PENDING (attempt counted).
 - **Postprocess isolation**: a CSV/postprocess failure never rolls back the

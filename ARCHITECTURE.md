@@ -1379,6 +1379,32 @@ characters each. Tests:
 `tests/test_chinese_ingestion.py::test_strip_repeated_glyph_runs_removes_header_junk`,
 `…_keeps_punctuation_and_short_runs`, `…_is_opt_in`.
 
+### 19.11 Stale `SUBMITTING` locks in the per-chunk backends
+
+`SUBMITTING` is a transient lock and `DBManager.lock_pending_chunks` only ever
+selects `PENDING`, so a row left behind is stranded by construction: never
+translated, never failed, and its document never reaches `COMPLETED`. Startup
+recovery (`reset_submitting_chunks`) covers a killed process, but not a leak
+inside a long-lived daemon.
+
+Observed on `zh_books_pipeline` (2026-12-14): a `normal`-backend cycle logged
+`Normal translation cycle finished: 500 chunks completed/reused` and its `STATS`
+line still showed `submitting=500`; every following cycle settled only its own
+lock, so 500 approved chunks stayed stuck for the rest of the run. The exact
+trigger was not reproducible from the log (that run also lost a cycle to an
+external kill), and the refill rounds in `_collect_translation_chunks` can lock
+more rows than the request file carries — but the real defect is that nothing
+asserted the invariant "a per-chunk cycle ends with `submitting == 0`".
+
+**Fix.** `ExtractorWorker._release_abandoned_locks` runs at the start of every
+`normal` and `codex` cycle and returns any remaining `SUBMITTING` row to
+`PENDING` (clearing `batch_id`), logging a warning with the count. It is sound
+for these backends because they translate and commit inside the cycle call, so
+at cycle start nothing of theirs can be in flight. The batch backend keeps its
+lock across provider polls and must not be swept. Tests:
+`tests/test_normal_translator.py::test_normal_cycle_releases_chunks_stranded_in_submitting`,
+`…::test_release_abandoned_locks_is_idempotent`.
+
 ## 20. Ingestion robustness, SBD shadow-string segmentation, and quarantine invariants
 
 ### 20.1 The C0 numbered-list parser crash
