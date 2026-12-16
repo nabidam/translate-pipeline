@@ -26,6 +26,10 @@ sections say so inline and record the swap (§5.6, §8.4, §9.4).
 Domain spread: Energy Engineering 9,981 · Interdisciplinary 8,957 · Aerospace
 Engineering 6,317 · Computer Science 1,024 · Electrical Engineering 149.
 
+That is the snapshot the review was taken on. It has since been regenerated
+twice from the untouched raw export: the hamza fix (§5.6), the reflow (§8.4) and
+the furniture drop (§9.6). What is served now is the file in §9.6.
+
 The row count matches the export described in
 [`reports/zh_papers_pipeline_FINAL_2026-12-14.md`](../reports/zh_papers_pipeline_FINAL_2026-12-14.md)
 (28,781 ingested → 26,428 after cleaning), so this file is representative of
@@ -49,7 +53,7 @@ previous chunk), because a running header or a chunk-boundary cut is only
 visible by comparing neighbours.
 
 **Stage 2 — LLM judge (optional).** `--llm-mode candidates` sends every row that
-stage 1 flagged to a judge model that reports any of the 13 issues with a field,
+stage 1 flagged to a judge model that reports any of the audited issues with a field,
 a confidence and a quoted evidence string; `--llm-mode all` judges every row;
 `--llm-mode off` runs detectors only. Verdicts stream to
 `quality_audit_llm.jsonl` and are reused, so an interrupted run resumes instead
@@ -1026,6 +1030,26 @@ cleaning without the rule keeps — the two agree on **718 of 725** rows.
   rows need either a per-field strip that keeps the pair aligned, or chunk-level
   metadata parsing, neither of which is a deterministic one-liner.
 
+### 9.6 The regeneration that was applied
+
+Backed up, deployed, re-run on the instance from its own copy of the raw export,
+verified, swapped — the same sequence as §8.4.
+
+| Step | Result |
+|---|---|
+| Backup on the instance | `backup/2026-12-16T181808Z_pre_furniture/` (served CSV and `notes.txt` with the rollback line) |
+| Deployed code | `6f8f70f` via `./deploy.sh --clean --dir …/zh_papers_pipeline`; `config.yaml` untouched, `preprocess_translations.yaml` now carries `filters.furniture_dominated` |
+| Cleaning run on the instance | 2m23s, 24,990 rows |
+| New `preprocessed_translations.csv` | SHA-256 `cba39add8d5f9af4f1fa86bed153e82ff61face2d1fed114c3d9e9bd99a5766d`, 134,215,566 bytes |
+| Old served file | SHA-256 `fbf89d88…b1486`, 25,715 rows — kept in the backup dir |
+| `db_writes` | none |
+
+The local run and the instance run produced byte-identical files, so the
+repetition index has no dependence on machine or read order. Before the swap:
+duplicate ids 0, empty `en` 0, empty `fa` 0, control characters 0. 725 rows
+removed, 0 added, and every field of every surviving row is byte-identical to
+the old file.
+
 ## 10. Re-running and reusing the audit
 
 Deterministic only (fast, no network):
@@ -1133,7 +1157,8 @@ jq -r '.hamza_top_forms[] | @tsv' \
    source is nothing but running heads, page numbers, classification codes or an
    author block. Three thresholds were measured and only the narrowest survives:
    0.35 and 0.57 precision for the wider shapes, **1.00 (40/40)** for "no content
-   line at all". 725 rows removed, nothing else touched.
+   line at all". 725 rows removed, nothing else touched. Regenerated and
+   swapped in — see §9.6.
 
 ### Order of the remaining work
 
@@ -1149,3 +1174,8 @@ jq -r '.hamza_top_forms[] | @tsv' \
 Every step re-runs the cleaning on the raw export, the 14-detector audit and the
 precision harness on the affected issues, and is compared against the previous
 served file (kept under `backup/`) before it touches the served file.
+
+The file served as of this writing: **24,990 rows**, SHA-256
+`cba39add8d5f9af4f1fa86bed153e82ff61face2d1fed114c3d9e9bd99a5766d`, produced
+by `6f8f70f` (§9.6). Rollback for either of the last two swaps is a single `cp`
+from its backup directory.

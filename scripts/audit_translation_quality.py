@@ -1405,6 +1405,10 @@ Russian or other non-Chinese text inside the source field.
 مسیله→مسئله, مسایل→مسائل, مسیول→مسئول, مسیولیت→مسئولیت, تاثیر→تأثیر, \
 تامین→تأمین, موثر→مؤثر, مولفه→مؤلفه, موسسه→مؤسسه, مامور→مأمور, رییس→رئیس. \
 Also flag the same defect with suffixes (مسیولیتها, تاثیرگذار).
+14. furniture_dominated (source) — the chunk is nothing but page furniture \
+(running head, printed page number, DOI/ISSN/classification block, author \
+biography and affiliation) with no content line left; a title page is NOT this \
+defect, its title and author names are content.
 
 Detector hints are unverified regex guesses: confirm or refute them, and add any \
 issue they missed. Return JSON only:
