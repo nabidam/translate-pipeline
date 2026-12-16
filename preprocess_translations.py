@@ -336,17 +336,16 @@ MATH_SPAN_RE = re.compile(
 
 PERSIAN_CHAR_MAP = str.maketrans(
     {
+        # Arabic letter variants folded onto the Persian letter. These are the
+        # same letter in Persian, so the fold costs nothing.
         "ي": "ی",
         "ى": "ی",
-        "ئ": "ی",
         "ك": "ک",
         "ة": "ه",
         "ۀ": "ه",
-        "ؤ": "و",
-        "إ": "ا",
-        "أ": "ا",
-        "آ": "آ",
         "ٱ": "ا",
+        "آ": "آ",
+        # Arabic-Indic digits -> Persian digits.
         "٠": "۰",
         "١": "۱",
         "٢": "۲",
@@ -358,6 +357,41 @@ PERSIAN_CHAR_MAP = str.maketrans(
         "٨": "۸",
         "٩": "۹",
     }
+)
+# The four letters that carry a hamza seat — ئ (yeh), ؤ (waw), أ (alef),
+# إ (alef) — must never appear in the map above. Folding them onto a seatless
+# letter (`ئ→ی`, `ؤ→و`, `أ→ا`, `إ→ا`) destroys Persian orthography rather than
+# normalizing it: مسئله/مسائل/مسئول/مسئولیت/تأثیر/تأمین/مؤثر/مؤلفه all lose a
+# phonemic character, and nothing downstream can know which seat it was. That
+# fold was live for the whole zh_papers export, where 53.5% of the Persian rows
+# carry the damaged spelling; see docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md §5.
+#
+# Text that was folded before this fix is repaired by `repair_persian_hamza`
+# below, which is a word-list job by necessity: ئ, ؤ and أ all collapsed into
+# three different letters, so a character-level reverse map does not exist.
+PERSIAN_HAMZA_REPAIRS: tuple[tuple[str, str], ...] = (
+    # The eight forms reported by the reviewer, longest stem first so that
+    # مسیولیت is never handled by the shorter مسیول rule.
+    ("مسیولیت", "مسئولیت"),
+    ("مسیول", "مسئول"),
+    ("مسیله", "مسئله"),
+    ("مسایل", "مسائل"),
+    ("تاثیر", "تأثیر"),
+    ("تامین", "تأمین"),
+    ("موثر", "مؤثر"),
+    ("مولفه", "مؤلفه"),
+)
+# Same defect, same cause, but not in the reported table: these seatless forms
+# are also accepted spellings in Persian, so a corpus-wide rewrite needs an
+# explicit decision before it is applied.
+PERSIAN_HAMZA_REPAIRS_OPTIONAL: tuple[tuple[str, str], ...] = (
+    ("موسسه", "مؤسسه"),
+    ("مومنان", "مؤمنان"),
+    ("مومن", "مؤمن"),
+    ("مامور", "مأمور"),
+    ("مولف", "مؤلف"),
+    ("جزیی", "جزئی"),
+    ("رییس", "رئیس"),
 )
 
 INVISIBLE_CHARS = {
@@ -429,6 +463,88 @@ def normalize_text(text, cfg):
         text = "\n".join(cleaned_lines).strip()
 
     return text
+
+
+_PERSIAN_WORD_CHARS = r"\u0600-\u06FF\u200c"
+
+
+def _hamza_repair_pattern(repairs: tuple[tuple[str, str], ...]) -> re.Pattern[str]:
+    """One left-to-right alternation over the repair stems, longest first.
+
+    Longest first matters: `مسیولیت` must win over `مسیول`, otherwise the short
+    stem would match and leave `یت` behind as a separate word.
+    """
+    stems = "|".join(
+        re.escape(wrong) for wrong, _ in sorted(repairs, key=lambda item: -len(item[0]))
+    )
+    return re.compile(rf"(?<![{_PERSIAN_WORD_CHARS}])(?:{stems})")
+
+
+_HAMZA_REPAIR_PATTERN = _hamza_repair_pattern(PERSIAN_HAMZA_REPAIRS)
+_HAMZA_REPAIR_PATTERN_OPTIONAL = _hamza_repair_pattern(
+    PERSIAN_HAMZA_REPAIRS + PERSIAN_HAMZA_REPAIRS_OPTIONAL
+)
+
+
+def _hamza_repair_table(include_optional: bool) -> dict[str, str]:
+    table = dict(PERSIAN_HAMZA_REPAIRS)
+    if include_optional:
+        table.update(PERSIAN_HAMZA_REPAIRS_OPTIONAL)
+    return table
+
+
+def find_persian_hamza_omissions(
+    text: str, include_optional: bool = True
+) -> list[tuple[str, str, str]]:
+    """Every seatless Persian spelling in `text`, as `(word, wrong, right)`.
+
+    The single matcher both callers share: `repair_persian_hamza` rewrites these
+    occurrences, and the quality audit reports them. Matching is on the word
+    prefix with a left boundary that excludes Persian letters *and* the
+    zero-width non-joiner, so `تک‌جزیی` is one word and its `جزیی` tail is not a
+    standalone form. Longest stem first means `مسیولیت` wins over `مسیول`.
+    """
+    if not text:
+        return []
+    pattern = _HAMZA_REPAIR_PATTERN_OPTIONAL if include_optional else _HAMZA_REPAIR_PATTERN
+    table = _hamza_repair_table(include_optional)
+    suffix_re = re.compile(rf"[{_PERSIAN_WORD_CHARS}]*")
+    found: list[tuple[str, str, str]] = []
+    for match in pattern.finditer(text):
+        wrong = match.group(0)
+        suffix = suffix_re.match(text, match.end()).group(0)
+        found.append((wrong + suffix, wrong, table[wrong]))
+    return found
+
+
+def repair_persian_hamza(
+    text: str, include_optional: bool = False
+) -> tuple[str, list[tuple[str, str]]]:
+    """Restore hamza seats that the old `PERSIAN_CHAR_MAP` folded away.
+
+    Matching is on the word prefix, so inflections come along with the stem:
+    `مسیولیت‌ها` and `تاثیرگذار` are repaired by their `مسیولیت` / `تاثیر`
+    entries. Only a seatless spelling is ever rewritten; a correctly spelled
+    `مسئله` cannot match.
+
+    Returns the repaired text plus one `(wrong, right)` pair per replacement, in
+    text order, so a caller can report exactly what it changed.
+    """
+    if not text:
+        return text, []
+    pattern = (
+        _HAMZA_REPAIR_PATTERN_OPTIONAL if include_optional else _HAMZA_REPAIR_PATTERN
+    )
+    table = _hamza_repair_table(include_optional)
+    applied: list[tuple[str, str]] = []
+
+    def replace(match: re.Match[str]) -> str:
+        wrong = match.group(0)
+        right = table[wrong]
+        applied.append((wrong, right))
+        return right
+
+    return pattern.sub(replace, text), applied
 
 
 def _pair_literals(text: str, *, include_urls: bool) -> Iterator[re.Match[str]]:
