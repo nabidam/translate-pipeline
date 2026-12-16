@@ -31,6 +31,19 @@ normalization:
     collapse_inline_spaces: true
     max_blank_lines: 1
     strip_lines: true
+  # PDF extraction hard-wraps every column width, so a line break lands in the
+  # middle of a sentence and inside words. Those breaks are layout, not text:
+  # they are what makes 20,559 rows of the zh_papers export unreadable once the
+  # page is gone. Reflow joins them back into paragraphs and keeps the breaks
+  # that carry meaning: blank lines, headings, list items, captions, page
+  # numbers, rules, formulas, page furniture, and table blocks whose lines are
+  # mostly very short (one cell per line).
+  reflow:
+    enabled: true
+    min_line_chars: 12
+    dehyphenate: true
+    table_block_short_ratio: 0.4
+    table_block_min_lines: 4
 
 filters:
   required_fields:

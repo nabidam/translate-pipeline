@@ -168,9 +168,9 @@ no de-hyphenation and no paragraph reflow, so the wrap pattern of the PDF *is*
 the wrap pattern of the dataset. This is also why single words break across
 lines and why `running_header_footer` lines end up glued to prose.
 
-Fix direction: join consecutive lines that do not end a sentence, keep the blank
-line as the paragraph mark, and only then normalize. This one change reduces
-counts for issues 3, 4 and partly 2, 12 at the same time.
+Fix: **done**, see §8. Joining the lines that do not end a sentence and keeping
+the breaks that carry structure takes the count from 20,511 to 9,459, and the
+remaining flags are 85% lists and tables (§8.3).
 
 ### 4.4 `running_header_footer` — 9,663 rows (36.6%)
 
@@ -774,7 +774,99 @@ Method limits that matter for reading the table:
   0.94 precision in a 50-row sample still leaves an interval, and the samples
   are per-issue, not stratified by domain.
 
-## 8. Re-running and reusing the audit
+## 8. Issue 3 in depth: the reflow
+
+Every defect in §4.3 traces to one decision: `normalize_text` reproduces the
+PDF's line structure verbatim (`text = "\n".join(cleaned_lines)`). A PDF column
+is about 35 Chinese characters wide, so the extractor writes a line break every
+35 characters whether or not the sentence ended. That is why 20,511 rows carried
+a break inside a sentence, and it is also why chunks look cut: a chunk edge that
+lands on a hard wrap reads as a truncated sentence.
+
+Deleting those rows would have thrown away most of the corpus. The break is
+layout, so the fix is to join it back.
+
+### 8.1 What the reflow joins
+
+`preprocess_translations.reflow_line_breaks` runs on each prose gap after
+normalization (never across a math span or a URL: those are copied byte for
+byte, and a multi-line equation must stay identical or `math_metadata` rejects
+the row). It joins `prev` + `nxt` when the break is a wrap:
+
+- `prev` does not end with sentence punctuation — and `，`/`,` deliberately do
+  not count, because a Chinese clause that ends in a comma continues;
+- `prev` is at least `min_line_chars` (12) long, so a fragment is not treated as
+  prose;
+- the join separator follows the writing system: nothing for Chinese, Japanese,
+  Korean and Thai; a space for Latin and Persian; a restored ZWNJ for the
+  Persian particles `می`/`نمی`; dehyphenation for a Latin or Cyrillic word broken
+  at the line end.
+
+### 8.2 What it refuses to join
+
+Joining a heading, a list item or a table row into the prose would be worse than
+the defect. A break is kept when either side is structural:
+
+| Kept break | Test |
+|---|---|
+| blank line | block separator, kept as-is |
+| heading | `2.3 …`, `第2章`, or a line of ≤20 chars starting with a section number (`5 结语`) |
+| list item | `•`, `1.`, `(1)`, `①`, `一、`, `۱.` |
+| caption | `图9 …`, `Table 2 …`, `شکل ۵ …` |
+| page number / rule | `- 54 -`, `( 681 ) 139`, `─ ─` |
+| page furniture | ISSN/ISBN/DOI/©/收稿日期/第7卷第5期/Vol. 7 No. 2 |
+| author block | a line ending in a six-digit postal code, an e-mail |
+| formula | a line of operators/digits only, or any line with `$` |
+| table | any line with `|` or a tab, and any block of 4+ lines where more than 40% are shorter than `min_line_chars` (one cell per line) |
+
+The `$` and `|` guards exist because of what they broke when they were missing:
+joining lines around an unpaired `$` changed which spans the math pass saw (13
+rows), and joining a line that carries `|` handed the marker to the merged line
+and changed what `reject_table_like` counted (4 rows).
+
+### 8.3 Measured effect
+
+Cleaning the raw 28,781-row export twice with the reflow on and off, then
+auditing both outputs:
+
+| Issue | Before | After | Change |
+|---|---|---|---|
+| `intra_word_linebreak` | 20,511 | 9,459 | **−11,052 (−54%)** |
+| `running_header_footer` | 9,634 | 8,605 | −1,029 |
+| `truncated_sentence` | 13,675 | 13,815 | +140 |
+| `ocr_corruption` | 830 | 857 | +27 |
+| `publication_metadata` | 5,095 | 5,144 | +49 |
+| `author_info` | 1,368 | 1,426 | +58 |
+| `broken_table` | 1,716 | 1,778 | +62 |
+| everything else | — | — | ±1 |
+| **rows clean under all 13** | **1,346** | **3,558** | **×2.6** |
+
+The small increases are the same rows seen from a different angle, not new
+damage: once a header, a caption or an author block is glued to the body, the
+detectors that look at a chunk's last line find it more often. Two of them are
+worth naming because they were real regressions during development and are
+guarded now — page footers (`( 681 ) 139`, `1197`) took `truncated_sentence`
+from +140 to +1,019 before the furniture rule covered them.
+
+What the remaining 9,459 `intra_word_linebreak` flags are: a sample of 40 judged
+at precision **0.15**. They are lists and tables the guards deliberately left
+alone (punctuation inventories, name registers, chronicle entries with one record
+per line), i.e. the detector is now counting structure as a defect. That is the
+measured reason not to build a drop rule on this issue.
+
+Reflow also fixes a gate false negative: seven rows were rejected as
+`residual_han_in_target` because a preserved proper name was split across a
+source line break and therefore could not be found in the source. After the join
+the name is attested, the row is accepted, and it is a good pair.
+
+Gate interactions, measured over all 28,781 raw rows by comparing the first
+rejection reason with and without reflow: 26 rows newly rejected (22 reference
+lists whose entries only reach the entry-density floor once each entry is one
+line), 13 newly accepted (the names above, one repeated-line table, four rows
+where `||x||` notation had been mistaken for a table), 6 reclassified between
+two equally valid reasons. Nothing else moved.
+
+## 9. Re-running and reusing the audit
 
 Deterministic only (fast, no network):
 
@@ -838,7 +930,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
   scripts/out/quality_audit/zh_clean/quality_audit_summary.json
 ```
 
-## 9. Limits
+## 10. Limits
 
 - The detectors are heuristics. They are calibrated on this corpus (500-row
   sample, then eyeballing the smallest and largest per-issue counts), but
@@ -854,10 +946,13 @@ jq -r '.hamza_top_forms[] | @tsv' \
   ground-truth oracle and was not run over the full corpus in this review.
 - Issue 7 is reported at 74 rows and that is accurate; the existing
   `reference_filter` does its job.
+- The reflow (§8) joins prose, so a detector that reasons about a chunk's last
+  line sees a different line than before. The two that moved are accounted for
+  in §8.3; the rest are within ±1 row.
 - The report measures the *cleaned* export. The 2,353 rows the cleaning step
   already removed were not re-examined here.
 
-## 10. Status and next step
+## 11. Status and next step
 
 ### Done
 
@@ -868,16 +963,22 @@ jq -r '.hamza_top_forms[] | @tsv' \
 2. **Detector precision measured** (§7), which changed the fix plan: three rules
    are safe to turn into drops, two should not be filtered at all, and the two
    largest counts need reflow rather than deletion.
+3. **Issue 3, paragraph reflow** (§8) — `reflow_line_breaks` joins the PDF's hard
+   wraps and refuses to join headings, list items, captions, page furniture,
+   postal-code author blocks, formulas and table rows. Implemented with 22
+   tests. Cleaning the raw export with it takes `intra_word_linebreak` from
+   20,511 to 9,459 and raises the all-detectors-clean share from 1,346 rows to
+   3,558. The regenerated file is not swapped in yet: it changes the text of every
+   served row, which is a decision for the dataset owner.
 
 ### Order of the remaining work
 
 | # | Work | Issues | Why this order |
 |---|---|---|---|
-| 1 | Paragraph reflow in `normalize_text` | 3, and most of 2 and 4 | lossless, hits the two largest counts, and shrinks the header problem before any header rule is written |
-| 2 | Line-level drops on the trustworthy detectors | 5, 6, 4 | precision 0.94–1.00, so no second opinion needed |
-| 3 | Caption and short-pair rules | 9, 10 | 0.36/0.74; caption line is stripped, short pair is dropped |
-| 4 | Table shape rule | 8 | needs a shape that a separator-less PDF table satisfies |
-| 5 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
+| 1 | Line-level drops on the trustworthy detectors | 5, 6, 4 | precision 0.94–1.00, so no second opinion needed |
+| 2 | Caption and short-pair rules | 9, 10 | 0.36/0.74; caption line is stripped, short pair is dropped |
+| 3 | Table shape rule | 8 | needs a shape that a separator-less PDF table satisfies |
+| 4 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
 | — | Not fixed by design | 11 | precision 0.10; keep reporting, do not filter |
 | — | Chunk-level, needs re-ingest | 2 (residual) | a re-split changes ids and orphans translations |
 

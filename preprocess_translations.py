@@ -465,6 +465,207 @@ def normalize_text(text, cfg):
     return text
 
 
+# --------------------------------------------------------------------------
+# Paragraph reflow: undo the PDF's hard wrapping
+# --------------------------------------------------------------------------
+#
+# A PDF column is ~35 Chinese characters wide, so the extractor emits a line
+# break every 35 characters whether or not the sentence ended there. Those
+# breaks are layout, not text: 20,559 rows of the zh_papers export carry them
+# inside sentences (issue 3 in docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md), and
+# they also make hundreds of chunks look truncated. Joining them back is
+# lossless, which is why the fix is a reflow and not a filter.
+#
+# The other half of the job is *not* joining. A break is meaningful after a
+# heading, a list item, a caption, a page number, a rule, a formula and a line
+# of page furniture, and inside a table, where the extractor emits one cell per
+# line. Every one of those is a rule below.
+_REFLOW_SENTENCE_END = "。！？!?．.…；;：:”\"»›」』）)】》〉"
+# A rule line may be spaced out ("─ ─"), which is how this export draws a page
+# break. Without the spaces in the class, that line was treated as prose and
+# joined to the sentence above it, which then looked truncated.
+_REFLOW_RULE_LINE = re.compile(r"^(?=.*[-–—─=_.·*~])[\s\-–—─=_.·*~]{2,}$")
+_REFLOW_PAGE_LINE = re.compile(
+    r"^\s*(?:[（(]?\s*\d{1,4}\s*[)）]?|[-–—]\s*\d{1,4}\s*[-–—]"
+    r"|第\s*\d{1,4}\s*[页頁]|(?:Page|p\.)\s*\d{1,4})\s*$"
+)
+_REFLOW_LIST_START = re.compile(
+    r"^\s*(?:"
+    r"[•·▪◦‣∙*]\s"                      # bullets
+    r"|\d{1,3}[.)、．]\s?"               # 1.  2)  3、
+    r"|[（(]\d{1,3}[)）]"                # (1)
+    r"|[①-⑳]"                          # circled numbers
+    r"|[一二三四五六七八九十]{1,3}[、.．]"   # 一、 二.
+    r"|[۰-۹]{1,3}[.)、]"                # Persian numbering
+    r")"
+)
+_REFLOW_HEADING_START = re.compile(
+    r"^\s*(?:"
+    r"第\s*[一二三四五六七八九十百\d]+\s*[章节節篇部讲講]"  # 第2章
+    r"|\d+(?:\.\d+)+"                                     # 3.1 / 4.2.1
+    r")"
+)
+# A caption label starts a block that must stay on its own line, and the audit
+# reports captions as their own issue.
+_REFLOW_CAPTION_START = re.compile(
+    r"^\s*(?:表|图|図|附表|附图|Table|Tab\.?|Figure|Fig\.?|Chart|"
+    r"جدول|شكل|شکل|نمودار)\s*[۰-۹\d一二三四五六七八九十]",
+    re.IGNORECASE,
+)
+_REFLOW_FURNITURE = re.compile(
+    r"(?:ISSN|ISBN|DOI|©|Copyright|版权所有|版權所有|收稿日期|修回日期|录用日期"
+    r"|中图分类号|中圖分類號|文章编号|文章編號|文献标识|文獻標識|引用格式"
+    r"|第\s*\d+\s*[卷期]|[Vv]ol(?:ume)?\.?\s*\d+|No\.?\s*\d+\s*,?\s*20\d{2}"
+    r"|20\d{2}\s*年\s*第\s*\d+\s*[卷期])"
+)
+# A page footer is short and mostly digits ("( 681 ) 139", "1197"); an author
+# affiliation ends with a six-digit Chinese postal code. Both are furniture: the
+# chunk stops there, so the line is not joined to the prose above it.
+_REFLOW_FOOTER_LINE = re.compile(
+    r"^[\s\d()\[\]{}.,؛،\-–—/]{3,40}$|\d{6}\s*$|\S+@\S+\.[A-Za-z]{2,}"
+)
+_REFLOW_MATHISH = re.compile(r"^[\s\d$\\{}^_=+\-*/<>|,;:.[\]()'′″%°±×÷<>≤≥≈∑∏∫√∞±]+$")
+# `می` / `نمی` are the only Persian particles that a PDF line break splits off a
+# word, and they are always written with a ZWNJ, so the join has to restore it.
+_REFLOW_ZWNJ_PARTICLE = re.compile(r"(?:^|\s)(نمی|می)$")
+_NO_SPACE_SCRIPT = re.compile(
+    "[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af"
+    "\u0e00-\u0e7f\uff00-\uffef]"
+)
+
+
+def _reflow_is_structural(line: str) -> bool:
+    """True when a line break *before* this line carries meaning."""
+    if not line:
+        return True
+    if _REFLOW_RULE_LINE.match(line) or _REFLOW_PAGE_LINE.match(line):
+        return True
+    if len(line) <= 120 and _REFLOW_FOOTER_LINE.search(line):
+        return True
+    if _REFLOW_LIST_START.match(line) or _REFLOW_HEADING_START.match(line):
+        return True
+    if _REFLOW_CAPTION_START.match(line) or _REFLOW_MATHISH.match(line):
+        return True
+    if line.startswith(("#", "|")):
+        return True
+    # A short line that starts with a section number ("5 结语", "3 结论") is a
+    # heading even when it carries no punctuation.
+    if len(line) <= 20 and re.match(r"^\d{1,3}\s", line):
+        return True
+    # A `$` inside a prose gap is an unpaired delimiter that the math pass could
+    # not classify. Joining lines moves those delimiters relative to each other
+    # and can pair them into new spans, which `math_metadata` then reports as a
+    # changed span (24 rows of the export). Lines that carry one are left alone.
+    if "$" in line:
+        return True
+    # Table markup: joining a line that carries `|` or a tab hands the marker to
+    # the merged line and silently changes what `reject_table_like` counts.
+    if "|" in line or "\t" in line:
+        return True
+    # Long prose that merely mentions a volume number is not furniture; real
+    # furniture lines are short.
+    return bool(len(line) <= 80 and _REFLOW_FURNITURE.search(line))
+
+
+def _reflow_join(prev: str, nxt: str, dehyphenate: bool) -> str:
+    """Glue `nxt` onto `prev` with the separator the writing system needs."""
+    if _REFLOW_ZWNJ_PARTICLE.search(prev):
+        return prev + "\u200c" + nxt
+    tail = prev[-1]
+    if dehyphenate and tail == "-" and nxt[:1].islower():
+        # Latin/Russian end-of-line hyphenation: the hyphen belongs to the
+        # layout, not to the word.
+        return prev[:-1] + nxt
+    if tail == "\u200c":
+        return prev + nxt
+    if tail in "—–/" or _NO_SPACE_SCRIPT.search(tail) or _NO_SPACE_SCRIPT.search(nxt[0]):
+        return prev + nxt
+    return prev + " " + nxt
+
+
+def _reflow_continues(prev: str, nxt: str, min_chars: int) -> bool:
+    """Decide whether the break between two lines is a layout artifact."""
+    if not prev or not nxt:
+        return False
+    if _reflow_is_structural(prev) or _reflow_is_structural(nxt):
+        return False
+    if prev[-1] in _REFLOW_SENTENCE_END:
+        return False
+    # A word split off its particle or a hyphen is always a layout break, even
+    # when the fragment is far shorter than a normal line.
+    if _REFLOW_ZWNJ_PARTICLE.search(prev):
+        return True
+    if prev[-1] == "-" or prev[-1] == "\u200c":
+        return True
+    return len(prev) >= min_chars
+
+
+def _reflow_block(
+    lines: list[str],
+    min_chars: int,
+    dehyphenate: bool,
+    table_ratio: float,
+    min_table_lines: int,
+) -> str:
+    """Join one blank-line-delimited block back into paragraphs.
+
+    A break that is *not* a wrap (heading, list item, caption, cell) keeps the
+    single newline it had; only a whole blank-line-separated block becomes a
+    paragraph boundary. Inventing extra blank lines would be a bigger change to
+    the text than the one being fixed.
+    """
+    short = sum(1 for line in lines if len(line) < min_chars)
+    if len(lines) >= min_table_lines and short / len(lines) > table_ratio:
+        # Cell-per-line table: joining would run the columns together, so the
+        # block is left exactly as extracted.
+        return "\n".join(lines)
+    paragraphs = [lines[0]]
+    for nxt in lines[1:]:
+        prev = paragraphs[-1]
+        if _reflow_continues(prev, nxt, min_chars):
+            paragraphs[-1] = _reflow_join(prev, nxt, dehyphenate)
+        else:
+            paragraphs.append(nxt)
+    return "\n".join(paragraphs)
+
+
+def reflow_line_breaks(text: str, cfg: dict) -> str:
+    """Undo PDF hard wrapping: one paragraph per real paragraph.
+
+    Idempotent, and a no-op on text without line breaks. Blank lines are the
+    paragraph separators the extractor does preserve, so they are kept as-is.
+    """
+    if not text or "\n" not in text:
+        return text
+    if not is_enabled(cfg, "normalization.reflow"):
+        return text
+    min_chars = int(cfg_get(cfg, "normalization.reflow.min_line_chars", 12))
+    dehyphenate = bool(cfg_get(cfg, "normalization.reflow.dehyphenate", True))
+    table_ratio = float(cfg_get(cfg, "normalization.reflow.table_block_short_ratio", 0.4))
+    min_table_lines = int(cfg_get(cfg, "normalization.reflow.table_block_min_lines", 4))
+    # The caller may hand over a gap that starts or ends at a math span or a
+    # URL, and normalize_text keeps those edges unsqueezed on purpose. The
+    # surrounding whitespace is reattached verbatim: absorbing it into the first
+    # or last line would move text next to a literal and change which `$...$`
+    # pairs the math pass sees.
+    match = re.match(r"^(\s*)(.*?)(\s*)$", text, re.DOTALL)
+    if not match:
+        return text
+    head, body, tail_ws = match.groups()
+    if not body:
+        return text
+    blocks = re.split(r"\n\s*\n", body)
+    out: list[str] = []
+    for block in blocks:
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        out.append(
+            _reflow_block(lines, min_chars, dehyphenate, table_ratio, min_table_lines)
+        )
+    return head + "\n\n".join(out) + tail_ws
+
+
 # A Persian *letter* (plus the ZWNJ, which joins two parts of one word). Arabic
 # punctuation such as `،` and `؛` lives in the same Unicode block as the letters,
 # so a `\u0600-\u06FF` class would swallow it and `مسیله،` would look like a
@@ -633,7 +834,12 @@ def _pair_literals(text: str, *, include_urls: bool) -> Iterator[re.Match[str]]:
 
 
 def _normalize_pair_parts(text: str, cfg: dict, literals: Iterable[re.Match[str]]) -> list[str]:
-    """Return alternating normalized prose gaps and verbatim literals."""
+    """Return alternating normalized prose gaps and verbatim literals.
+
+    Reflow happens per prose gap, never across a literal: a math span or a URL
+    is copied byte-for-byte, and a multi-line equation must stay byte-identical
+    or `math_metadata` rejects the row as a changed span.
+    """
     parts: list[str] = []
     end = 0
     left = ""
@@ -642,7 +848,8 @@ def _normalize_pair_parts(text: str, cfg: dict, literals: Iterable[re.Match[str]
         # Mark the edges next to literals as nonblank during whitespace
         # normalization, so a space or newline next to TeX isn't trimmed away.
         gap = normalize_text(left + text[end:literal.start()] + "|", cfg)
-        parts.extend((url_boundary + gap[len(left):-1], literal.group()))
+        prose = reflow_line_breaks(gap[len(left):-1], cfg)
+        parts.extend((url_boundary + prose, literal.group()))
         end = literal.end()
         left = "|"
         url_boundary = ""
@@ -652,7 +859,7 @@ def _normalize_pair_parts(text: str, cfg: dict, literals: Iterable[re.Match[str]
             url_boundary = text[end]
             end += 1
     tail = normalize_text(left + text[end:], cfg)
-    parts.append(url_boundary + tail[len(left):])
+    parts.append(url_boundary + reflow_line_breaks(tail[len(left):], cfg))
     return parts
 
 
