@@ -62,6 +62,18 @@ ISSUE_QUESTIONS: dict[str, str] = {
         "words broken at the character level)? Do not count a table, a formula, "
         "a transliterated foreign name or a Chinese/Japanese/Thai quotation."
     ),
+    audit.ISSUE_CAPTION_ONLY: (
+        "Is the source of this chunk nothing but one or more figure or table "
+        "captions (图4 … / 表 2 … / Fig. 3 … / Table 1 …), with no body text, so "
+        "the pair teaches no translation? A caption line inside a chunk that "
+        "also has body text is NOT this defect."
+    ),
+    audit.ISSUE_SHORT_PAIR: (
+        "Is the source of this chunk too thin to teach a translation, i.e. a "
+        "heading, label, unit, number or fragment of a few characters with no "
+        "sentence in it? Judge the source length, not the Persian length: a "
+        "short source with a longer Persian rendering is still too thin."
+    ),
     audit.ISSUE_FURNITURE_DOMINATED: (
         "Is the source of this chunk mostly page furniture, i.e. running head, "
         "printed page number, DOI/ISSN/ISBN/copyright/classification block, or "

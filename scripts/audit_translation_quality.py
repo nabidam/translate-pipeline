@@ -112,6 +112,8 @@ ISSUE_TOO_LONG_MULTI_TOPIC = "too_long_multi_topic"
 ISSUE_WRONG_SOURCE_LANGUAGE = "wrong_source_language"
 ISSUE_PERSIAN_HAMZA_OMISSION = "persian_hamza_omission"
 ISSUE_FURNITURE_DOMINATED = "furniture_dominated"
+ISSUE_CAPTION_ONLY = "caption_only"
+ISSUE_SHORT_PAIR = "short_pair"
 
 AUDIT_ISSUES: tuple[str, ...] = (
     ISSUE_OCR_CORRUPTION,
@@ -128,6 +130,8 @@ AUDIT_ISSUES: tuple[str, ...] = (
     ISSUE_WRONG_SOURCE_LANGUAGE,
     ISSUE_PERSIAN_HAMZA_OMISSION,
     ISSUE_FURNITURE_DOMINATED,
+    ISSUE_CAPTION_ONLY,
+    ISSUE_SHORT_PAIR,
 )
 
 ISSUE_LABELS: dict[str, str] = {
@@ -145,6 +149,8 @@ ISSUE_LABELS: dict[str, str] = {
     ISSUE_WRONG_SOURCE_LANGUAGE: "Non-Chinese source text",
     ISSUE_PERSIAN_HAMZA_OMISSION: "Persian hamza seat dropped",
     ISSUE_FURNITURE_DOMINATED: "Row is mostly page furniture, little content left",
+    ISSUE_CAPTION_ONLY: "Row is nothing but figure/table captions",
+    ISSUE_SHORT_PAIR: "Source too short to teach a translation",
 }
 
 SOURCE = "source"
@@ -866,6 +872,65 @@ def detect_furniture_dominated(
     ]
 
 
+# A caption starts with its number: 图4, 表 2, Fig. 3, Table 1, 図2. The
+# existing figure/table detector omits 表 on purpose (it reports ``表`` mentions
+# in prose), so this narrow rule carries its own marker set.
+CAPTION_LINE_RE = re.compile(
+    r"^\s*(?:图|圖|図|表|Fig(?:ure)?\.?|Table|Tab\.?)\s*[\d０-９]+", re.IGNORECASE
+)
+
+
+def detect_caption_only(src: str, tgt: str, cfg: dict | None) -> list[dict]:
+    """The whole source is a figure or table caption and nothing else.
+
+    Issue 9 at precision 0.36 is mostly a caption line *inside* a body chunk;
+    cutting that line out would leave a Persian sentence with no source, which
+    is why only the chunk that is caption and nothing else is flagged here.
+    """
+    lines = text_lines(src)
+    if not lines or not all(CAPTION_LINE_RE.match(line) for line in lines):
+        return []
+    total = sum(len(line) for line in lines)
+    if total > int(_cfg(cfg, "filters.caption_only.max_chars", 160)):
+        return []
+    if any(line.endswith(("。", "！", "？")) for line in lines):
+        return []
+    return [
+        _hit(
+            ISSUE_CAPTION_ONLY,
+            SOURCE,
+            round(min(1.0, 0.5 + total / 320), 2),
+            [_clip(line, 140) for line in lines[:3]],
+            {"lines": len(lines), "chars": total},
+        )
+    ]
+
+
+def detect_short_pair(src: str, tgt: str, cfg: dict | None) -> list[dict]:
+    """The source is too thin to teach anything, in characters rather than words.
+
+    Issue 10's floor never fires because a Chinese clause is one whitespace
+    token. Readers of CJK count characters, so this does too, and it asks for a
+    sentence-ending punctuation mark or a real length before a row is kept.
+    """
+    lines = text_lines(src)
+    compact = re.sub(r"\s+", "", src or "")
+    floor = int(_cfg(cfg, "filters.short_pair.min_source_chars", 10))
+    if len(compact) >= floor:
+        return []
+    if any(line.endswith(("。", "！", "？")) for line in lines):
+        return []
+    return [
+        _hit(
+            ISSUE_SHORT_PAIR,
+            PAIR,
+            round(1.0 - len(compact) / max(floor, 1), 2),
+            [_clip(src, 100), _clip(tgt, 100)],
+            {"source_chars": len(compact), "source_lines": len(lines)},
+        )
+    ]
+
+
 def detect_publication_metadata(src: str, tgt: str, cfg: dict | None) -> list[dict]:
     hits = []
     for field_name, text in ((SOURCE, src), (TARGET, tgt)):
@@ -1356,6 +1421,8 @@ def detect_row(
     hits += detect_wrong_source_language(src, tgt, cfg, source_language)
     hits += detect_persian_hamza(src, tgt, cfg)
     hits += detect_furniture_dominated(src, cfg, ctx)
+    hits += detect_caption_only(src, tgt, cfg)
+    hits += detect_short_pair(src, tgt, cfg)
     # One hit per (issue, field), keeping the highest score.
     best: dict[tuple[str, str], dict] = {}
     for hit in hits:

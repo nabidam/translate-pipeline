@@ -2100,6 +2100,64 @@ def reject_furniture_dominated(row, cfg):
     return "furniture_dominated"
 
 
+# --- caption records and fragments (issues 9 and 10) -----------------------
+# A caption opens with its number: 图4, 表 2, Fig. 3, Table 1. The `表` marker is
+# not in the audit's broader figure detector, which reports `表` mentions inside
+# prose; this rule is only about a chunk that is nothing else.
+CAPTION_LINE_RE = re.compile(
+    r"^\s*(?:图|圖|図|表|Fig(?:ure)?\.?|Table|Tab\.?)\s*[\d０-９]+", re.IGNORECASE
+)
+# The same sentence-end set the audit's two narrow detectors use; a caption or
+# a fragment that ends a Chinese sentence is prose, not a fragment.
+SOURCE_SENTENCE_END = ("。", "！", "？")
+
+
+def source_lines(text):
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+def reject_caption_only(row, cfg):
+    """The whole source is figure/table captions and nothing else.
+
+    Issue 9's flags are mostly a caption line inside a body chunk; cutting that
+    line out would leave a Persian sentence without its source, so only a chunk
+    that is caption and nothing else is rejected.
+    """
+    if not is_enabled(cfg, "filters.caption_only"):
+        return None
+    lines = source_lines(row.get("en"))
+    if not lines or not all(CAPTION_LINE_RE.match(line) for line in lines):
+        return None
+    if sum(len(line) for line in lines) > int(
+        cfg_get(cfg, "filters.caption_only.max_chars", 160)
+    ):
+        return None
+    if any(line.endswith(SOURCE_SENTENCE_END) for line in lines):
+        return None
+    return "caption_only"
+
+
+def reject_short_pair(row, cfg):
+    """The source is too thin to teach anything, measured in characters.
+
+    Issue 10's word floor never fires on Chinese, where a whole clause is one
+    whitespace token. A judged sample put the line at ten characters: below it
+    every sampled row was a label, a unit, a table header or a name, and at ten
+    and above the rows were phrases and clauses worth keeping.
+    """
+    if not is_enabled(cfg, "filters.short_pair"):
+        return None
+    text = row.get("en") or ""
+    compact = re.sub(r"\s+", "", text)
+    if len(compact) >= int(cfg_get(cfg, "filters.short_pair.min_source_chars", 10)):
+        return None
+    if any(
+        line.endswith(SOURCE_SENTENCE_END) for line in source_lines(text)
+    ):
+        return None
+    return "short_pair"
+
+
 def reject_language(row, cfg):
     if not is_enabled(cfg, "filters.language_validation"):
         return None
@@ -2348,6 +2406,8 @@ FILTERS = (
     # masthead lines is better reported by the more specific rule.
     reject_references,
     reject_furniture_dominated,
+    reject_caption_only,
+    reject_short_pair,
     reject_language,
     reject_foreign_language,
     reject_length,

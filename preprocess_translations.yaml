@@ -73,6 +73,22 @@ filters:
     min_repeat_share: 0.10
     header_max_chars: 80
 
+  # A chunk that is nothing but a figure or table caption (图4 … / 表 2 … /
+  # Fig. 3 …). A caption *line* inside a body chunk is not this: cutting it
+  # would leave its Persian sentence with no source.
+  caption_only:
+    enabled: true
+    # Longest source that can still be a caption row.
+    max_chars: 160
+
+  # A source too thin to teach a translation. Measured in characters, not
+  # words, because a whole Chinese clause is one whitespace token. A judged
+  # sample put the line at ten: below it every sampled row was a label, a unit,
+  # a table header or a name; at ten and above they were phrases worth keeping.
+  short_pair:
+    enabled: true
+    min_source_chars: 10
+
   artifact_filter:
     enabled: true
     # A URL, email or DOI retained verbatim in Persian appears once on each
