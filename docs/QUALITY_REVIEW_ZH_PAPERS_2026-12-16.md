@@ -96,7 +96,7 @@ Rows = distinct rows carrying the issue (not (row, field) pairs). "Source" and
 | 10 | `too_short` | 1,761 | 6.7% | 750 | 1,009 (pair) |
 | 11 | `too_long_multi_topic` | 4,118 | 15.6% | 4,118 (pair) | 4,118 (pair) |
 | 12 | `wrong_source_language` | 561 | 2.1% | 561 | — |
-| 13 | `persian_hamza_omission` | 14,147 | 53.5% | — | 14,147 |
+| 13 | `persian_hamza_omission` | 14,142 | 53.5% | — | 14,142 |
 
 Only **1,113 rows (4.2%)** are clean under all 13 detectors. The dataset is not
 "mostly fine with a few bad rows": the defects are pervasive, and several are
@@ -365,9 +365,10 @@ Fix direction: reject any `zh` chunk above a small floor of Thai/Hangul/Cyrillic
 characters, and lower the kana rule to a count-only floor (kana ≥ 10 characters is
 already strong evidence of Japanese, independent of share).
 
-### 4.13 `persian_hamza_omission` — 14,147 rows (53.5%)
+### 4.13 `persian_hamza_omission` — 14,142 rows (53.5%)
 
-This one has a single, verifiable cause and is described in §5.
+This one has a single, verifiable cause and is described in §5. **Fixed in code
+since this review was first written** — see §5.5.
 
 ## 5. Issue 13 in depth: the hamza seat
 
@@ -408,19 +409,21 @@ hamza seat can survive the cleaning step, no matter what the model produces:
 | Rows with `مسئله` / `مسائل` / `مسئول` / `مسئولیت` / `تأمین` / `مؤثر` / `مؤلفه` | 0 each |
 | Rows with `تأثیر` | 2 (both inside quoted passages) |
 
-The wrong forms, by contrast, are everywhere:
+The wrong forms, by contrast, are everywhere. Rows per stem (a stem covers its
+inflections: `مسیولیت‌ها`, `تاثیرگذار`, `مسایلی`):
 
-| Wrong form | Rows |
-|---|---|
-| `تاثیر` → `تأثیر` | 5,728 |
-| `موثر` → `مؤثر` | 4,538 |
-| `مسایل` → `مسائل` | 2,464 |
-| `مسیله` → `مسئله` | 2,006 |
-| `تامین` → `تأمین` | 1,852 |
-| `مسیولیت…` → `مسئولیت…` | 1,766 |
-| `مسیول` → `مسئول` | 690 |
-| `موسسه` → `مؤسسه` | 622 |
-| `جزیی…` → `جزئی…` | 702 |
+| Wrong stem | Rows | Occurrences |
+|---|---|---|
+| `تاثیر` → `تأثیر` | 6,651 | 13,889 |
+| `موثر` → `مؤثر` | 6,433 | 13,817 |
+| `مسایل` → `مسائل` | 2,912 | 4,828 |
+| `مسیله` → `مسئله` | 2,792 | 4,893 |
+| `تامین` → `تأمین` | 2,462 | 5,550 |
+| `مسیولیت` → `مسئولیت` | 2,298 | 4,069 |
+| `مسیول` → `مسئول` | 913 | 1,347 |
+| `موسسه` → `مؤسسه` (optional) | 814 | 1,293 |
+| `جزیی` → `جزئی` (optional) | 1,106 | 1,520 |
+| `مولفه` → `مؤلفه` | 348 | 750 |
 
 A zero-count for `ئ` across 135 MB of Persian is not a style preference; it is the
 character map.
@@ -433,23 +436,61 @@ script and language check the pipeline has. There is nothing in
 `source_gate.py`, `preprocess_translations.py` or the approver that inspects
 orthography.
 
-### 5.4 Fix direction
+### 5.4 The fix
 
-Stop folding the hamza carriers in `PERSIAN_CHAR_MAP`:
-`ئ→ی`, `ؤ→و`, `أ→ا`, `إ→ا` must go. Keep `ي→ی`, `ى→ی`, `ك→ک` (those are Arabic
-vs Persian letter choices, not hamza), keep `ة→ه` (also debatable, but it is not
-reported), and keep the Arabic-Indic digit mapping.
+Two parts, because the bug both keeps producing damage and has already produced
+it.
 
-The corpus is already damaged, so a repair pass is needed for existing rows: a
-deterministic table (`HAMZA_FIXES` in the audit script) maps the observed wrong
-forms back. Because the fold is many-to-one, a corpus-wide repair is a word-list
-job, not a character job — `مسیله` must become `مسئله` but `مسیول` must become
-`مسئول`, and a reversed `str.translate` cannot know which carrier to restore.
-The audit's word table, extended with the missing inflections, is the starting
-point; §7 shows how to generate it from the audit output.
+**Stop the fold.** The four hamza-carrier entries are gone from
+`PERSIAN_CHAR_MAP`; `normalize_text` now keeps whatever seat the text carries.
+The Arabic-vs-Persian letter folds stay (`ي→ی`, `ى→ی`, `ك→ک`, `ة→ه`, `ٱ→ا`), and
+so does the Arabic-Indic digit mapping.
 
-Because 14,147 rows (53.5%) are affected, the repair is worth doing before the
-next translation run, not after.
+Stored content hashes are unaffected: `normalize_for_hash` shares the map, but
+every hash the pipeline persists (`Chunk.source_hash`, the catalog `src_key`) is
+computed over the **source** column, and no instance has a Persian source
+(`ru`, `zh`, `fr`, `en` → `fa` only). The pinned-hash guard in
+`tests/test_catalog_identity.py` is untouched and still passes.
+
+**Repair what was already folded.** The fold is many-to-one — `ئ` and `ى` both
+became `ی`, `ؤ` became `و`, `أ` and `إ` both became `ا` — so no character map can
+reverse it. The repair is a word list, applied on word prefixes so inflections
+follow their stem, with a left boundary that excludes Persian letters *and* the
+ZWNJ:
+
+| Table | Content | Rows it would repair |
+|---|---|---|
+| `PERSIAN_HAMZA_REPAIRS` | the eight reported pairs | 13,355 (50.5%) |
+| `+ PERSIAN_HAMZA_REPAIRS_OPTIONAL` | plus `موسسه`, `رییس`, `جزیی`, `مامور`, `مولف`, `مومن` | 14,142 (53.5%) |
+
+The optional group is separate on purpose: those seatless spellings are also
+accepted in Persian, so rewriting them is a judgement call rather than a repair.
+They are reported, not applied.
+
+The matcher lives in `preprocess_translations.find_persian_hamza_omissions` and
+is shared by the repair tool and the quality audit, so the two can never disagree
+about what counts as damaged. Both use it with the optional group included, which
+is why the audit reports 14,142 rows.
+
+`scripts/repair_persian_hamza.py` is the **planner**: it reads an export, computes
+the repaired text, and writes `repair_report.md` + `repair_plan.json` (per-row
+edit list). It never rewrites the input — the CSV is opened read-only and its
+SHA-256 is recomputed and compared at the end of the pass. There is no `--apply`
+flag yet; applying the plan is a separate, reviewed step.
+
+### 5.5 Dry-run result on the damaged export
+
+```bash
+.venv-local/bin/python scripts/repair_persian_hamza.py zh_papers_clean_translations.csv
+```
+
+- rows in file: 26,428; rows that would change: **13,355** (50.5%)
+- word replacements: **49,143**
+- field split: `fa` only; `en` untouched
+- input SHA-256 before and after: identical (`8a4125…16f7d`)
+
+With `--include-optional`: 14,142 rows and 53,094 replacements. Not applied
+yet — 50% of the corpus changing in one pass is a decision, not a bug fix.
 
 ## 6. Gate coverage gaps
 
@@ -548,14 +589,17 @@ jq -r '.hamza_top_forms[] | @tsv' \
 - The report measures the *cleaned* export. The 2,353 rows the cleaning step
   already removed were not re-examined here.
 
-## 9. Next step
+## 9. Status and next step
 
-Fix the issues one by one, starting with the two that have a single mechanical
-cause and the largest reach:
+Fixed so far:
 
-1. `PERSIAN_CHAR_MAP` (§5) — remove the four hamza folds, add a repair pass for
-   the existing 14,147 rows.
+1. `PERSIAN_CHAR_MAP` (§5) — the four hamza folds are gone, the repair table and
+   the dry-run planner exist, and the audit's 14,142-row count is unchanged
+   because the export itself has not been rewritten. Applying the repair is the
+   pending decision.
+
+Still to fix, in this order:
+
 2. Paragraph reflow in `normalize_text` (§4.3) — join hard-wrapped lines, which
    also drops most of §4.2 and §4.4.
-
-The rest are gate additions tracked in §6.
+3. The gate additions tracked in §6, one issue at a time.

@@ -68,11 +68,12 @@ import threading
 import time
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -81,7 +82,7 @@ if str(REPO_ROOT) not in sys.path:
 import yaml
 
 import preprocess_translations as pp
-from source_gate import glyph_explosion_ratio, strip_repeated_glyph_runs
+from source_gate import glyph_explosion_ratio
 from translate_accounts import _make_client_for_env
 from translate_batch import with_api_retry
 
@@ -148,29 +149,17 @@ TARGET = "target"
 PAIR = "pair"
 
 # --------------------------------------------------------------------------
-# Hamza table (issue 13).  First column is the wrong form seen in the corpus,
-# second is the correct Persian spelling.  Suffixed forms are matched by prefix
-# (`مسیولیتها` is caught by `مسیول`), so the stem table stays short.  This is a
-# lexical rule on purpose: no model may "fix" Persian orthography inside a
-# verdict, and the table is the single place to extend coverage.
+# Hamza table (issue 13).  The table itself lives in the pipeline module, next
+# to the character map that used to fold these letters away, so the audit and
+# `scripts/repair_persian_hamza.py` share one vocabulary: `PERSIAN_HAMZA_REPAIRS`
+# is the reviewer's eight reported pairs, `PERSIAN_HAMZA_REPAIRS_OPTIONAL` adds
+# seatless spellings that are also accepted in Persian.  Suffixed forms are
+# matched by prefix (`مسیولیت‌ها` follows its `مسیولیت` stem).  This is a lexical
+# rule on purpose: no model may "fix" Persian orthography inside a verdict.
 # --------------------------------------------------------------------------
 
 HAMZA_FIXES: tuple[tuple[str, str], ...] = (
-    ("مسیله", "مسئله"),
-    ("مسایل", "مسائل"),
-    ("مسیولیت", "مسئولیت"),
-    ("مسیول", "مسئول"),
-    ("تاثیر", "تأثیر"),
-    ("تامین", "تأمین"),
-    ("موثر", "مؤثر"),
-    ("مولفه", "مؤلفه"),
-    # Same defect class, same cause (hamza seat dropped in normalization).
-    ("موسسه", "مؤسسه"),
-    ("مومن", "مؤمن"),
-    ("مامور", "مأمور"),
-    ("مولف", "مؤلف"),
-    ("جزیی", "جزئی"),
-    ("رییس", "رئیس"),
+    pp.PERSIAN_HAMZA_REPAIRS + pp.PERSIAN_HAMZA_REPAIRS_OPTIONAL
 )
 
 # --------------------------------------------------------------------------
@@ -1184,31 +1173,14 @@ def detect_persian_hamza(src: str, tgt: str, cfg: dict | None) -> list[dict]:
 
     The corpus defect is systematic: the export carries `مسیله`/`تاثیر`/`موثر`
     and almost never `مسئله`/`تأثیر`/`مؤثر`, because
-    `preprocess_translations.PERSIAN_CHAR_MAP` folds `ئ→ی`, `ؤ→و`, `أ→ا`,
-    `إ→ا` on every field. Matching is prefix-based on Persian word boundaries,
-    so `مسیولیتها` and `تاثیرگذار` are caught by their stems.
+    `preprocess_translations.PERSIAN_CHAR_MAP` folded `ئ→ی`, `ؤ→و`, `أ→ا`,
+    `إ→ا` on every field. The matcher is the pipeline's own
+    `preprocess_translations.find_persian_hamza_omissions`, so the audit and the
+    repair tool can never disagree about what counts as a damaged form.
     """
     if not tgt:
         return []
-    found: list[tuple[str, str, str]] = []
-    consumed: list[tuple[int, int]] = []
-    # Longest stem first: "مسیولیت" must win over "مسیول" so one word is not
-    # counted twice, and a matched span is never rescanned by a shorter stem.
-    for wrong, correct in sorted(HAMZA_FIXES, key=lambda item: -len(item[0])):
-        pattern = re.compile(
-            rf"(?<![\u0600-\u06FF]){re.escape(wrong)}"
-            rf"(?=[\u0600-\u06FF\u200c]|$|[\s.,؛:!؟?()«»\"'\-])"
-        )
-        for match in pattern.finditer(tgt):
-            if any(start <= match.start() < end for start, end in consumed):
-                continue
-            word_match = re.match(
-                rf"{re.escape(wrong)}[\u0600-\u06FF\u200c]*",
-                tgt[match.start():],
-            )
-            word = word_match.group(0) if word_match else wrong
-            consumed.append((match.start(), match.start() + len(word)))
-            found.append((word, wrong, correct))
+    found = pp.find_persian_hamza_omissions(tgt, include_optional=True)
     if not found:
         return []
     counts = Counter(word for word, _, _ in found)
@@ -1377,8 +1349,10 @@ def build_judge_user_content(record: dict[str, Any], row: dict[str, str]) -> str
     parts = [
         f"row id: {record['id']}",
         f"domain: {record.get('domain', '')}",
-        f"source chars: {record.get('source_chars', 0)}, "
-        f"target chars: {record.get('target_chars', 0)}",
+        (
+            f"source chars: {record.get('source_chars', 0)}, "
+            f"target chars: {record.get('target_chars', 0)}"
+        ),
     ]
     if record.get("doc_chunk_count"):
         parts.append(f"document chunks: {record['doc_chunk_count']}")
@@ -1428,7 +1402,7 @@ def parse_judge_verdict(raw: str) -> dict[str, Any]:
             "summary": str(data.get("summary", ""))[:300],
             "raw_error": None,
         }
-    except Exception as exc:  # malformed / truncated JSON
+    except Exception as exc:  # noqa: BLE001 - malformed / truncated JSON
         ids = [issue for issue in _SALVAGE_ISSUE_RE.findall(raw or "") if issue in AUDIT_ISSUES]
         clean_match = _SALVAGE_CLEAN_RE.search(raw or "")
         if not ids and not clean_match:
@@ -1506,7 +1480,7 @@ class QualityJudge:
                     f"empty judge content (finish_reason={finish}); "
                     f"raise --judge-max-tokens if the model reasons to the cap"
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - one row must not stop the run
             logger.warning("judge call failed for %s: %s", record["id"], exc)
             return {
                 "id": record["id"],
@@ -1816,7 +1790,7 @@ def summarize(
         digest = sha.hexdigest()
 
     return {
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "input": {
             "path": os.path.abspath(input_path),
             "sha256": digest,

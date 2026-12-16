@@ -447,6 +447,8 @@ exported CSVs and PDFs — safe on a workstation with prod exports copied over.
 | `analyze_translation_rejections.py` | Replays the real postprocess filters over a final-translations CSV: reason counts (first-match / any-match / sole-cause), per-domain and per-corpus breakdown, samples. |
 | `analyze_reject_causes.py` | Upstream cause buckets (untranslated passthrough, no-Persian, glyph-exploded source) plus `--gate-replay` to re-run `source_gate` on the English side. |
 | `analyze_corpus_duplication.py` | Separates whole documents ingested twice from repeats inside one document. |
+| `audit_translation_quality.py` | Scores an exported translation CSV against the 13 known data defects (OCR soup, chunk-cut sentences, hard wraps, running headers, metadata blocks, author bios, reference lists, collapsed tables, caption-only rows, fragments, multi-section chunks, wrong source language, Persian hamza seats). Deterministic by default; `--llm-mode candidates` adds an opt-in LLM judge on flagged rows. Read-only, writes below `--out-dir` only. |
+| `repair_persian_hamza.py` | Dry-run planner for the hamza-seat repair: reports which rows and words the word list would rewrite, writes `repair_report.md` + `repair_plan.json`, and verifies the input's SHA-256 is unchanged. No `--apply` yet. |
 | `smoke_extractor_compare.py` | Compares extraction backends end-to-end (`--backends plain,pymupdf4llm,docling`). Read `dense_chars` and `expl+appr`, never `clean%` — see ARCHITECTURE §19.5 and REPORT §13.4. |
 | `dump_gate_samples.py` | Prints and writes the actual chunk text per gate verdict, so "why did the gate drop 4,308 chunks" is answerable by reading them. |
 | `reset_pipeline.py` | Clears DB rows and on-disk artifacts together for a clean re-ingest (below). |
