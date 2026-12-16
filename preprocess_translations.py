@@ -465,19 +465,92 @@ def normalize_text(text, cfg):
     return text
 
 
-_PERSIAN_WORD_CHARS = r"\u0600-\u06FF\u200c"
+# A Persian *letter* (plus the ZWNJ, which joins two parts of one word). Arabic
+# punctuation such as `،` and `؛` lives in the same Unicode block as the letters,
+# so a `\u0600-\u06FF` class would swallow it and `مسیله،` would look like a
+# word that continues after the stem. `[^\W\d_]` is "letter, no digit, no
+# underscore", which is the right test here.
+_PERSIAN_LETTER = r"(?:[^\W\d_]|\u200c)"
+# A repair stem may only be followed by an inflection or a compound head that
+# keeps the same word. Without this, prefix matching invents damage: `مومن` is a
+# prefix of `مومنتوم` ("momentum"), so a bare prefix rule would "repair" every
+# mention of momentum, and `مامور` is a prefix of `مامورو`. The list is drawn
+# from the continuations the damaged corpora actually carry; single-letter
+# clitics are deliberately absent (`ت` and `م` would let `مومنتوم` through).
+_HAMZA_CONTINUATIONS: tuple[str, ...] = (
+    # plural / possessive / comparative clitics
+    "ها",
+    "های",
+    "هایی",
+    "هایم",
+    "هایت",
+    "هایش",
+    "مان",
+    "تان",
+    "شان",
+    "ان",
+    "ات",
+    "اتی",
+    "ی",
+    "ای",
+    "ش",
+    "تر",
+    "تری",
+    "ترین",
+    "ند",
+    "اند",
+    # compound heads these stems actually take
+    "گذار",
+    "گذاری",
+    "گذارترین",
+    "پذیری",
+    "پذیر",
+    "کننده",
+    "کنندگان",
+    "کنندگانی",
+    "کنندگی",
+    "خواهی",
+    "محور",
+    "محوری",
+    "دار",
+    "نگر",
+    "نگری",
+    "سازی",
+    "ساز",
+    "بودگی",
+    "بودن",
+    "نشده",
+    "آگاهی",
+    "جمهور",
+    "جمهوری",
+    "شده",
+    "مند",
+    "مندی",
+    "آور",
+    "دهنده",
+)
+_HAMZA_CONTINUATION_RE = (
+    "(?:"
+    + "|".join(re.escape(token) for token in sorted(_HAMZA_CONTINUATIONS, key=len, reverse=True))
+    + ")"
+)
 
 
 def _hamza_repair_pattern(repairs: tuple[tuple[str, str], ...]) -> re.Pattern[str]:
     """One left-to-right alternation over the repair stems, longest first.
 
     Longest first matters: `مسیولیت` must win over `مسیول`, otherwise the short
-    stem would match and leave `یت` behind as a separate word.
+    stem would match and leave `یت` behind as a separate word. A stem matches
+    only at a word start and only when what follows is the end of the word or a
+    known continuation, which is what keeps `مومنتوم` out.
     """
     stems = "|".join(
         re.escape(wrong) for wrong, _ in sorted(repairs, key=lambda item: -len(item[0]))
     )
-    return re.compile(rf"(?<![{_PERSIAN_WORD_CHARS}])(?:{stems})")
+    return re.compile(
+        rf"(?<!{_PERSIAN_LETTER})(?:{stems})"
+        rf"(?=\u200c?{_HAMZA_CONTINUATION_RE}|(?!{_PERSIAN_LETTER}))"
+    )
 
 
 _HAMZA_REPAIR_PATTERN = _hamza_repair_pattern(PERSIAN_HAMZA_REPAIRS)
@@ -508,7 +581,7 @@ def find_persian_hamza_omissions(
         return []
     pattern = _HAMZA_REPAIR_PATTERN_OPTIONAL if include_optional else _HAMZA_REPAIR_PATTERN
     table = _hamza_repair_table(include_optional)
-    suffix_re = re.compile(rf"[{_PERSIAN_WORD_CHARS}]*")
+    suffix_re = re.compile(rf"{_PERSIAN_LETTER}*")
     found: list[tuple[str, str, str]] = []
     for match in pattern.finditer(text):
         wrong = match.group(0)

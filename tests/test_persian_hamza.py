@@ -114,6 +114,48 @@ def test_repair_skips_a_form_inside_a_zwnj_compound():
     assert pp.find_persian_hamza_omissions("جزیی", True)
 
 
+def test_repair_does_not_fire_inside_a_longer_word():
+    # `مومن` is a prefix of مومنتوم ("momentum") and `مامور` of مامورو. A bare
+    # prefix rule would rewrite every momentum mention; the continuation rule
+    # keeps them out. Measured on the regenerated export: 31 false positives
+    # (all مومنتوم/مامورو) from a prefix rule, 0 with the continuation rule.
+    text = "مومنتوم و مامورو و مومنتوم‌ها"
+    assert pp.find_persian_hamza_omissions(text) == []
+    assert pp.repair_persian_hamza(text, include_optional=True) == (text, [])
+
+
+def test_repair_matches_across_arabic_punctuation():
+    # `،` and `؛` sit in the same Unicode block as Persian letters. A
+    # `\u0600-\u06FF` word class swallowed them, so `مسیله،` was never matched;
+    # 554 occurrences in the damaged export were missed that way.
+    found = pp.find_persian_hamza_omissions("مسیله، موثر؛ مولفه.")
+    assert [word for word, _, _ in found] == ["مسیله", "موثر", "مولفه"]
+    repaired, applied = pp.repair_persian_hamza("مسیله، موثر؛", include_optional=True)
+    assert repaired == "مسئله، مؤثر؛"
+    assert len(applied) == 2
+
+
+def test_repair_keeps_inflected_and_compound_forms():
+    paired = {
+        "مسیولیت‌ها": "مسئولیت‌ها",
+        "مسیولیت‌پذیری": "مسئولیت‌پذیری",
+        "مسایلی": "مسائلی",
+        "تاثیرگذار": "تأثیرگذار",
+        "تاثیرگذارترین": "تأثیرگذارترین",
+        "موثرترین": "مؤثرترین",
+        "مولفه‌های": "مؤلفه‌های",
+        "مسیلهٔ": "مسئلهٔ",
+        "جزییات": "جزئیات",
+        "مومنان": "مؤمنان",
+        "رییس‌جمهور": "رئیس‌جمهور",
+        "جزیی‌بودن": "جزئی‌بودن",
+        "تامین‌نشده": "تأمین‌نشده",
+    }
+    for seatless, correct in paired.items():
+        repaired, _ = pp.repair_persian_hamza(seatless, include_optional=True)
+        assert repaired == correct, seatless
+
+
 def test_optional_forms_are_off_by_default():
     text = "موسسه و رییس و جزیی"
     assert pp.repair_persian_hamza(text)[0] == text

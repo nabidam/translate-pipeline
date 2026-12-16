@@ -489,36 +489,292 @@ flag yet; applying the plan is a separate, reviewed step.
 - field split: `fa` only; `en` untouched
 - input SHA-256 before and after: identical (`8a4125…16f7d`)
 
-With `--include-optional`: 14,142 rows and 53,094 replacements. Not applied
-yet — 50% of the corpus changing in one pass is a decision, not a bug fix.
+With `--include-optional`: 14,142 rows and 53,094 replacements.
 
-## 6. Gate coverage gaps
+The planner was **not** used to rewrite the served file: the correct repair is to
+regenerate from the undamaged raw export, which §5.6 records. The planner stays
+as the safety net for a file whose raw source is gone.
 
-Where each defect should have been stopped, and why it was not.
 
-| # | Issue | Owning gate today | Why it passed |
+### 5.6 The regeneration that was applied
+
+The repair table is the safety net; the real fix is that `normalize_text` no
+longer folds the four carriers, so re-running the cleaning step from the
+untouched raw export produces correct text by construction. That is what was
+done, because the raw `final_translations.csv` is undamaged: it holds 19,908
+rows with `ئ/ؤ/أ` and zero rows containing `تاثیر`, `موثر`, `مسایل` or
+`مسیله`.
+
+| Step | Result |
+|---|---|
+| Backup on the instance | `backup/2026-12-16T161239Z_pre_hamza_regen/` (371 MB: both CSVs, the YAML, the old `preprocess_translations.py`, `config.yaml`, a `chunks` snapshot, `SHA256SUMS`) |
+| Deployed code | branch HEAD (`823ef6e`) via `./deploy.sh --clean --dir …/zh_papers_pipeline`; `config.yaml` untouched |
+| Cleaning run on the instance | ~2 min, 25,730 rows |
+| New `preprocessed_translations.csv` | SHA-256 `bdb6551ddf71361b93519153116831eaec976658924b3f1c324581dfaaf3bedf`, 134,793,001 bytes |
+| Old served file | SHA-256 `8a4125…16f7d`, 26,428 rows — kept in the backup dir |
+
+Ordering note, so the two deltas are not confused with each other:
+
+- **28,781 → 25,730 rows**: 3,051 rows were dropped by the gate, up from 2,353,
+  because the newer `main` also carries the reference-heading regexes for
+  French diacritics and `bibliographie`/`références`. Those rows are genuinely
+  reference lists.
+- **26,428 → 25,730 rows**: the old served file was assembled from more than one
+  cleaning run, so its per-run dedup never saw the duplicates across runs. It
+  held exactly **698 duplicate `(en, fa)` pairs** under different ids. Dropping
+  them was the approved decision, and it is why the new file is smaller than
+  the old one even though the gate itself rejects more.
+
+Every surviving row was checked before the swap:
+
+- 25,730 rows, and `en` is byte-identical to the backup row with the same `id`
+  for all 25,730;
+- `fa` is byte-identical for 7,271 rows and identical modulo the restored hamza
+  carrier for the rest; 18,459 rows regained carriers;
+- zero rows carry `تاثیر`, `موثر`, `مسایل` or `مسیله`;
+- the audit's `persian_hamza_omission` count on the new file is **0**.
+
+The swap was a `mv` inside the instance directory, with the old file left in the
+backup dir and the rollback line appended to `notes.txt`.
+
+## 6. Why each defect survives the pipeline
+
+The question in the brief was not "which rule is missing" but "why does the bad
+row reach the training set". Answering it needs the order of the pipeline,
+because a rule can only see what exists when it runs.
+
+### 6.1 What each stage can see
+
+| # | Stage | Code | Fields it sees | Kills rows? |
+|---|---|---|---|---|
+| 1 | chunking | `translate_text.split_into_chunks`, `_split_paragraph_zh` | `en` only | no |
+| 2 | source gate | `worker_approver.approve_pending_chunks` → `source_gate.source_gate_reason` | `en` only | yes |
+| 3 | approval LLM (optional) | same worker | `en` only | yes |
+| 4 | translation | worker, `chunks.fa_text` | `en` → writes `fa` | no |
+| 5 | offline cleaning | `preprocess_translations.normalize_text` | each field separately | reformats |
+| 6 | offline filters | `preprocess_translations.FILTERS` (9 rules) | `en` + `fa` | yes |
+| 7 | dedup | `dedup_reason` | `en`+`fa` hash | yes |
+| 8 | audit | `scripts/audit_translation_quality.py` | both | measurement only |
+
+Three structural facts explain most of the list below.
+
+- **The target does not exist at approval time.** Stages 2–3 run before stage 4,
+  so no rule that needs `fa` can fire there. Every defect that lives in the
+  target — the hamza fold, target-side line breaks, a Persian caption — is
+  invisible until the offline step, which is the only stage that sees both
+  fields. This is the whole of issue 13 and half of issues 3, 5, 8, 9.
+- **The offline filters are shared with the `en`/`ru` pipelines.** Their
+  thresholds and keyword lists are English-centric: word counts assume spaces,
+  table markup assumes `|` or tabs, affiliation keywords assume `Department of
+  …`. A Chinese chunk defeats all three.
+- **Several rules are dominance-based.** A rule fires only when the offending
+  material is more than half of the chunk. That is right for boilerplate and
+  wrong for page furniture, which is 1–3 lines inside a 2,000-character chunk
+  and can never dominate.
+
+### 6.2 Per issue
+
+**1. `ocr_corruption` (848 rows).** The gate's extraction check is
+`glyph_explosion_ratio` — the share of non-blank lines that are a single
+character, rejected above 0.5. Symbol-soup blocks pass it because their lines
+carry several glyphs each; `too_many_control_chars` only counts C0 (`CORRUPT_C0_RE`),
+so C1 controls and the private-use glyphs a Symbol font leaves behind are not
+counted at all; `repeated_character_run` needs eight identical characters in a
+row, so `n n n n P r x x` is under it. The core of the class is untranslatable
+material in the source, so this is a gate fix, not a cleaning fix. Measured
+precision 0.38 (§7): a third of the flags are real, the rest are formulas and
+transliterated names, so a new rule must be narrow.
+
+**2. `truncated_sentence` (13,750 rows).** Nothing in the pipeline looks at a
+chunk's edges. Stage 1 splits on paragraph breaks and, for an over-long Chinese
+paragraph, slices contiguously at `max_chars`; stage 2 sees each chunk in
+isolation and has no neighbour text, so a half sentence is a perfectly ordinary
+chunk. The audit decides this issue by comparing adjacent chunks
+(`prev_chunk_ends_open`, `next_chunk_continues`) — evidence the gate never has.
+Fixing it means re-joining at chunk level, which changes ids; that is a
+re-ingest decision, not a filter.
+
+**3. `intra_word_linebreak` (20,559 rows).** `normalize_text` keeps the PDF's line
+structure on purpose (`text = "\n".join(cleaned_lines)`), and no filter joins
+lines afterwards, so the hard wrap of the PDF is reproduced verbatim in the CSV.
+With 0.44 precision the extra information in §7 matters: the detector calls any
+mid-sentence break a defect, and in a Chinese PDF most mid-sentence breaks are
+extraction noise but not all — the fix is to reflow, which is lossless, not to
+drop.
+
+**4. `running_header_footer` (9,663 rows).** `boilerplate_filter` is a
+dominance rule over an en/ru/fr marker list (`min_boilerplate_line_ratio: 0.5`),
+and the marker list has no CJK or Thai entries. A journal name, a volume line
+and a page number are three lines in a two-thousand-character chunk: 10–20% of
+lines, far under 50%. Precision 0.94 makes this the single best deterministic
+fix in the list.
+
+**5. `publication_metadata` (5,608 rows).** `artifact_filter` counts DOIs, URLs,
+e-mails and control characters against per-chunk ceilings of 2, 2, 2 and 50. An
+ISSN, an ISBN, a 中图分类号, a copyright line and a received/accepted date pair
+are unknown to every list in the config, and one metadata line cannot dominate.
+Precision 1.00 on 50 samples: every flag was right.
+
+**6. `author_info` (1,370 rows).** `affiliation_keywords` is
+`department, university, institute, school, college, hospital, laboratory,
+centre …`. The Chinese forms (单位, 大学, 学院, 研究所) match none of them, and
+the rule needs two keyword hits inside 30 words. E-mails are caught only above
+the artifact ceiling of 2; ORCID and 作者简介 are unknown. The 162 target-side
+flags come from names transliterated into Persian, which no source-side rule can
+see.
+
+**7. `reference_list` (74 rows).** `reject_references` works — it is
+density-based (`min_entry_density_per_1k: 6.0`, `min_reference_entries: 3`). The
+74 survivors are boundary fragments: a chunk that starts in the middle of the
+list holds one or two entries and never reaches the density floor. This is the
+one issue where the existing gate is not the problem.
+
+**8. `broken_table` (1,717 rows).** `reject_table_like` requires
+`TABLE_SEPARATORS_RE` (`|` or tab) on more than half of the lines. A PDF table
+extracted as text has no separators — it is one cell per line — so the ratio is
+0. `digit_ratio > 0.45` catches numeric tables but not text-heavy ones, and it
+is skipped for short sources by design. On the target side, cells are translated
+as prose, so the Persian column looks like a normal (if odd) paragraph.
+
+**9. `figure_table_caption` (3,471 rows).** No rule exists at any stage. A
+caption is short, alphabetic and often sits at the head or tail of a body chunk,
+so length, alpha-ratio and artifact rules all pass it. Precision 0.36 says most
+of the 3,471 hits are still worth acting on (the caption is there, the row also
+has body), which is why the fix is to *strip the caption line*, not to drop the
+row.
+
+**10. `too_short` (1,761 rows).** `length_filter.min_en_chars` is 1, and
+`reject_short_text` never rejects a pair for being short: `max_en_words: 3` only
+decides *which* short pairs get the extra tests (numeric-only, punctuation-only,
+boilerplate, person-name, alpha ratio). A five-character caption pair such as
+`شکل ۵. تلهٔ موش` is alphabetic, not boilerplate, and survives. Word counts are
+also meaningless for Chinese, where a whole clause is one whitespace token.
+
+**11. `too_long_multi_topic` (4,116 rows).** `length_filter.max_en_chars: 8000`
+against a chunker cap of about 2,000 characters means the ceiling never binds,
+and no rule can see a topic change. Precision 0.10 changes the verdict on this
+issue: nine of ten flagged rows are long but single-topic, so adding a rule here
+would cost more than it gains. The audit should keep reporting it as a
+"chunking smell", not as a defect to filter.
+
+**12. `wrong_source_language` (560 rows).** For a `zh` pipeline the only script
+tests are `language_validation.min_source_han_ratio: 0.3` and the kana test
+(`zh_min_kana_count: 10`, `zh_min_kana_share: 0.2`). Lingua then runs over a
+string that is 90% Han and answers Chinese, which is allowed. Thai, Lao, Hangul
+and Cyrillic get no rule at all. Precision 0.04 says the label is wrong for
+almost every flagged row: the source *is* Chinese, and what sits inside it is a
+Thai or English masthead — issue 4 wearing a different name. The right fix is
+the header rule from issue 4, plus a narrow "foreign script share" threshold,
+not a language classifier.
+
+**13. `persian_hamza_omission` (14,142 rows).** Covered in §5. One line of
+`PERSIAN_CHAR_MAP` in the offline normalizer folded `ئ/ؤ/أ` onto `ی/و/ا`, and
+nothing downstream inspects Persian orthography: `language_validation` checks the
+Arabic *script* ratio (0.25), which a seatless word satisfies. Because the fold
+happens in stage 5, the database and the raw export were never damaged; only the
+served CSV was. Fixed and regenerated (§5.6).
+
+### 6.3 The gap table
+
+Kept as the short form, since §6.2 is the argument and this is the summary.
+
+| # | Issue | Owning rule today | Why it passed |
 |---|---|---|---|
-| 1 | `ocr_corruption` | `source_gate.glyph_explosion_ratio` | only repeated glyphs; U+FFFD / C1 / private-use unchecked |
-| 2 | `truncated_sentence` | — | no completeness check exists |
+| 1 | `ocr_corruption` | `source_gate.glyph_explosion_ratio` | only single-char lines; C1 / private-use / U+FFFD unchecked |
+| 2 | `truncated_sentence` | — | no completeness check, and no chunk sees its neighbour |
 | 3 | `intra_word_linebreak` | `preprocess.normalize_text` | preserves line breaks by design |
-| 4 | `running_header_footer` | `boilerplate_filter` | marker list is en/ru/fr-centric; page numbers only when alone |
-| 5 | `publication_metadata` | `artifact_filter` (counts), `boilerplate_filter` (dominance) | ISBN/ISSN/classification missing; a metadata *line* never dominates |
+| 4 | `running_header_footer` | `boilerplate_filter` | marker list is en/ru/fr; dominance floor 0.5 unreachable for 3 lines |
+| 5 | `publication_metadata` | `artifact_filter` (counts) | ISSN/ISBN/classification missing; one line cannot dominate |
 | 6 | `author_info` | `artifact_filter.reject_affiliation_like` | keyword list has no CJK entries |
 | 7 | `reference_list` | `reference_filter` ✅ | works; only boundary-split fragments survive |
-| 8 | `broken_table` | `artifact_filter.reject_table_like` | requires pipe/tab markup, which PDF tables lack |
-| 9 | `figure_table_caption` | — | no caption rule |
-| 10 | `too_short` | `length_filter` (chars=1), `short_text_policy` (words) | word floors do not work for CJK |
-| 11 | `too_long_multi_topic` | `length_filter` (char cap) | a cap cannot see topics |
-| 12 | `wrong_source_language` | `foreign_language_filter` | kana-only rule with a 20% share floor; no Thai/Hangul/Cyrillic rule for `zh` |
+| 8 | `broken_table` | `artifact_filter.reject_table_like` | needs pipe/tab markup, which PDF tables lack |
+| 9 | `figure_table_caption` | — | no caption rule anywhere |
+| 10 | `too_short` | `length_filter` (chars=1), `short_text_policy` | the short policy never rejects for shortness |
+| 11 | `too_long_multi_topic` | `length_filter` (8000) | a ceiling cannot see topics; and 90% of flags are false positives |
+| 12 | `wrong_source_language` | `foreign_language_filter` | kana-only for `zh`; Han dominance makes Lingua answer Chinese |
 | 13 | `persian_hamza_omission` | `language_validation` | orthography is never inspected |
 
-Per [CONVENTIONS.md](../CONVENTIONS.md), pre-translation rejection rules belong to
-`source_gate` / the approver, while post-processing belongs to
-`preprocess_translations`. Issues 2, 3, 11 are chunking/preprocessing concerns;
-1, 4, 12 are source-rejection concerns; 5, 6, 8, 9, 10 are line-level cleaning;
-7 already works; 13 is a normalization bug.
+Per [CONVENTIONS.md](../CONVENTIONS.md), pre-translation rejection belongs to
+`source_gate` / the approver, post-processing to `preprocess_translations`.
+Issues 2, 3, 11 are chunking concerns; 1, 4, 12 are source rejection;
+5, 6, 8, 9, 10 are line-level cleaning; 7 already works; 13 was a normalizer bug
+and is fixed.
 
-## 7. Re-running and reusing the audit
+## 7. How often each detector is wrong
+
+The counts in §3 say how many rows a rule flags. They do not say how many of
+those flags are right, and a rule that over-fires is as expensive as a defect —
+it drops good pairs. So each detector was sampled and judged.
+
+```bash
+.venv-local/bin/python scripts/measure_detector_precision.py \
+  preprocessed_translations.csv \
+  --audit-dir scripts/out/quality_audit/after_hamza \
+  --per-issue 50 --workers 10
+```
+
+The sample is drawn from the rows that detector flagged, round-robin between the
+source and the target column so a lopsided field split cannot dominate it, with
+a fixed seed. The judge gets one claim per row ("is this specific defect true
+for this row?"), the detector's own evidence, and both fields with the judged
+one marked. Precision is the share of flags the judge confirmed; the interval is
+Wilson, which is honest at these sample sizes.
+
+Measured on the regenerated file (25,730 rows), 50 samples per issue:
+
+| Issue | Sampled | Confirmed | Precision | 95% CI | Verdict |
+|---|---|---|---|---|---|
+| `publication_metadata` | 50 | 50 | 1.00 | 0.93–1.00 | act on every flag |
+| `author_info` | 49 | 47 | 0.96 | 0.86–0.99 | act on every flag |
+| `running_header_footer` | 50 | 47 | 0.94 | 0.84–0.98 | act on every flag |
+| `too_short` | 50 | 37 | 0.74 | 0.60–0.84 | act, but check boundary rows |
+| `truncated_sentence` | 50 | 30 | 0.60 | 0.46–0.72 | act only after reflow |
+| `broken_table` | 50 | 23 | 0.46 | 0.33–0.60 | rule needs a tighter shape |
+| `intra_word_linebreak` | 50 | 22 | 0.44 | 0.31–0.58 | reflow, do not drop |
+| `ocr_corruption` | 50 | 19 | 0.38 | 0.26–0.52 | narrow rule, source side |
+| `figure_table_caption` | 50 | 18 | 0.36 | 0.24–0.50 | strip the line, do not drop the row |
+| `reference_list` | 40 | 13 | 0.33 | 0.20–0.48 | fragment problem; leave the filter alone |
+| `too_long_multi_topic` | 50 | 5 | 0.10 | 0.04–0.21 | do not filter |
+| `wrong_source_language` | 50 | 2 | 0.04 | 0.01–0.14 | relabel as header/footer |
+| `persian_hamza_omission` | 0 | — | — | — | 0 flags after the fix |
+
+What this changes:
+
+- **Three rules are trustworthy as they are.** `publication_metadata`,
+  `author_info` and `running_header_footer` can be converted into drops without
+  a second opinion, which also means the Persian-side halves of those issues are
+  safe to treat with the same confidence.
+- **Two "defects" should not become filters.** `too_long_multi_topic` and
+  `wrong_source_language` are mostly measuring something else — a long single
+  topic, and a foreign masthead inside Chinese prose. Filtering on them would
+  cost 90%+ good rows. The masthead case is issue 4 and gets fixed there.
+- **The two biggest counts are reformatting problems, not drop problems.**
+  `intra_word_linebreak` (20,511) and `truncated_sentence` (13,675) at 0.44/0.60
+  precision must be fixed by joining lines and re-splitting chunks, not by
+  deleting rows: a drop list built on either would throw away roughly half true
+  and half false positives, i.e. tens of thousands of usable pairs.
+- **`ocr_corruption` at 0.38** is worth a narrow rule only: symbol soup and
+  broken diacritics, not formulas, not transliterated names.
+
+Method limits that matter for reading the table:
+
+- One judge, one prompt, `temperature 0` and `thinking=off`. A first run with a
+  weaker prompt (which let the judge pivot to the *other* field) moved several
+  issues by 10–30 points, so the prompt is part of the measurement; both
+  versions and their outputs are in `scripts/out/quality_audit/after_hamza/`
+  (`precision_r1`, `precision_r2`).
+- 24 samples across the eight highest-impact issues were hand-read against the
+  judge. The judge was right on 22. The two disagreements were both label
+  mismatches, not reading errors: a Thai masthead called `ocr_corruption`
+  (that is issue 4's defect, the judge accepted the detector's label), and a
+  table fragment appended to prose called single-topic.
+- The judge is the same model family used to build the corpus, so it is not an
+  independent oracle; it is a second reader with a narrower question.
+- Prevalences in the table are not the corpus rates in §3: a flag confirmed at
+  0.94 precision in a 50-row sample still leaves an interval, and the samples
+  are per-issue, not stratified by domain.
+
+## 8. Re-running and reusing the audit
 
 Deterministic only (fast, no network):
 
@@ -558,6 +814,18 @@ one `0`/`1` column per issue id, so a filter can be written as
 `drop rows where publication_metadata or broken_table or too_short` once each
 issue's precision has been calibrated on a judged sample.
 
+To measure whether a detector is worth turning into a drop rule (this is how
+§7 was produced; it only reads the CSV, and resumes from `precision_rows.jsonl`):
+
+```bash
+.venv-local/bin/python scripts/measure_detector_precision.py \
+  preprocessed_translations.csv \
+  --audit-dir scripts/out/quality_audit/after_hamza \
+  --per-issue 50 --workers 10 --out-dir scripts/out/quality_audit/precision
+# narrower, and re-judging:
+... --issues too_short,caption --per-issue 120 --fresh
+```
+
 Useful one-liners over the output:
 
 ```bash
@@ -570,7 +838,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
   scripts/out/quality_audit/zh_clean/quality_audit_summary.json
 ```
 
-## 8. Limits
+## 9. Limits
 
 - The detectors are heuristics. They are calibrated on this corpus (500-row
   sample, then eyeballing the smallest and largest per-issue counts), but
@@ -589,17 +857,30 @@ jq -r '.hamza_top_forms[] | @tsv' \
 - The report measures the *cleaned* export. The 2,353 rows the cleaning step
   already removed were not re-examined here.
 
-## 9. Status and next step
+## 10. Status and next step
 
-Fixed so far:
+### Done
 
-1. `PERSIAN_CHAR_MAP` (§5) — the four hamza folds are gone, the repair table and
-   the dry-run planner exist, and the audit's 14,142-row count is unchanged
-   because the export itself has not been rewritten. Applying the repair is the
-   pending decision.
+1. **Issue 13, hamza** — `PERSIAN_CHAR_MAP` no longer folds `ئ/ؤ/أ`; the export
+   was regenerated from the untouched raw file and swapped in (§5.6). Audit
+   count on the served CSV: 14,142 → **0**. The repair table, the matcher and the
+   dry-run planner stay as the safety net for a file without a clean raw source.
+2. **Detector precision measured** (§7), which changed the fix plan: three rules
+   are safe to turn into drops, two should not be filtered at all, and the two
+   largest counts need reflow rather than deletion.
 
-Still to fix, in this order:
+### Order of the remaining work
 
-2. Paragraph reflow in `normalize_text` (§4.3) — join hard-wrapped lines, which
-   also drops most of §4.2 and §4.4.
-3. The gate additions tracked in §6, one issue at a time.
+| # | Work | Issues | Why this order |
+|---|---|---|---|
+| 1 | Paragraph reflow in `normalize_text` | 3, and most of 2 and 4 | lossless, hits the two largest counts, and shrinks the header problem before any header rule is written |
+| 2 | Line-level drops on the trustworthy detectors | 5, 6, 4 | precision 0.94–1.00, so no second opinion needed |
+| 3 | Caption and short-pair rules | 9, 10 | 0.36/0.74; caption line is stripped, short pair is dropped |
+| 4 | Table shape rule | 8 | needs a shape that a separator-less PDF table satisfies |
+| 5 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
+| — | Not fixed by design | 11 | precision 0.10; keep reporting, do not filter |
+| — | Chunk-level, needs re-ingest | 2 (residual) | a re-split changes ids and orphans translations |
+
+Every step re-runs the cleaning on the raw export, the 13-detector audit and the
+precision harness on the affected issues, and is compared against the backup in
+`backup/2026-12-16T161239Z_pre_hamza_regen/` before it touches the served file.
