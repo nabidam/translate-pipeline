@@ -23,7 +23,7 @@ sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
 import preprocess_translations as pp  # noqa: E402
-from source_gate import source_gate_reason  # noqa: E402
+from source_gate import source_gate_reason, strip_repeated_glyph_runs  # noqa: E402
 
 ZH_PROSE = (
     "本文研究了人口流动与城市化的关系。结果表明，这一现象对经济发展"
@@ -363,7 +363,7 @@ def _cjk_pdf(root, name, text, fontname):
     return path
 
 
-def _ingest_one_pdf(tmp_path, filename, text, fontname):
+def _ingest_one_pdf(tmp_path, filename, text, fontname, source_extra=None):
     from models import Chunk, Document
     from pdf_ingester import PdfIngesterWorker
 
@@ -371,6 +371,14 @@ def _ingest_one_pdf(tmp_path, filename, text, fontname):
     os.makedirs(os.path.join(root, "Energy"))
     _cjk_pdf(os.path.join(root, "Energy"), filename, text, fontname)
     db = _FakeDB()
+    source_cfg = {
+        "input_root": root,
+        "min_chars_per_page": 40,
+        "domain_dirs": {"Energy": "Energy Engineering"},
+        "max_doc_kana_share": 0.20,
+    }
+    if source_extra:
+        source_cfg.update(source_extra)
     worker = PdfIngesterWorker(
         db,
         {
@@ -379,19 +387,14 @@ def _ingest_one_pdf(tmp_path, filename, text, fontname):
             "split_workers": 1,
             "source_language": "zh",
         },
-        {
-            "input_root": root,
-            "min_chars_per_page": 40,
-            "domain_dirs": {"Energy": "Energy Engineering"},
-            "max_doc_kana_share": 0.20,
-        },
+        source_cfg,
     )
     assert worker.ingest_new_pdfs(executor=_InlineExecutor()) == 1
     with db.get_session() as session:
         return session.query(Document).one(), session.query(Chunk).count()
 
 
-def _ingest_pdf_chunk_texts(tmp_path, filename, text, fontname):
+def _ingest_pdf_chunk_texts(tmp_path, filename, text, fontname, source_extra=None):
     from chunk_cache import cache_path, load_chunk_texts
     from models import Document
     from pdf_ingester import PdfIngesterWorker
@@ -401,6 +404,14 @@ def _ingest_pdf_chunk_texts(tmp_path, filename, text, fontname):
     _cjk_pdf(os.path.join(root, "Energy"), filename, text, fontname)
     db = _FakeDB()
     chunks_dir = os.path.join(str(tmp_path), "chunks")
+    source_cfg = {
+        "input_root": root,
+        "min_chars_per_page": 100,
+        "domain_dirs": {"Energy": "Energy Engineering"},
+        "max_doc_kana_share": 0.20,
+    }
+    if source_extra:
+        source_cfg.update(source_extra)
     worker = PdfIngesterWorker(
         db,
         {
@@ -409,12 +420,7 @@ def _ingest_pdf_chunk_texts(tmp_path, filename, text, fontname):
             "split_workers": 1,
             "source_language": "zh",
         },
-        {
-            "input_root": root,
-            "min_chars_per_page": 100,
-            "domain_dirs": {"Energy": "Energy Engineering"},
-            "max_doc_kana_share": 0.20,
-        },
+        source_cfg,
     )
     assert worker.ingest_new_pdfs(executor=_InlineExecutor()) == 1
     with db.get_session() as session:
@@ -437,6 +443,57 @@ def test_short_chinese_pdf_still_ingests(tmp_path):
     doc, chunks = _ingest_one_pdf(tmp_path, "zh.pdf", ZH_PROSE, "china-s")
     assert doc.status == DocumentStatus.ACTIVE
     assert chunks >= 1
+
+
+def test_strip_repeated_glyph_runs_removes_header_junk():
+    junk = "櫁" * 42
+    text = f"{junk}\n本章讨论飞机的飞行性能与操纵性。\n{junk}第１章"
+
+    cleaned = strip_repeated_glyph_runs(text, min_run=8)
+
+    assert "櫁" not in cleaned
+    assert "本章讨论飞机的飞行性能与操纵性。" in cleaned
+    assert "第１章" in cleaned
+    # The junk chunk fails the gate before cleanup and passes after it.
+    assert source_gate_reason(text, _zh_cfg()) == "repeated_character_run"
+    assert source_gate_reason(cleaned, _zh_cfg()) is None
+
+
+def test_strip_repeated_glyph_runs_keeps_punctuation_and_short_runs():
+    rulers = "--------------------"
+    leaders = "……………………"
+    ellipsis = "。。。。。。。。。。。。"
+    text = f"{rulers}\n{leaders}\n{ellipsis}\n{'櫁' * 7}。"
+
+    assert strip_repeated_glyph_runs(text, min_run=8) == text
+
+
+def test_repeated_glyph_cleanup_is_opt_in(tmp_path):
+    text = f"{'X' * 24}\n{ZH_PROSE}"
+
+    _, raw_chunks = _ingest_pdf_chunk_texts(
+        tmp_path,
+        "zh_junk_off.pdf",
+        text,
+        "china-s",
+        source_extra={"min_chars_per_page": 40},
+    )
+    raw_text = "\n".join(raw_chunks)
+    assert "X" * 24 in raw_text
+
+    _, clean_chunks = _ingest_pdf_chunk_texts(
+        tmp_path / "clean",
+        "zh_junk_on.pdf",
+        text,
+        "china-s",
+        source_extra={
+            "min_chars_per_page": 40,
+            "repeated_glyph_cleanup": {"enabled": True},
+        },
+    )
+    clean_text = "\n".join(clean_chunks)
+    assert "XXXX" not in clean_text
+    assert ZH_PROSE[:10] in clean_text
 
 
 def _zh_pipeline(tmp_path, backend="plain", max_chars=2000, *, gate_path=None):

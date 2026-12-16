@@ -104,9 +104,9 @@ class ExtractorWorker:
     def run_submission_cycle(self, today):
         """Pulls pending chunks and submits them through the configured backend."""
         if self.backend == "codex":
-            return self._run_codex_cycle(today)
+            return self._run_synchronous_cycle(self._run_codex_cycle, "Codex", today)
         if self.backend == "normal":
-            return self._run_normal_cycle(today)
+            return self._run_synchronous_cycle(self._run_normal_cycle, "Normal", today)
         logger.debug(f"Starting submission cycle for {today}")
 
         # Check active batches limit before doing anything else.
@@ -899,6 +899,52 @@ class ExtractorWorker:
 
         self._release_deferred_chunks([], missing_text_chunks)
         return len(export_records)
+
+    def _run_synchronous_cycle(self, cycle, label: str, today):
+        """Run a translate-and-commit cycle, keeping the SUBMITTING invariant.
+
+        ``SUBMITTING`` is a transient lock and ``lock_pending_chunks`` only ever
+        selects ``PENDING``, so a row left behind is stranded by construction:
+        never translated, never failed, and its document never reaches
+        ``COMPLETED``. Startup recovery covers a killed process but not a leak
+        inside a long-lived daemon.
+
+        The per-chunk backends translate and commit inside the cycle call, so at
+        its boundaries nothing of theirs is in flight and every ``SUBMITTING``
+        row is abandoned by definition. Sweeping both before and after (the
+        latter also on failure) means a cycle can never strand a row and the
+        next cycle never starts on top of a stale lock. The batch backend keeps
+        its lock across provider polls and is deliberately not wrapped here.
+
+        Measured on zh_books_pipeline (2026-12-14): a ``normal`` cycle logged
+        "finished" while 500 approved rows stayed ``SUBMITTING``, and every
+        later cycle settled only its own set, so those chunks were never
+        translated.
+        """
+        self._release_abandoned_locks(label)
+        try:
+            return cycle(today)
+        finally:
+            self._release_abandoned_locks(label)
+
+    def _release_abandoned_locks(self, label: str) -> None:
+        """Return rows left locked in SUBMITTING to PENDING."""
+        with self.db.get_session() as session:
+            released = (
+                session.query(Chunk)
+                .filter(Chunk.status == ChunkStatus.SUBMITTING)
+                .update(
+                    {Chunk.status: ChunkStatus.PENDING, Chunk.batch_id: None},
+                    synchronize_session=False,
+                )
+            )
+            session.commit()
+        if released:
+            logger.warning(
+                "%s cycle: released %d chunk(s) stranded in SUBMITTING -> PENDING",
+                label,
+                released,
+            )
 
     def _run_codex_cycle(self, today):
         """Pulls pending chunks, translates each chunk via OpenAI Codex CLI, and commits results."""

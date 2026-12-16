@@ -1349,6 +1349,62 @@ ingest cycle re-run them. Gate quarantines are retryable the same way with
 `--reason-prefix ocr_quality_gate` (the OCR text comes from the cache, so
 only the judge pass is re-paid).
 
+### 19.10 Repeated-glyph running headers (Chinese books)
+
+A second extraction defect, independent of glyph explosion: some PDFs map a
+running header/footer glyph to one arbitrary character repeated dozens of times
+(`櫁櫁櫁…`, or a long run of a PUA/mis-mapped Han character). The body text is
+otherwise clean, but `filters.repetition_filter` (`repeated_character_run`, any
+non-whitespace character repeated `max_repeated_char_run` times, default 8)
+rejects **every chunk that carries the header**. On the first
+`zh_books_pipeline` corpus this cost one 192-page book 183 of its 192 chunks
+(5% approved); seven of the 15 text-layer books were affected.
+
+**Fix — `source.repeated_glyph_cleanup` (opt-in, default off).** After the
+primary extraction / OCR and before splitting, `strip_repeated_glyph_runs`
+removes runs of a single non-whitespace character at or above `min_run`
+(default 8). Runs of whitespace, punctuation, table rules and bullets
+(`-—_=_.·…、,，。;；:：!！?？'"“”‘’()（）[]【】{}<>《》|/\*#•●○◇◆★☆~`^&%$@+`)
+are left untouched, because those are legitimate formatting (dotted TOC
+leaders, ellipses, table rules). Matching is per line (`.` does not cross
+newlines), and the cleanup runs before chunking so the chunk cache and hashes
+reflect the cleaned text.
+
+Why opt-in: cleaning rewrites chunk text, so without a flag every existing
+instance's chunk hashes and exports would change for sources that already work.
+`zh_books_pipeline` is the first instance with `enabled: true`. With it, the
+worst book moved from 9 to 180 approved chunks (5% → 94%) and the corpus total
+rose by 245 approved chunks; the seven affected books lost 283–9,189 junk
+characters each. Tests:
+`tests/test_chinese_ingestion.py::test_strip_repeated_glyph_runs_removes_header_junk`,
+`…_keeps_punctuation_and_short_runs`, `…_is_opt_in`.
+
+### 19.11 Stale `SUBMITTING` locks in the per-chunk backends
+
+`SUBMITTING` is a transient lock and `DBManager.lock_pending_chunks` only ever
+selects `PENDING`, so a row left behind is stranded by construction: never
+translated, never failed, and its document never reaches `COMPLETED`. Startup
+recovery (`reset_submitting_chunks`) covers a killed process, but not a leak
+inside a long-lived daemon.
+
+Observed on `zh_books_pipeline` (2026-12-14): a `normal`-backend cycle logged
+`Normal translation cycle finished: 500 chunks completed/reused` and its `STATS`
+line still showed `submitting=500`; every following cycle settled only its own
+lock, so 500 approved chunks stayed stuck for the rest of the run. The exact
+trigger was not reproducible from the log (that run also lost a cycle to an
+external kill), and the refill rounds in `_collect_translation_chunks` can lock
+more rows than the request file carries — but the real defect is that nothing
+asserted the invariant "a per-chunk cycle ends with `submitting == 0`".
+
+**Fix.** `ExtractorWorker._release_abandoned_locks` runs at the start of every
+`normal` and `codex` cycle and returns any remaining `SUBMITTING` row to
+`PENDING` (clearing `batch_id`), logging a warning with the count. It is sound
+for these backends because they translate and commit inside the cycle call, so
+at cycle start nothing of theirs can be in flight. The batch backend keeps its
+lock across provider polls and must not be swept. Tests:
+`tests/test_normal_translator.py::test_normal_cycle_releases_chunks_stranded_in_submitting`,
+`…::test_release_abandoned_locks_is_idempotent`.
+
 ## 20. Ingestion robustness, SBD shadow-string segmentation, and quarantine invariants
 
 ### 20.1 The C0 numbered-list parser crash

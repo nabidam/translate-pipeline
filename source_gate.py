@@ -175,6 +175,45 @@ def glyph_explosion_ratio(text):
     return sum(1 for line in lines if len(line) == 1) / len(lines)
 
 
+# Characters whose repetition is legitimate text rather than extraction junk:
+# whitespace, punctuation, table/rule characters and bullets. A run of a CJK
+# ideograph (or any other content character) this long is a font/CMap artifact;
+# keeping it makes the whole paragraph fail the repeated-character gate.
+_GLYPH_RUN_SAFE_CHARS = frozenset(
+    " \t\r\n\u3000"
+    "-—_=_.·…、,，。;；:：!！?？'\"“”‘’"
+    "()（）[]【】{}<>《》|/\\*#•●○◇◆★☆"
+    "~`^&%$@+"
+)
+
+
+def strip_repeated_glyph_runs(text, min_run=8):
+    """Drop extraction-junk runs of one content character from ``text``.
+
+    Some PDFs map a running header/footer glyph to an arbitrary CJK/Unicode
+    character repeated dozens of times (e.g. ``櫁櫁櫁…``). The text is otherwise
+    fine, but the run makes the whole chunk fail the repeated-character gate,
+    so a usable book loses nearly every paragraph. Punctuation/rule characters
+    are left alone (dotted TOC leaders, table rules, ellipses), and runs are
+    matched per line because ``.`` does not cross newlines.
+    """
+    if not text:
+        return text
+    try:
+        min_run = int(min_run)
+    except (TypeError, ValueError):
+        min_run = 8
+    if min_run < 2:
+        raise ValueError("min_run must be at least 2")
+    pattern = re.compile(rf"(.)\1{{{min_run - 1},}}")
+    return pattern.sub(
+        lambda match: (
+            "" if match.group(1) not in _GLYPH_RUN_SAFE_CHARS else match.group(0)
+        ),
+        text,
+    )
+
+
 def en_is_short(en, cfg):
     """Approximate short-text detection from the source alone.
 

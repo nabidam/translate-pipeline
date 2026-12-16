@@ -361,3 +361,103 @@ def test_extractor_normal_cycle_missing_result_is_a_failed_attempt(
         chunk = session.get(Chunk, 101)
         assert chunk.status == ChunkStatus.PENDING
         assert chunk.attempts == 1
+
+
+def test_normal_cycle_releases_chunks_stranded_in_submitting(tmp_path):
+    """A row a previous cycle left in SUBMITTING must not be stranded forever.
+
+    Regression for zh_books_pipeline 2026-12-14: a cycle logged "finished" while
+    500 approved rows stayed SUBMITTING, and every later cycle settled only its
+    own set, so those chunks were never translated (lock_pending_chunks only
+    picks PENDING).
+    """
+    db = FakeDB()
+    chunks_dir = str(tmp_path / "chunks")
+    os.makedirs(chunks_dir, exist_ok=True)
+    with db.get_session() as session:
+        session.add(
+            Document(id=1, rel_path="physics/doc1.pdf", sha256="abc", domain="Physics")
+        )
+        session.add_all(
+            [
+                Chunk(
+                    id=101,
+                    document_id=1,
+                    chunk_idx=0,
+                    domain="Physics",
+                    status=ChunkStatus.SUBMITTING,
+                    approved=True,
+                ),
+                Chunk(
+                    id=102,
+                    document_id=1,
+                    chunk_idx=1,
+                    domain="Physics",
+                    status=ChunkStatus.PENDING,
+                    approved=True,
+                ),
+            ]
+        )
+        session.commit()
+
+    with open(cache_path(chunks_dir, 1), "w", encoding="utf-8") as f:
+        f.write(
+            json.dumps(
+                {"corpus_id": "1", "chunks": ["First sentence.", "Second sentence."]}
+            )
+            + "\n"
+        )
+
+    cfg = {
+        "backend": "normal",
+        "chunks_dir": chunks_dir,
+        "batches_dir": str(tmp_path / "batches"),
+        "fail_key": "__TRANSLATION_FAILED__",
+        "chunks_per_batch_file": 10,
+        "max_chunk_retries": 3,
+        "math_protection": {"enabled": False, "contract_version": 1},
+        "llm": {"model": "test-model", "disabled_keys": []},
+        "normal": {"workers": 2, "batch_size": 10},
+        "postprocess": {"enabled": False},
+    }
+    worker = ExtractorWorker(
+        db,
+        cfg,
+        Accounts({"acct0": _client(_fa_from_target)}, AccountPool(["acct0"])),
+        "system prompt",
+    )
+
+    processed = worker.run_submission_cycle(datetime.now(UTC).date())
+
+    assert processed == 2
+    with db.get_session() as session:
+        stranded = session.get(Chunk, 101)
+        assert stranded.status == ChunkStatus.DONE
+        assert stranded.fa_text == "ترجمه: First sentence."
+        assert session.get(Chunk, 102).status == ChunkStatus.DONE
+
+
+def test_release_abandoned_locks_is_idempotent(tmp_path):
+    db = FakeDB()
+    with db.get_session() as session:
+        session.add(
+            Document(id=1, rel_path="physics/doc1.pdf", sha256="abc", domain="Physics")
+        )
+        session.add(
+            Chunk(
+                id=201,
+                document_id=1,
+                chunk_idx=0,
+                domain="Physics",
+                status=ChunkStatus.SUBMITTING,
+                approved=True,
+            )
+        )
+        session.commit()
+
+    worker = ExtractorWorker(db, {"backend": "normal"}, None, "prompt")
+    worker._release_abandoned_locks("Normal")
+    worker._release_abandoned_locks("Normal")
+
+    with db.get_session() as session:
+        assert session.get(Chunk, 201).status == ChunkStatus.PENDING
