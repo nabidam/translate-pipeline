@@ -27,8 +27,9 @@ Domain spread: Energy Engineering 9,981 · Interdisciplinary 8,957 · Aerospace
 Engineering 6,317 · Computer Science 1,024 · Electrical Engineering 149.
 
 That is the snapshot the review was taken on. It has since been regenerated
-twice from the untouched raw export: the hamza fix (§5.6), the reflow (§8.4) and
-the furniture drop (§9.6). What is served now is the file in §9.6.
+from the untouched raw export: the hamza fix (§5.6), the reflow (§8.4), the
+furniture drop (§9.6), the caption drop and the thin-source drop (§10.5). What
+is served now is the file in §10.5.
 
 The row count matches the export described in
 [`reports/zh_papers_pipeline_FINAL_2026-12-14.md`](../reports/zh_papers_pipeline_FINAL_2026-12-14.md)
@@ -102,9 +103,11 @@ Rows = distinct rows carrying the issue (not (row, field) pairs). "Source" and
 | 12 | `wrong_source_language` | 561 | 2.1% | 561 | — |
 | 13 | `persian_hamza_omission` | 14,142 | 53.5% | — | 14,142 |
 
-A fourteenth id, `furniture_dominated`, was added while fixing 4–6. It is not a
-defect of the data but the shape of the fix: a row whose source is nothing but
-page furniture. It is described in §9 and measured like the rest.
+Three ids were added while fixing, because a fix has a shape of its own that is
+narrower than the defect: `furniture_dominated` (a row that is nothing but page
+furniture, §9), `caption_only` (a row that is nothing but figure/table captions)
+and `short_pair` (a source too thin to teach). Each is measured like the rest;
+the broad detectors they narrow stay in the report.
 
 Only **1,113 rows (4.2%)** are clean under all 13 detectors. The dataset is not
 "mostly fine with a few bad rows": the defects are pervasive, and several are
@@ -646,10 +649,11 @@ as prose, so the Persian column looks like a normal (if odd) paragraph.
 
 **9. `figure_table_caption` (3,471 rows).** No rule exists at any stage. A
 caption is short, alphabetic and often sits at the head or tail of a body chunk,
-so length, alpha-ratio and artifact rules all pass it. Precision 0.36 says most
-of the 3,471 hits are still worth acting on (the caption is there, the row also
-has body), which is why the fix is to *strip the caption line*, not to drop the
-row.
+so length, alpha-ratio and artifact rules all pass it. Precision 0.36 means 64%
+of the flags are a caption *inside* a body chunk, and the judged sample refused
+them: the row is a usable pair and the caption is only noise. The fix that
+survived is the opposite of stripping — drop the row that is caption and nothing
+else (§10.1).
 
 **10. `too_short` (1,761 rows).** `length_filter.min_en_chars` is 1, and
 `reject_short_text` never rejects a pair for being short: `max_en_words: 3` only
@@ -763,6 +767,10 @@ What this changes:
   and half false positives, i.e. tens of thousands of usable pairs.
 - **`ocr_corruption` at 0.38** is worth a narrow rule only: symbol soup and
   broken diacritics, not formulas, not transliterated names.
+- **The two 0.36/0.74 rules became narrow drops, not detectors.** Both were
+  re-shaped until the judged sample agreed, and the shape is far narrower than
+  the detector: a caption and nothing else (1.00), and a source under ten
+  characters with no sentence in it (1.00) — §10.
 - **High precision on a defect does not make a whole-row drop safe.** Those
   three rules are precise about the *presence* of furniture; that says nothing
   about whether the row is worth keeping. Measured on the population the rule
@@ -1050,7 +1058,138 @@ duplicate ids 0, empty `en` 0, empty `fa` 0, control characters 0. 725 rows
 removed, 0 added, and every field of every surviving row is byte-identical to
 the old file.
 
-## 10. Re-running and reusing the audit
+## 10. Issues 9 and 10 in depth: captions and fragments
+
+Both detectors were good at finding something and unclear about what to do with
+it: `figure_table_caption` at 0.36 and `too_short` at 0.74. Neither could become
+a drop at the shape it was written in. Both fixes are narrow whole-row drops,
+re-shaped until a judged sample agreed, and the shape is much narrower than the
+detector.
+
+### 10.1 Issue 9: a caption and nothing else
+
+The detector flags 3,459 rows. A judged sample of 50 confirmed 18: **precision
+0.36**, and the objection was the same in almost every case — the chunk has a
+caption line, but it also has the body text the caption belongs to. A caption
+inside a paragraph is noise, not a broken pair.
+
+The obvious fix, stripping the caption line, fails for the reason §9.2 gives:
+`en` and `fa` are wrapped independently, so cutting the caption out of the
+source leaves its Persian rendering behind. And it would be aimed at the wrong
+64% of the flags.
+
+What survived is the opposite: reject the row where the source is caption and
+nothing else.
+
+| Condition | Value |
+|---|---|
+| every source line opens with `图/圖/図/表/Fig/Table/Tab` + a number | required |
+| total source characters | ≤160 |
+| a line ending a sentence (`。！？`) | never this defect |
+
+Measured: **335 rows, precision 1.00 (40/40, 95% CI 0.91–1.00)**. The `表`
+marker is not in the existing figure detector, which deliberately reports `表`
+mentions inside prose; this rule needed it.
+
+### 10.2 Issue 10: a source too thin to teach
+
+`too_short` flags 1,028 rows on the served file (1,761 before the furniture
+drop) at precision 0.74. The root cause is arithmetic: the pipeline's floor is
+`short_text_policy.max_en_words: 3`, and a Chinese clause is one whitespace
+token, so a whole sentence counts as one word. Chinese has to be measured in
+characters.
+
+The first attempt used the character floor from §4.10, twenty characters. That
+flags 1,362 rows and judged **0.75** — the same score as the word floor, because
+the shape is wrong rather than the unit. The judge's rejects at that band were
+consistent:
+
+- a complete clause: "教学案例不是标准答案" (10 characters, subject + negation +
+  predicate);
+- a narrative line with names and a date, from the 道光 records;
+- a full heading phrase, e.g. "1. 职场不文明行为与员工工作-家庭冲突";
+- a descriptive caption, e.g. "表2 模型分类结果及数据的实际分布".
+
+Ten characters is where the sample turns over. Below it every row was a label, a
+unit, a table header, a name with its comma or a bare number; at ten and above
+they were phrases and clauses worth keeping.
+
+| Band | Rows | Precision |
+|---|---|---|
+| source words ≤3 (the existing rule) | 1,028 | 0.74 |
+| source <20 characters | 1,362 | 0.75 |
+| **source <10 characters, no sentence end** | **653** | **1.00 (40/40, CI 0.91–1.00)** |
+
+### 10.3 Measured effect
+
+Two regenerations, each its own swap so the effect stays attributable. Caption
+first, so a one-line caption row is reported by the more specific rule.
+
+| Issue | Served | + caption | + short pair |
+|---|---|---|---|
+| `figure_table_caption` | 3,459 | 3,124 | 3,119 |
+| `too_short` | 1,028 | 877 | 277 |
+| `caption_only` | 335 | 0 | 0 |
+| `short_pair` | 653 | 600 | 0 |
+| `ocr_corruption` | 851 | 851 | 792 |
+| `truncated_sentence` | 13,464 | 13,331 | 13,303 |
+| `running_header_footer` | 8,406 | 8,408 | 8,394 |
+| `publication_metadata` | 4,691 | 4,691 | 4,690 |
+| `author_info` | 1,396 | 1,396 | 1,396 |
+| `intra_word_linebreak` | 9,434 | 9,434 | 9,434 |
+| `broken_table` | 1,782 | 1,782 | 1,782 |
+| `reference_list` | 73 | 73 | 73 |
+| `too_long_multi_topic` | 4,117 | 4,117 | 4,117 |
+| `wrong_source_language` | 560 | 559 | 556 |
+| `furniture_dominated` | 7 | 7 | 12 |
+| **rows** | **24,990** | **24,655** | **24,055** |
+| rows clean under all 16 | 3,542 | 3,577 | 3,569 |
+
+Row deltas: 335 for the caption rule, 600 for the short-pair rule, 0 added
+either time; all 49,310 and 48,110 fields of the survivors were byte-identical
+to the file before each swap. The short-pair rule fires 812 times inside the
+cleaner but removes 600 rows: dropping one row of a duplicate pair makes its
+twin acceptable, so `duplicate_exact_pair` falls from 285 to 87. The 60-row
+`ocr_corruption` drop in the same swap is ordering — a short garbled line is
+reported as `short_pair` now that the rule sits before language validation.
+
+The clean-row count barely moves because these are removals: 935 rows leave and
+the rows that remain were already counted as clean or not.
+
+### 10.4 What this does not fix, and why
+
+- **A caption inside a body chunk stays** (3,119 `figure_table_caption` rows).
+  Removing it needs the `fa` side to drop the same sentence, i.e. a matching
+  rule on both fields plus an agreement check, and a caption is a whole line in
+  one field but a clause inside a paragraph in the other. Not a deterministic
+  one-liner, and the body is the pair.
+- **A 10–19 character heading or title stays.** The judged sample called those
+  usable content; the boundary is a label, not a length. The 277 remaining
+  `too_short` rows are mostly exactly that: 10–19 character headings, titles and
+  table cells (`额定蒸发量 / t/h / 220`). Twelve of them are under ten characters
+  and survive because they end a sentence.
+- **Target-side shortness is a different defect.** A long source with a short
+  Persian rendering is a truncation or a failed translation, which issue 2 and
+  the truncated-sentence work cover; a character floor on the source cannot see
+  it.
+
+### 10.5 The two regenerations that were applied
+
+| Step | Caption (issue 9) | Short pair (issue 10) |
+|---|---|---|
+| Backup on the instance | `backup/2026-12-16T185703Z_pre_caption/` | `backup/2026-12-16T185956Z_pre_short_pair/` |
+| Deployed code | `f6b7f96` | same commit |
+| Cleaning run on the instance | 2m24s, 24,655 rows | 2m23s, 24,055 rows |
+| New file | `d9ae1d5c…76a4`, 134,147,692 bytes | `3dc2a86f…361f`, 134,086,332 bytes |
+| Old served file | `cba39add…766d`, 24,990 rows | `d9ae1d5c…76a4`, 24,655 rows |
+| `db_writes` | none | none |
+
+Both instance runs were byte-identical to the local run of the same commit, and
+both files passed the structural check before the swap: duplicate ids 0, empty
+`en` 0, empty `fa` 0, control characters 0. Rollback for either is a single `cp`
+from its backup directory, and the `notes.txt` there says which file.
+
+## 11. Re-running and reusing the audit
 
 Deterministic only (fast, no network):
 
@@ -1114,7 +1253,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
   scripts/out/quality_audit/zh_clean/quality_audit_summary.json
 ```
 
-## 11. Limits
+## 12. Limits
 
 - The detectors are heuristics. They are calibrated on this corpus (500-row
   sample, then eyeballing the smallest and largest per-issue counts), but
@@ -1136,7 +1275,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
 - The report measures the *cleaned* export. The 2,353 rows the cleaning step
   already removed were not re-examined here.
 
-## 12. Status and next step
+## 13. Status and next step
 
 ### Done
 
@@ -1159,23 +1298,30 @@ jq -r '.hamza_top_forms[] | @tsv' \
    0.35 and 0.57 precision for the wider shapes, **1.00 (40/40)** for "no content
    line at all". 725 rows removed, nothing else touched. Regenerated and
    swapped in — see §9.6.
+5. **Issue 9, caption records** (§10.1) — a row whose source is nothing but
+   figure/table captions is rejected. The detector's 0.36 precision is a flag
+   for a caption *inside* body text, which stays; the narrow rule measured
+   **1.00 (40/40)** and removes 335 rows (§10.5).
+6. **Issue 10, thin sources** (§10.2) — the word floor cannot see Chinese, where
+   a clause is one token, so the rule counts characters. Twenty characters still
+   scored 0.75; ten scored **1.00 (40/40)** and removes 600 rows (§10.5).
 
 ### Order of the remaining work
 
 | # | Work | Issues | Why this order |
 |---|---|---|---|
-| 1 | Caption and short-pair rules | 9, 10 | 0.36/0.74; caption line is stripped, short pair is dropped |
-| 2 | Table shape rule | 8 | needs a shape that a separator-less PDF table satisfies |
-| 3 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
+| 1 | Table shape rule | 8 | needs a shape that a separator-less PDF table satisfies |
+| 2 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
 | — | Whole-row drop on furniture | 4, 5, 6 | done at 1.00 precision for the pure-furniture band only (§9); the wider bands measured 0.35 and 0.57 and were rejected |
+| — | Caption-only and thin-source drops | 9, 10 | done, each its own swap (§10); the wider bands measured 0.36, 0.74 and 0.75 and were rejected |
 | — | Not fixed by design | 11 | precision 0.10; keep reporting, do not filter |
 | — | Chunk-level, needs re-ingest | 2 (residual) | a re-split changes ids and orphans translations |
 
-Every step re-runs the cleaning on the raw export, the 14-detector audit and the
+Every step re-runs the cleaning on the raw export, the 16-detector audit and the
 precision harness on the affected issues, and is compared against the previous
 served file (kept under `backup/`) before it touches the served file.
 
-The file served as of this writing: **24,990 rows**, SHA-256
-`cba39add8d5f9af4f1fa86bed153e82ff61face2d1fed114c3d9e9bd99a5766d`, produced
-by `6f8f70f` (§9.6). Rollback for either of the last two swaps is a single `cp`
-from its backup directory.
+The file served as of this writing: **24,055 rows**, SHA-256
+`3dc2a86f1ce81f612184c2e6325983ffdf3ba7c6fadecf6817017ceb444f361f`, produced
+by `f6b7f96` (§10.5). Rollback for the last swap is a single `cp` from
+`backup/2026-12-16T185956Z_pre_short_pair/`.

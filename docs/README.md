@@ -55,8 +55,9 @@ before treating a finding as still applicable.
   the 13 reported dataset defects with per-issue counts over the 26,428-row
   export, their root causes (including `PERSIAN_CHAR_MAP` for the lost Persian
   hamza), why each one survives the gate and approval stages, the measured
-  false-positive rate of every detector, and the three regenerations of the
-  served file that followed (hamza map, paragraph reflow, page-furniture drop).
+  false-positive rate of every detector, and the regenerations of the served
+  file that followed (hamza map, paragraph reflow, and the page-furniture,
+  caption and thin-source drops).
   Tooling:
   [`scripts/audit_translation_quality.py`](../scripts/audit_translation_quality.py)
   reproduces the counts and can run an LLM judge over candidate rows;

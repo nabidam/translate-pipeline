@@ -1476,6 +1476,12 @@ Also flag the same defect with suffixes (مسیولیتها, تاثیرگذار)
 (running head, printed page number, DOI/ISSN/classification block, author \
 biography and affiliation) with no content line left; a title page is NOT this \
 defect, its title and author names are content.
+15. caption_only (source) — the chunk is nothing but figure/table captions \
+(图4 …, 表 2 …, Fig. 3 …, Table 1 …) with no body text; a caption line inside \
+a chunk that also has body text is NOT this defect.
+16. short_pair (pair) — the source is too thin to teach anything, e.g. a label, \
+a unit, a table header, a bare number or a name with its comma, with no sentence \
+in it. Judge the source, not the Persian length.
 
 Detector hints are unverified regex guesses: confirm or refute them, and add any \
 issue they missed. Return JSON only:
