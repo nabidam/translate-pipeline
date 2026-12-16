@@ -7,6 +7,7 @@ translate_batches/
 translate_chunks/
 final_translations.csv
 preprocessed_translations.csv
+zh_papers_clean_translations.csv
 preprocess_report_*.json
 translate_fails.jsonl
 translate_rate_limit.jsonl
