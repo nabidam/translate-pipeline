@@ -875,6 +875,40 @@ between two equally valid reasons. Nothing else moved. The 22 reference drops
 are the detector working for the first time: a reference entry split across two
 lines read as prose, so the entry-density rule could not see it.
 
+### 8.4 The regeneration that was applied
+
+The reflow rewrites the text of every row, so it was applied the same way as the
+hamza fix: back up the served file, deploy, re-run the offline cleaning from the
+undamaged raw export, verify, swap.
+
+| Step | Result |
+|---|---|
+| Backup on the instance | `backup/2026-12-16T171536Z_pre_reflow/` (served CSV, the old `preprocess_translations.py` and `.yaml`, `config.yaml`, `SHA256SUMS`, `notes.txt` with the rollback line) |
+| Deployed code | branch HEAD (`6950f0e`) via `./deploy.sh --clean --dir …/zh_papers_pipeline`; `config.yaml` untouched, `preprocess_translations.yaml` now carries `normalization.reflow` |
+| Cleaning run on the instance | 2m10s, 25,715 rows |
+| New `preprocessed_translations.csv` | SHA-256 `fbf89d8877e2a68c38bf66e0adb43cf83cff4ee648e0dffa4b5e3531bfab1486`, 134,396,786 bytes |
+| Old served file | SHA-256 `bdb6551d…3bedf`, 25,730 rows — kept in the backup dir |
+| `db_writes` | none; the served CSV is what the app reads |
+
+Two independent runs of the same commit — one locally, one on the instance from
+the instance's own copy of the raw export — produced **byte-identical** files
+(same SHA-256), so the reflow has no hidden dependence on machine, locale or
+dict order.
+
+25,730 → 25,715 rows, and the 15-row delta is fully accounted for:
+
+| Change | Rows | Why |
+|---|---|---|
+| newly rejected as `reference_like` | 22 | a reference entry split across two lines read as prose, so the entry-density floor could not see it; joined, it can |
+| newly rejected as `non_english_language` | 1 | a formula table the join flattened into one line, which Lingua then reads as symbol soup |
+| newly accepted | 8 | 7 rows whose preserved Chinese name was split across a source wrap, 1 repeated-line table |
+
+Every surviving row was checked before the swap: `en` and `fa` are identical to
+the backup row with the same `id` after stripping whitespace for 51,272 of
+51,414 fields; the 142 that differ are 141 dehyphenations of a word broken at
+the line end and 1 restored ZWNJ in `می`; there are no other byte differences.
+Zero rows carry a hamza omission, zero ids are duplicated, no `fa` is empty.
+
 ## 9. Re-running and reusing the audit
 
 Deterministic only (fast, no network):
@@ -977,8 +1011,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
    postal-code author blocks, formulas and table rows. Implemented with 22
    tests. Cleaning the raw export with it takes `intra_word_linebreak` from
    20,511 to 9,459 and raises the all-detectors-clean share from 1,346 rows to
-   3,558. The regenerated file is not swapped in yet: it changes the text of every
-   served row, which is a decision for the dataset owner.
+   3,558. Regenerated and swapped in — see §8.4.
 
 ### Order of the remaining work
 
