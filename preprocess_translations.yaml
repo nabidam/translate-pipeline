@@ -49,6 +49,30 @@ filters:
   required_fields:
     enabled: true
 
+  # A chunk from a journal PDF carries the running head, the printed page
+  # number, the DOI/ISSN block and the author's biography. Those lines are
+  # counted, not cut: `en` and `fa` are wrapped independently, so removing a
+  # line from one field and not the other would desynchronise the pair. What is
+  # rejected is a row whose source is mostly furniture with nothing else left.
+  furniture_dominated:
+    enabled: true
+    # Share of the source field's characters that must be furniture.
+    max_share: 0.5
+    # ...and the remaining content must be this small. A chunk that keeps a
+    # real paragraph next to its masthead is a usable pair, so it stays.
+    max_content_chars: 600
+    # ...and its content lines must all be fragments (a name, a label, a cell).
+    # A judged sample showed a bare share threshold was wrong: a title page is
+    # mostly masthead, but the title and the author names are content. A line
+    # longer than this, or one that ends a sentence, is content and keeps the
+    # row. 0 means only a chunk with no content line at all is dropped, which is
+    # the only band the judged sample agreed on.
+    max_content_line_chars: 0
+    # A line that repeats in this share of a document's chunks is a running
+    # head/footer. Two chunks is the floor for short documents.
+    min_repeat_share: 0.10
+    header_max_chars: 80
+
   artifact_filter:
     enabled: true
     # A URL, email or DOI retained verbatim in Persian appears once on each

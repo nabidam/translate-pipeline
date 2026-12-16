@@ -1,14 +1,14 @@
 # Quality review — `zh_papers` cleaned translations (2026-12-16)
 
-Read-only review of the Chinese-papers export that the `zh_papers_pipeline`
-instance currently serves. Nothing here modifies the dataset, the database or
-the pipeline; every number below comes from
+Review of the Chinese-papers export that the `zh_papers_pipeline` instance
+serves. Every measured number below comes from
 [`scripts/audit_translation_quality.py`](../scripts/audit_translation_quality.py),
 which only opens its input for reading.
 
 The review answers three questions for each of the 13 reported defects: how
 often it occurs, where it comes from, and why the existing ingestion gates let
-it through. Fix design is a separate step.
+it through. Three of them have since been fixed and the export regenerated; those
+sections say so inline and record the swap (§5.6, §8.4, §9.4).
 
 ## 1. What was audited
 
@@ -97,6 +97,10 @@ Rows = distinct rows carrying the issue (not (row, field) pairs). "Source" and
 | 11 | `too_long_multi_topic` | 4,118 | 15.6% | 4,118 (pair) | 4,118 (pair) |
 | 12 | `wrong_source_language` | 561 | 2.1% | 561 | — |
 | 13 | `persian_hamza_omission` | 14,142 | 53.5% | — | 14,142 |
+
+A fourteenth id, `furniture_dominated`, was added while fixing 4–6. It is not a
+defect of the data but the shape of the fix: a row whose source is nothing but
+page furniture. It is described in §9 and measured like the rest.
 
 Only **1,113 rows (4.2%)** are clean under all 13 detectors. The dataset is not
 "mostly fine with a few bad rows": the defects are pervasive, and several are
@@ -755,6 +759,10 @@ What this changes:
   and half false positives, i.e. tens of thousands of usable pairs.
 - **`ocr_corruption` at 0.38** is worth a narrow rule only: symbol soup and
   broken diacritics, not formulas, not transliterated names.
+- **High precision on a defect does not make a whole-row drop safe.** Those
+  three rules are precise about the *presence* of furniture; that says nothing
+  about whether the row is worth keeping. Measured on the population the rule
+  would act on, the answer changed three times — see §9.3.
 
 Method limits that matter for reading the table:
 
@@ -909,7 +917,116 @@ the backup row with the same `id` after stripping whitespace for 51,272 of
 the line end and 1 restored ZWNJ in `می`; there are no other byte differences.
 Zero rows carry a hamza omission, zero ids are duplicated, no `fa` is empty.
 
-## 9. Re-running and reusing the audit
+## 9. Issues 4, 5 and 6 in depth: page furniture
+
+`running_header_footer`, `publication_metadata` and `author_info` are three
+detectors looking at one thing: the furniture of a journal page. A chunk from a
+PDF article carries the running head (`水电科技·2024 第7卷 第5期`), the printed
+page number (`( 717 ) 175`), the classification block (`中图分类号:TM615`,
+`文献标识码:A`), the DOI/ISSN/ISBN/© line, and the author's biography with
+affiliation and postal code.
+
+The all-or-nothing decision was to reject a row whose source is mostly that
+furniture. It is a rejection and not an edit, because `en` and `fa` are wrapped
+independently: cutting a masthead line out of the source and leaving its Persian
+translation in place would put the pair out of step, which is a worse defect
+than the one being fixed.
+
+### 9.1 What counts as a furniture line
+
+| Kind | Test | Why it is furniture |
+|---|---|---|
+| `metadata` | DOI/ISSN/ISBN/©/Copyright/中图分类号/文章编号/收稿日期/第N卷/第N期, line ≤120 chars, no sentence end | the classification or citation block |
+| `author` | a line starting with `作者简介`/`通讯作者`/`作者单位`, an e-mail or ORCID line, an affiliation with a six-digit postal code, or an affiliation-only line ≤40 chars | the author block |
+| `page` | a rule line anywhere; a bare number or `( 717 ) 175` **only at the first or last line** | a bare number mid-chunk is a table cell or equation value — issue 8, not this |
+| `repeated` | the line recurs in ≥2 chunks of the same document (≥10% of a long document's chunks) | a running head repeats on every page; prose does not, since row-level dedup already removed genuine repeats |
+
+The repetition index is built once from the raw export before the cleaning loop
+(2,196 documents, 6,416 repeated keys), keyed with the same normalization the row
+check uses.
+
+### 9.2 Why not cut the lines out and keep the row
+
+Because the two fields are not line-aligned. `en` is reflowed Chinese and `fa` is
+Persian prose of a different length; removing a line from one side leaves a
+sentence in the other with nothing to translate from. Only a whole-row decision
+keeps the pair coherent, which is why the fix is a filter.
+
+### 9.3 Three thresholds, measured, and only the third survives
+
+The first version dropped anything with `furniture_share ≥ 0.5` and `content ≤
+600` chars: 2,331 rows on the 25,715-row population the rule acts on (9% of it),
+3,512 on the raw export including rows the gate rejects anyway. Judged on 40 of
+them it scored **precision 0.35**. The judge's objections were consistent and
+correct:
+
+- "the chunk includes a real article title, author names and affiliation" — a
+  title page is mostly masthead, but the title is document content;
+- "a substantive narrative passage about a historical event" — the 道光 record
+  rows, where the *repeated* line is narrative prose the document itself repeats.
+
+Adding the "rest is thin" shape (every content line a fragment ≤20 chars, none
+ending a sentence) cut it to 1,335 rows and raised precision to **0.57**; the
+same two objections came back, because a short Chinese title is 20 characters and
+reads exactly like a label.
+
+The band the judged sample agrees on is: **no content line at all**. A chunk that
+is only classification codes, or only a masthead, or only a page number has
+nothing to translate. That is `max_content_line_chars: 0`, 720 rows on the
+pre-filter population, **precision 1.00 (40/40, 95% CI 0.91–1.00)**.
+
+All three counts are on the same 25,715-row population:
+
+| Variant | Rows | Precision | Rejected because |
+|---|---|---|---|
+| share ≥0.5, content ≤600 | 2,331 | 0.35 | rejects title pages |
+| + all content lines are fragments ≤20 chars | 1,335 | 0.57 | rejects short titles |
+| **+ no content line at all** | **720** | **1.00** | keeps every row with any content |
+
+### 9.4 Measured effect
+
+Cleaning the 28,781-row raw export with the rule on and off, compared field by
+field: **725 rows removed, 0 added, and all 49,980 fields of the 24,990
+surviving rows byte-identical**. The change is purely a removal.
+
+| Issue | Before | After |
+|---|---|---|
+| `publication_metadata` | 5,144 | 4,691 |
+| `running_header_footer` | 8,605 | 8,406 |
+| `too_short` | 1,276 | 1,028 |
+| `truncated_sentence` | 13,815 | 13,464 |
+| `author_info` | 1,426 | 1,396 |
+| `intra_word_linebreak` | 9,462 | 9,434 |
+| everything else | — | ±8 |
+| **rows** | **25,715** | **24,990** |
+| rows clean under all 14 | 3,542 | 3,542 |
+
+The clean-row count does not move because the rule only removes rows: the 725
+that leave were all flagged, so the surviving set has the same number of clean
+rows over a smaller corpus.
+
+Residual `furniture_dominated` in the output: **7 rows**. The cleaner builds its
+repetition index over the raw export (which still contains rows the gate later
+rejects); the audit builds it over the surviving file, so the two do not see the
+same repetition sets. On the population both can see — the 25,715 rows the
+cleaning without the rule keeps — the two agree on **718 of 725** rows.
+
+### 9.5 What this does not fix, and why
+
+- **A title page stays.** Masthead, title, three authors, one affiliation: the
+  judge counts the title as content, and dropping it costs a usable pair. It
+  still carries issues 4 and 6.
+- **An author biography at the end of a real chunk stays** (`author_info` 1,396
+  rows, down only 30). Cutting it out is the line-level edit this section rejects,
+  and dropping the row would discard the article text above it.
+- **Repeated narrative stays.** The 道光 rows where the repeated line is prose
+  are the document's own repetition; the judge read them as content and the
+  evidence agrees.
+- The remaining 4,691 `publication_metadata` and 8,406 `running_header_footer`
+  rows need either a per-field strip that keeps the pair aligned, or chunk-level
+  metadata parsing, neither of which is a deterministic one-liner.
+
+## 10. Re-running and reusing the audit
 
 Deterministic only (fast, no network):
 
@@ -973,7 +1090,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
   scripts/out/quality_audit/zh_clean/quality_audit_summary.json
 ```
 
-## 10. Limits
+## 11. Limits
 
 - The detectors are heuristics. They are calibrated on this corpus (500-row
   sample, then eyeballing the smallest and largest per-issue counts), but
@@ -995,7 +1112,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
 - The report measures the *cleaned* export. The 2,353 rows the cleaning step
   already removed were not re-examined here.
 
-## 11. Status and next step
+## 12. Status and next step
 
 ### Done
 
@@ -1010,20 +1127,25 @@ jq -r '.hamza_top_forms[] | @tsv' \
    wraps and refuses to join headings, list items, captions, page furniture,
    postal-code author blocks, formulas and table rows. Implemented with 22
    tests. Cleaning the raw export with it takes `intra_word_linebreak` from
-   20,511 to 9,459 and raises the all-detectors-clean share from 1,346 rows to
+   20,511 to 9,462 and raises the all-detectors-clean share from 1,346 rows to
    3,558. Regenerated and swapped in — see §8.4.
+4. **Issues 4, 5 and 6, page furniture** (§9) — a row is rejected when its
+   source is nothing but running heads, page numbers, classification codes or an
+   author block. Three thresholds were measured and only the narrowest survives:
+   0.35 and 0.57 precision for the wider shapes, **1.00 (40/40)** for "no content
+   line at all". 725 rows removed, nothing else touched.
 
 ### Order of the remaining work
 
 | # | Work | Issues | Why this order |
 |---|---|---|---|
-| 1 | Line-level drops on the trustworthy detectors | 5, 6, 4 | precision 0.94–1.00, so no second opinion needed |
-| 2 | Caption and short-pair rules | 9, 10 | 0.36/0.74; caption line is stripped, short pair is dropped |
-| 3 | Table shape rule | 8 | needs a shape that a separator-less PDF table satisfies |
-| 4 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
+| 1 | Caption and short-pair rules | 9, 10 | 0.36/0.74; caption line is stripped, short pair is dropped |
+| 2 | Table shape rule | 8 | needs a shape that a separator-less PDF table satisfies |
+| 3 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
+| — | Whole-row drop on furniture | 4, 5, 6 | done at 1.00 precision for the pure-furniture band only (§9); the wider bands measured 0.35 and 0.57 and were rejected |
 | — | Not fixed by design | 11 | precision 0.10; keep reporting, do not filter |
 | — | Chunk-level, needs re-ingest | 2 (residual) | a re-split changes ids and orphans translations |
 
-Every step re-runs the cleaning on the raw export, the 13-detector audit and the
-precision harness on the affected issues, and is compared against the backup in
-`backup/2026-12-16T161239Z_pre_hamza_regen/` before it touches the served file.
+Every step re-runs the cleaning on the raw export, the 14-detector audit and the
+precision harness on the affected issues, and is compared against the previous
+served file (kept under `backup/`) before it touches the served file.

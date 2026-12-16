@@ -8,7 +8,7 @@ import statistics
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from datetime import datetime
 from itertools import chain
@@ -329,6 +329,50 @@ MARKUP_RE = re.compile(
     r"</?[A-Za-z][A-Za-z0-9:_-]*(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s<>]+))?)*\s*/?>"
 )
 PERSON_NAME_RE = re.compile(r"^[A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]+){0,2}$")
+# --- page furniture and metadata lines (issues 4, 5, 6) -------------------
+# A chunk from a journal PDF carries the running head, the printed page number,
+# the DOI/ISSN/ISBN block and the author's biography. None of that is document
+# content, and most of it repeats on every page of the same document. The lines
+# are recognised and measured, never cut: `en` and `fa` are wrapped
+# independently, so removing a line from one field and not from the other would
+# desynchronise a translation pair. What is rejected instead is a row whose
+# source is mostly furniture with almost nothing else left.
+FURNITURE_METADATA_RE = re.compile(
+    r"(?<![A-Za-z])(?:DOI|ISSN|ISBN|Accepted|Received|Published|Copyright)(?![A-Za-z])"
+    r"|©|版权所有|版權所有|All rights reserved"
+    r"|中图分类号|中圖分類號|文章编号|文章編號|文献标识码|文献标志码|引用格式"
+    r"|第\s*\d+\s*[卷期]|收稿日期|修回日期",
+    re.IGNORECASE,
+)
+FURNITURE_AUTHOR_START_RE = re.compile(
+    r"^(?:作者简介|作者簡介|通讯作者|通訊作者|作者单位|作者單位|"
+    r"Corresponding author|About the author|نویسندهٔ مسئول|نویسنده مسئول)"
+)
+FURNITURE_CONTACT_RE = re.compile(
+    r"[\w.+-]+@[\w-]+\.[\w.-]+|\b\d{4}-\d{4}-\d{4}-\d{3}[\dXx]\b"
+)
+FURNITURE_AFFILIATION_RE = re.compile(
+    r"大学|大學|学院|學院|研究所|研究院|重點實驗室|重点实验室|公司|集團|集团|"
+    r"University|College|Institute|دانشگاه|پژوهشگاه"
+)
+FURNITURE_POSTAL_RE = re.compile(r"\b\d{6}\b\s*$")
+FURNITURE_PAGE_RE = re.compile(
+    r"^\s*(?:\d{1,4}|[-–—─]\s*\d{1,4}\s*[-–—─]|[（(]\s*\d{1,4}\s*[)）])\s*$"
+)
+_FURNITURE_FOOTER_BODY = (
+    r"(?:"
+    r"[（(]\s*\d{1,4}\s*[)）]\s*\d{1,4}"
+    r"|\d{1,4}\s*[（(]\s*\d{1,4}\s*[)）]"
+    r"|[―—–─]\s*\d{1,4}\s*[―—–─]"
+    r")"
+)
+FURNITURE_FOOTER_RE = re.compile(r"^\s*" + _FURNITURE_FOOTER_BODY + r"\s*$")
+FURNITURE_RULE_RE = re.compile(r"^(?=.*[-–—─=_.·*~])[\s\-–—─=_.·*~]{2,}$")
+# A running head is short, carries a number or a Latin word, and does not end a
+# sentence. `1. 引言` and `2 研究方法` are headings even when a document repeats
+# them, so numbered lines are not header candidates.
+FURNITURE_HEADING_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.、．]?\s|第[一二三四五六七八九十百\d]+[章节節篇部])")
+
 # Delimited TeX is safe to protect and compare verbatim. Do not infer TeX from
 # noisy PDF-extracted symbols: malformed notation is handled by the existing
 # language/repetition rules instead of being silently rewritten.
@@ -1026,7 +1070,7 @@ def _url_literal_hides_excess_han(literal: str, cfg: dict) -> bool:
     return len(HAN_RE.findall(literal)) > max_span
 
 
-def canonicalize_row(row, cfg):
+def canonicalize_row(row, cfg, repeated_lines=frozenset()):
     row_id = (row.get("id") or "").strip()
     raw_en = row.get("en", "") or ""
     raw_fa = row.get("fa", "") or ""
@@ -1042,6 +1086,9 @@ def canonicalize_row(row, cfg):
         "id": row_id, "en": "".join(en_parts), "fa": "".join(fa_parts),
         "domain": domain, "c0_count": c0_count,
     }
+    # Page furniture is measured on the assembled source field: a masthead line
+    # only counts once the reflow has decided where the lines are.
+    result["_furniture"] = furniture_stats(result["en"], repeated_lines)
     raw_math = math_metadata(raw_en, raw_fa)
     result.update(raw_math)
     if is_zh and HAN_RE.search(result["fa"]):
@@ -1868,6 +1915,191 @@ def _zh_target_has_residual_han(row, cfg):
     return False
 
 
+def furniture_key(line):
+    """Key that is identical for the raw export and the canonical row.
+
+    The repetition index is built from the raw export, the check runs on the
+    normalized field, so both sides must fold the same way or "the same line"
+    means two different things.
+    """
+    return normalize_for_hash(line)
+
+
+def furniture_line_kind(line, repeated=frozenset(), edge=False):
+    """Why this line is page furniture rather than content; None when it is content.
+
+    `edge` marks the first and last content line of the field. A bare number
+    only counts there: in the middle of a chunk it is a table or equation
+    value, which is a different defect (issue 8). A rule line counts anywhere,
+    because it is a page break wherever it falls.
+    """
+    text = (line or "").strip()
+    if not text:
+        return None
+    if FURNITURE_RULE_RE.match(text):
+        return "page"
+    if edge and (FURNITURE_PAGE_RE.match(text) or FURNITURE_FOOTER_RE.match(text)):
+        return "page"
+    if furniture_key(text) in repeated:
+        return "repeated"
+    if FURNITURE_AUTHOR_START_RE.match(text):
+        return "author"
+    # A contact line is furniture only while it *is* the contact line; a
+    # sentence that happens to quote an address is longer.
+    if FURNITURE_CONTACT_RE.search(text) and len(text) <= 100:
+        return "author"
+    if (
+        FURNITURE_POSTAL_RE.search(text)
+        and FURNITURE_AFFILIATION_RE.search(text)
+        and len(text) <= 80
+    ):
+        return "author"
+    # `本文第 3 期试验…。` is prose that mentions a volume, so a line ending a
+    # sentence is never metadata.
+    if (
+        FURNITURE_METADATA_RE.search(text)
+        and len(text) <= 120
+        and not text.endswith(("。", "！", "？"))
+    ):
+        return "metadata"
+    if (
+        FURNITURE_AFFILIATION_RE.search(text)
+        and len(text) <= 40
+        and not text.endswith("。")
+    ):
+        return "author"
+    return None
+
+
+def furniture_stats(text, repeated=frozenset()):
+    """How much of one field is page furniture, and what kind."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    total = sum(len(line) for line in lines)
+    if not total:
+        return {
+            "share": 0.0,
+            "furniture_chars": 0,
+            "content_chars": 0,
+            "content_lines": [],
+            "longest_content_line": 0,
+            "content_opens_a_sentence": False,
+            "kinds": {},
+            "examples": [],
+        }
+    kinds = Counter()
+    furniture_chars = 0
+    content_lines = []
+    examples = []
+    last = len(lines) - 1
+    for index, line in enumerate(lines):
+        kind = furniture_line_kind(line, repeated, edge=index in (0, last))
+        if kind is None:
+            content_lines.append(line)
+            continue
+        furniture_chars += len(line)
+        kinds[kind] += 1
+        if len(examples) < 3:
+            examples.append(f"{kind}: {line[:100]}")
+    return {
+        "share": furniture_chars / total,
+        "furniture_chars": furniture_chars,
+        "content_chars": total - furniture_chars,
+        "content_lines": content_lines,
+        "longest_content_line": max((len(line) for line in content_lines), default=0),
+        # A full stop is what separates prose from a label, a name or a title.
+        "content_opens_a_sentence": any(
+            line.endswith(("。", "！", "？", "؛")) for line in content_lines
+        ),
+        "kinds": dict(kinds),
+        "examples": examples,
+    }
+
+
+def build_repetition_index(input_path, cfg):
+    """Per document, the lines that repeat across its chunks.
+
+    A running head appears in most chunks of a document; a content line almost
+    never does, because the row-level dedup would already have removed it. Read
+    once from the raw export before the cleaning loop, keyed exactly the way
+    `furniture_stats` will key the canonical row.
+    """
+    if not is_enabled(cfg, "filters.furniture_dominated"):
+        return {}
+    min_share = float(
+        cfg_get(cfg, "filters.furniture_dominated.min_repeat_share", 0.10)
+    )
+    max_chars = int(cfg_get(cfg, "filters.furniture_dominated.header_max_chars", 80))
+    chunks = Counter()
+    line_counts = defaultdict(Counter)
+    with open(input_path, "r", newline="", encoding="utf-8-sig") as src:
+        reader = csv.DictReader(src)
+        mapping = normalize_fieldnames(reader.fieldnames)
+        en_col = mapping.get("en")
+        id_col = mapping.get("id")
+        if not en_col or not id_col:
+            return {}
+        for row in reader:
+            doc_key, _, _ = str(row.get(id_col) or "").partition(":")
+            chunks[doc_key] += 1
+            seen = set()
+            for line in (row.get(en_col) or "").splitlines():
+                text = line.strip()
+                if len(text) < 2 or len(text) > max_chars:
+                    continue
+                if text[-1] in "。！？!?." and len(text) > 30:
+                    continue
+                if not (re.search(r"[\dA-Za-z]", text) or len(text) >= 12):
+                    continue
+                if FURNITURE_HEADING_RE.match(text):
+                    continue
+                key = furniture_key(text)
+                if key in seen:
+                    continue
+                seen.add(key)
+                line_counts[doc_key][key] += 1
+    index = {}
+    for doc_key, counts in line_counts.items():
+        # A header appears in several chunks but need not reach all of them; its
+        # line may also land at a chunk tail. Two chunks is the floor.
+        chunk_count = chunks[doc_key]
+        floor = 2 if chunk_count < 5 else max(2, int(chunk_count * min_share))
+        repeated = frozenset(key for key, count in counts.items() if count >= floor)
+        if repeated:
+            index[doc_key] = repeated
+    return index
+
+
+def reject_furniture_dominated(row, cfg):
+    """Reject a chunk that is page furniture with nothing else left.
+
+    Measured against a judged sample, a bare share threshold is wrong: a title
+    page is mostly masthead, but the title and the author names are content and
+    the pair is worth keeping. What is dropped is a chunk whose remaining lines
+    are all fragments — a name, a label, a table cell — i.e. no line long
+    enough to be a title and no line that ends a sentence.
+    """
+    if not is_enabled(cfg, "filters.furniture_dominated"):
+        return None
+    stats = row.get("_furniture")
+    if not stats:
+        return None
+    if stats["share"] < float(
+        cfg_get(cfg, "filters.furniture_dominated.max_share", 0.5)
+    ):
+        return None
+    if stats["content_chars"] > int(
+        cfg_get(cfg, "filters.furniture_dominated.max_content_chars", 600)
+    ):
+        return None
+    if stats["content_opens_a_sentence"]:
+        return None
+    if stats["longest_content_line"] > int(
+        cfg_get(cfg, "filters.furniture_dominated.max_content_line_chars", 20)
+    ):
+        return None
+    return "furniture_dominated"
+
+
 def reject_language(row, cfg):
     if not is_enabled(cfg, "filters.language_validation"):
         return None
@@ -2112,7 +2344,10 @@ def reject_pair_consistency(row, cfg):
 FILTERS = (
     reject_required,
     reject_artifacts,
+    # After `reject_references`: a reference list that happens to be wrapped in
+    # masthead lines is better reported by the more specific rule.
     reject_references,
+    reject_furniture_dominated,
     reject_language,
     reject_foreign_language,
     reject_length,
@@ -2300,6 +2535,8 @@ def preprocess(input_path, cfg):
         "normalized_pairs": set(),
     }
 
+    repetition_index = build_repetition_index(input_path, cfg)
+
     progress_enabled = is_enabled(cfg, "logging.progress")
     progress = make_progress(cfg) if progress_enabled else None
 
@@ -2339,7 +2576,10 @@ def preprocess(input_path, cfg):
                         canonical: raw_row.get(source, "")
                         for canonical, source in mapping.items()
                     }
-                    row = canonicalize_row(projected, cfg)
+                    doc_key, _, _ = str(projected.get("id") or "").partition(":")
+                    row = canonicalize_row(
+                        projected, cfg, repetition_index.get(doc_key, frozenset())
+                    )
 
                     reason = None
                     for filter_fn in FILTERS:

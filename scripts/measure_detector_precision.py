@@ -62,6 +62,13 @@ ISSUE_QUESTIONS: dict[str, str] = {
         "words broken at the character level)? Do not count a table, a formula, "
         "a transliterated foreign name or a Chinese/Japanese/Thai quotation."
     ),
+    audit.ISSUE_FURNITURE_DOMINATED: (
+        "Is the source of this chunk mostly page furniture, i.e. running head, "
+        "printed page number, DOI/ISSN/ISBN/copyright/classification block, or "
+        "author biography and affiliation, with so little document content left "
+        "that the pair is not worth keeping? A chunk that keeps a real paragraph "
+        "next to its masthead is NOT this defect."
+    ),
     audit.ISSUE_TRUNCATED_SENTENCE: (
         "Does this chunk really begin or end mid-sentence, i.e. the first or last "
         "line is obviously the continuation of text that is not in this chunk? A "

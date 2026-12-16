@@ -111,6 +111,7 @@ ISSUE_TOO_SHORT = "too_short"
 ISSUE_TOO_LONG_MULTI_TOPIC = "too_long_multi_topic"
 ISSUE_WRONG_SOURCE_LANGUAGE = "wrong_source_language"
 ISSUE_PERSIAN_HAMZA_OMISSION = "persian_hamza_omission"
+ISSUE_FURNITURE_DOMINATED = "furniture_dominated"
 
 AUDIT_ISSUES: tuple[str, ...] = (
     ISSUE_OCR_CORRUPTION,
@@ -126,6 +127,7 @@ AUDIT_ISSUES: tuple[str, ...] = (
     ISSUE_TOO_LONG_MULTI_TOPIC,
     ISSUE_WRONG_SOURCE_LANGUAGE,
     ISSUE_PERSIAN_HAMZA_OMISSION,
+    ISSUE_FURNITURE_DOMINATED,
 )
 
 ISSUE_LABELS: dict[str, str] = {
@@ -142,6 +144,7 @@ ISSUE_LABELS: dict[str, str] = {
     ISSUE_TOO_LONG_MULTI_TOPIC: "Over-long chunk, several unrelated topics",
     ISSUE_WRONG_SOURCE_LANGUAGE: "Non-Chinese source text",
     ISSUE_PERSIAN_HAMZA_OMISSION: "Persian hamza seat dropped",
+    ISSUE_FURNITURE_DOMINATED: "Row is mostly page furniture, little content left",
 }
 
 SOURCE = "source"
@@ -749,6 +752,120 @@ def detect_running_header_footer(
     return []
 
 
+_FURNITURE_POSTAL_RE = re.compile(r"\b\d{6}\b\s*$")
+_FURNITURE_AFFILIATION_RE = re.compile(
+    r"大学|大學|学院|學院|研究所|研究院|重點實驗室|重点实验室|公司|集團|集团|"
+    r"University|College|Institute|دانشگاه|پژوهشگاه"
+)
+_FURNITURE_AUTHOR_START_RE = re.compile(
+    r"^(?:作者简介|作者簡介|通讯作者|通訊作者|作者单位|作者單位|"
+    r"Corresponding author|About the author|نویسندهٔ مسئول|نویسنده مسئول)"
+)
+_FURNITURE_RULE_RE = re.compile(r"^(?=.*[-–—─=_.·*~])[\s\-–—─=_.·*~]{2,}$")
+_FURNITURE_METADATA_RE = re.compile(
+    r"(?<![A-Za-z])(?:DOI|ISSN|ISBN|Accepted|Received|Published|Copyright)(?![A-Za-z])"
+    r"|©|版权所有|版權所有|All rights reserved|中图分类号|中圖分類號|文章编号|文章編號"
+    r"|文献标识码|文献标志码|引用格式|第\s*\d+\s*[卷期]|收稿日期|修回日期",
+    re.IGNORECASE,
+)
+
+
+def furniture_kind(line: str, repeated: frozenset[str], edge: bool) -> str | None:
+    """Mirror of `preprocess_translations.furniture_line_kind` (issues 4/5/6).
+
+    Duplicated on purpose: the audit re-derives everything from the CSV and must
+    not depend on the cleaning code it audits. The two definitions are kept
+    identical line for line so the measured precision describes the rule that is
+    actually applied.
+    """
+    text = line.strip()
+    if not text:
+        return None
+    if _FURNITURE_RULE_RE.match(text):
+        return "page"
+    if edge and (PAGE_NUMBER_LINE_RE.match(text) or FOOTER_LINE_RE.match(text)):
+        return "page"
+    if text in repeated:
+        return "repeated"
+    if _FURNITURE_AUTHOR_START_RE.match(text):
+        return "author"
+    if EMAIL_RE.search(text) and len(text) <= 100:
+        return "author"
+    if (
+        _FURNITURE_POSTAL_RE.search(text)
+        and _FURNITURE_AFFILIATION_RE.search(text)
+        and len(text) <= 80
+    ):
+        return "author"
+    if (
+        _FURNITURE_METADATA_RE.search(text)
+        and len(text) <= 120
+        and not text.endswith(("。", "！", "？"))
+    ):
+        return "metadata"
+    if _FURNITURE_AFFILIATION_RE.search(text) and len(text) <= 40 and not text.endswith("。"):
+        return "author"
+    return None
+
+
+def detect_furniture_dominated(
+    src: str, cfg: dict | None, ctx: RowContext | None
+) -> list[dict]:
+    """A chunk that is mostly page furniture with almost nothing else left."""
+    ctx = ctx or RowContext()
+    lines = text_lines(src)
+    if not lines:
+        return []
+    total = sum(len(line) for line in lines)
+    if not total:
+        return []
+    repeated = ctx.repeated_lines
+    kinds: Counter[str] = Counter()
+    furniture_chars = 0
+    content_lines: list[str] = []
+    evidence: list[str] = []
+    last = len(lines) - 1
+    for index, line in enumerate(lines):
+        kind = furniture_kind(line, repeated, index in (0, last))
+        if kind is None:
+            content_lines.append(line)
+            continue
+        furniture_chars += len(line)
+        kinds[kind] += 1
+        if len(evidence) < 3:
+            evidence.append(f"{kind}: {_clip(line, 100)}")
+    share = furniture_chars / total
+    content_chars = total - furniture_chars
+    knobs = (cfg or {}).get("filters", {}).get("furniture_dominated", {})
+    floor = float(knobs.get("max_share", 0.5))
+    max_content = int(knobs.get("max_content_chars", 600))
+    max_line = int(knobs.get("max_content_line_chars", 20))
+    if share < floor or content_chars > max_content:
+        return []
+    # A title page is mostly masthead but the title and the author names are
+    # content, so a sentence end or a line long enough to be a title keeps the
+    # row. Only a chunk whose remaining lines are all fragments is dropped.
+    if any(line.endswith(("。", "！", "？", "؛")) for line in content_lines):
+        return []
+    if any(len(line) > max_line for line in content_lines):
+        return []
+    return [
+        _hit(
+            ISSUE_FURNITURE_DOMINATED,
+            SOURCE,
+            round(share, 2),
+            evidence,
+            {
+                "furniture_share": round(share, 3),
+                "furniture_chars": furniture_chars,
+                "content_chars": content_chars,
+                "longest_content_line": max((len(line) for line in content_lines), default=0),
+                **{f"lines_{kind}": count for kind, count in kinds.items()},
+            },
+        )
+    ]
+
+
 def detect_publication_metadata(src: str, tgt: str, cfg: dict | None) -> list[dict]:
     hits = []
     for field_name, text in ((SOURCE, src), (TARGET, tgt)):
@@ -1238,6 +1355,7 @@ def detect_row(
     hits += detect_too_long_multi_topic(src, tgt, cfg)
     hits += detect_wrong_source_language(src, tgt, cfg, source_language)
     hits += detect_persian_hamza(src, tgt, cfg)
+    hits += detect_furniture_dominated(src, cfg, ctx)
     # One hit per (issue, field), keeping the highest score.
     best: dict[tuple[str, str], dict] = {}
     for hit in hits:
