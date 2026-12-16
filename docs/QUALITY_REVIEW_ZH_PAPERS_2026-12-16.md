@@ -824,6 +824,13 @@ joining lines around an unpaired `$` changed which spans the math pass saw (13
 rows), and joining a line that carries `|` handed the marker to the merged line
 and changed what `reject_table_like` counted (4 rows).
 
+One regression got through those guards and is fixed in the filter, not the
+reflow: `||x||` norm bars satisfy `TABLE_SEPARATORS_RE`, so once the join put
+several norms on one line, prose about normed spaces crossed the 50% share rule
+and four rows were dropped as `table_like`. `TABLE_MATH_BARS_RE` now removes bar
+pairs with no whitespace inside them before counting; a real table cell has
+spaces around its bar, so the only row still rejected is a genuine table.
+
 ### 8.3 Measured effect
 
 Cleaning the raw 28,781-row export twice with the reflow on and off, then
@@ -831,13 +838,13 @@ auditing both outputs:
 
 | Issue | Before | After | Change |
 |---|---|---|---|
-| `intra_word_linebreak` | 20,511 | 9,459 | **−11,052 (−54%)** |
+| `intra_word_linebreak` | 20,511 | 9,462 | **−11,049 (−54%)** |
 | `running_header_footer` | 9,634 | 8,605 | −1,029 |
 | `truncated_sentence` | 13,675 | 13,815 | +140 |
-| `ocr_corruption` | 830 | 857 | +27 |
+| `ocr_corruption` | 830 | 859 | +29 |
 | `publication_metadata` | 5,095 | 5,144 | +49 |
 | `author_info` | 1,368 | 1,426 | +58 |
-| `broken_table` | 1,716 | 1,778 | +62 |
+| `broken_table` | 1,716 | 1,782 | +66 |
 | everything else | — | — | ±1 |
 | **rows clean under all 13** | **1,346** | **3,558** | **×2.6** |
 
@@ -848,7 +855,7 @@ worth naming because they were real regressions during development and are
 guarded now — page footers (`( 681 ) 139`, `1197`) took `truncated_sentence`
 from +140 to +1,019 before the furniture rule covered them.
 
-What the remaining 9,459 `intra_word_linebreak` flags are: a sample of 40 judged
+What the remaining 9,462 `intra_word_linebreak` flags are: a sample of 40 judged
 at precision **0.15**. They are lists and tables the guards deliberately left
 alone (punctuation inventories, name registers, chronicle entries with one record
 per line), i.e. the detector is now counting structure as a defect. That is the
@@ -860,11 +867,13 @@ source line break and therefore could not be found in the source. After the join
 the name is attested, the row is accepted, and it is a good pair.
 
 Gate interactions, measured over all 28,781 raw rows by comparing the first
-rejection reason with and without reflow: 26 rows newly rejected (22 reference
+rejection reason with and without reflow: 23 rows newly rejected (22 reference
 lists whose entries only reach the entry-density floor once each entry is one
-line), 13 newly accepted (the names above, one repeated-line table, four rows
-where `||x||` notation had been mistaken for a table), 6 reclassified between
-two equally valid reasons. Nothing else moved.
+line, and one formula table that the join flattened into a single line), 8 newly
+accepted (the seven names above and one repeated-line table), 6 reclassified
+between two equally valid reasons. Nothing else moved. The 22 reference drops
+are the detector working for the first time: a reference entry split across two
+lines read as prose, so the entry-density rule could not see it.
 
 ## 9. Re-running and reusing the audit
 

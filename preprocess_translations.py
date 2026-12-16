@@ -316,6 +316,12 @@ INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
 PUNCT_ONLY_RE = re.compile(r"^[\W_]+$", re.UNICODE)
 REPEATED_CHAR_RE_TEMPLATE = r"([^\s])\1{{{min_run},}}"
 TABLE_SEPARATORS_RE = re.compile(r"(\|.*\|)|(\t{2,})|(\s{3,}\S+\s{3,})")
+# `||x||` norms and `|y|` absolute values are math, not table markup, and both
+# satisfy `TABLE_SEPARATORS_RE`. A real table cell has whitespace around its
+# bar, so a bar pair that encloses no space is dropped before counting: without
+# this, prose about normed spaces tripped the 50% share rule once the reflow put
+# several norms on one line (4 rows of the zh_papers export).
+TABLE_MATH_BARS_RE = re.compile(r"\|\|[^|\n]{1,80}\|\||\|[^|\s\n]{1,24}\|")
 # Match actual HTML/XML tags only. The earlier broad ``<[^>]+>`` pattern
 # treated mathematical comparisons such as ``< 8 ... <111>`` as one tag, and
 # the TeX branch rejected otherwise useful academic equations.
@@ -1128,7 +1134,11 @@ def reject_artifacts(row, cfg):
     if cfg_get(cfg, "filters.artifact_filter.reject_table_like", True):
         lines = [line for line in en_text.splitlines() if line.strip()]
         if lines:
-            table_lines = sum(1 for line in lines if TABLE_SEPARATORS_RE.search(line))
+            table_lines = sum(
+                1
+                for line in lines
+                if TABLE_SEPARATORS_RE.search(TABLE_MATH_BARS_RE.sub(" ", line))
+            )
             if table_lines / len(lines) > 0.50:
                 return "table_like"
 

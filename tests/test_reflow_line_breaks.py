@@ -197,6 +197,29 @@ def test_keeps_the_whitespace_edges_next_to_a_literal():
     assert out.endswith("\n")
 
 
+def test_norm_bars_are_not_table_markup():
+    # `||x||` is math. Once the reflow puts several norms on one line, an
+    # unguarded share rule reads them as table cells and drops the row.
+    row = {
+        "id": "4:2",
+        "en": (
+            "任何将消耗降到最低必然满足方程:||x+y||<||x||+||y||,"
+            "而范数||·||:X→R 把三种情形分开讨论,内容足够长。"
+        ),
+        "fa": "هر کاهش مصرف لزوماً در معادلهٔ نرم صدق می‌کند و این متن به‌اندازهٔ کافی طولانی است.",
+        "domain": "Mathematics",
+    }
+    out = pp.canonicalize_row(row, CFG)
+    assert pp.reject_artifacts(out, CFG) is None
+    table = {
+        "id": "4:3",
+        "en": "实现层次 | 特点 | 防护方法\n硬件层 | 主动防护 | 由芯片实现\n软件层 | 被动防护 | 由程序实现",
+        "fa": "لایهٔ سخت‌افزاری و لایهٔ نرم‌افزاری هر دو در این جدول توضیح داده شده‌اند.",
+        "domain": "Computer Science",
+    }
+    assert pp.reject_artifacts(pp.canonicalize_row(table, CFG), CFG) == "table_like"
+
+
 def test_reflow_never_touches_a_math_span():
     # Reflow runs per prose gap. A literal is copied byte-for-byte, because a
     # changed span makes `math_metadata` reject the row.
