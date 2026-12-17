@@ -23,7 +23,7 @@ set -euo pipefail
 # --- config --------------------------------------------------------------------
 SSH_USER="hrms"
 SSH_HOST="hrms-wsl"
-SSH_PORT=2256
+SSH_PORT=2257
 REMOTE_DIR="/mnt/g/Translator/projects/abaspour_test"                # scp drop dir
 DEPLOY_DIR="/mnt/g/Translator/projects/abaspour_test/ru_papers_pipeline"  # extract target (papers)
 PROTECTED_FILES="config.yaml"                                     # never clobbered by deploys
