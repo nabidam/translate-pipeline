@@ -783,6 +783,23 @@ generated; the mapping JSON carries the subfield).
   (same rule: keep deploying the branch until it merges). All `fr` paths key
   off `source_language`, so deploying that branch to the ru/zh instances is
   safe, but no redeploy is needed for them.
+- **`zh_books_pipeline`** has no section of its own yet (path
+  `/mnt/g/Translator/projects/abaspour_test/zh_books_pipeline`, DB
+  `zh_books_db`, `backend: normal`, `workers: 8`, `batch_size: 500`). Its code
+  is `main` plus a hand-copied `normal_translator.py`, and it shares the
+  33000 gateway with `fr_papers_pipeline`, so the two compete for slots.
+  On Dec 18 2026 (01:23) it got the same treatment as the French instance:
+  `normal_translator.py` from `feat/french-support` (backup
+  `normal_translator.py.pre-extra-body.bak`) and
+  `normal.extra_body: {reasoning_effort: none}` (backup
+  `config.yaml.pre-reasoning-off.bak`), daemon restarted. State at that moment:
+  `DONE` 7,025 · `FAILED` 47 · `PENDING` 11,769 (all rejected by the approver,
+  **0 approved pending**, so it idles after the in-flight retries). Check that
+  reasoning-off is safe for its math corpus: re-translating 6 already-DONE
+  TeX-protected chunks gave 4/6 valid in *both* modes (`placeholder_reordered`
+  and `target_tex_invented` for the same two chunks), while `none` took 28.8 s
+  and `low` 137.8 s — the rejections come from the chunks, not from the
+  setting.
 
 ## 7. Refreshing This Snapshot
 
