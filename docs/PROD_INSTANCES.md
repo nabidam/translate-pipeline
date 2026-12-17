@@ -703,19 +703,22 @@ gateway, not OpenAI). This is the long-form Chinese counterpart of
 | Database | `zh_books_db` (created 2026-12-13; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`) |
 | Corpus | `books/general/` — **39 Chinese textbooks, 1.7 GB**, 27–708 pages each |
 | Input root | `./books`; only directories named in `source.domain_dirs` are walked, so every PDF lives in `books/general/` |
-| `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
+| `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2`, `LOCAL_DEEPSEEK_API_KEY` (added Dec 17 2026 for the 33000 gateway) |
 | Code | `feat/zh-books-ingestion` @ `6001a9c` on top of `main` `6247d2a` (Dec 15 2026), deployed with `./deploy.sh --clean --dir .../zh_books_pipeline`; `main.py` md5-verified, `config.yaml` protected. Branch is **not on `main` yet**. |
 | Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
-| Config backups | `config.yaml.pre-zh-books.bak` (repo default, before this instance's edits) |
+| Config backups | `config.yaml.pre-zh-books.bak` (repo default, before this instance's edits); `config.yaml.pre-33000.bak` / `.env.pre-33000.bak` (2026-12-17 endpoint move) |
 | Removed file | `rejected/顧樵_量子力學 I_2014_MP.pdf` — a 55.9 MB PDF that is all zero bytes and fails every extractor with `FileDataError` |
 
 ### Config highlights (live `config.yaml`)
 
 - `source_language: zh`, `target_language: fa`
 - `backend: normal` with the **local** OpenAI-compatible gateway
-  `http://127.0.0.1:40004/v1`, `model: /models/deep`, `timeout: 300`,
-  `max_retries: 3`, `api_key_envs: [OPENAI_API_KEY_1]`, `disabled_keys: []`
-  (the key is only a client placeholder). Same translator as
+  `http://127.0.0.1:33000/v1`, `model: deepseek-4.1-flash`, `timeout: 300`,
+  `max_retries: 3`, `api_key_envs: [LOCAL_DEEPSEEK_API_KEY]`, `disabled_keys: []`.
+  Moved from `40004/v1` + `/models/deep` on Dec 17 2026 when that gateway began
+  answering `401`. The 33000 gateway **validates** the key, so the instance uses
+  its own `LOCAL_DEEPSEEK_API_KEY` in `.env` rather than overloading the shared
+  `OPENAI_API_KEY_1` (a real OpenAI key also read by `llm_a`). Same translator as
   `zh_papers_pipeline`/`fr_papers_pipeline`.
   `translate.normal.workers: 8`, `normal.batch_size: 500`.
 - `input_root: ./books`; `domain_dirs` maps `general` → `general` plus all 12
@@ -862,19 +865,28 @@ ocr:
   quality_gate:
     enabled: true
     mode: reject
-    config: local_deepseek     # judge @40004
+    config: local_deepseek     # judge @33000 (deepseek-4.1-flash)
     workers: 8
     min_clean_ratio: 0.2       # quarantine rather than silently gut a doc
     reject_log: ocr_gate_rejects.jsonl
 ```
 
-`local_deepseek.model` was still `gemma4`-era `DeepSeek-V4-Flash`; it is now
-`/models/deep`, the id `GET http://127.0.0.1:40004/v1/models` returns (the same
-model the translator uses). Gemma4 @40002 is **not** serving on this host, so
-the gate cannot use the `local_gemma` default. `min_clean_ratio: 0.2` is
-deliberate: the judge prompt in `ocr_quality_gate.py` is word/Cyrillic-tuned
-(`"scanned Russian books"`), so a wholesale rejection of a Chinese scan must
-quarantine visibly instead of producing a three-chunk document.
+`local_deepseek` is the same model the translator uses: `base_url:
+http://127.0.0.1:33000/v1`, `model: deepseek-4.1-flash`,
+`api_key_env: LOCAL_DEEPSEEK_API_KEY`. Gemma4 @40002 is **not** serving on this
+host, so the gate cannot use the `local_gemma` default.
+
+`deepseek-4.1-flash` is a **reasoning** model. The gate's default
+`_JUDGE_MAX_TOKENS` of 512 is consumed entirely by reasoning
+(`finish_reason=length`, `content=None`), which the gate records as
+`judge_unparseable` and rejects: measured on 2026-12-15, `0041_飞行原理.pdf`
+scored a 0.02 clean ratio and 210/223 chunks failed to parse. The instance now
+sets `local_deepseek.max_tokens: 8192`, which leaves room for reasoning + JSON;
+re-judging 23 of those chunks gave 17 kept / 6 rejected, so the verdicts are
+sound once the budget is enough. `min_clean_ratio: 0.2` stays deliberate: the
+judge prompt in `ocr_quality_gate.py` is word/Cyrillic-tuned (`"scanned Russian
+books"`), so a wholesale rejection of a Chinese scan must quarantine visibly
+instead of producing a three-chunk document.
 
 Validated on the live services (2026-12-15, no DB writes):
 
@@ -885,8 +897,22 @@ Validated on the live services (2026-12-15, no DB writes):
   row), ~2.6 s/chunk. So the Russian-tuned prompt still separates clean from
   dirty Chinese; making it language-aware remains a follow-up.
 - Gate wiring: `PdfIngesterWorker` builds
-  `reject:/models/deep`, `min_clean_ratio=0.2`, cache `translate_chunks/ocr_cache`,
-  store `translate_chunks/ocr_store`, reject log `ocr_gate_rejects.jsonl`.
+  `reject:deepseek-4.1-flash`, `min_clean_ratio=0.2`, cache
+  `translate_chunks/ocr_cache`, store `translate_chunks/ocr_store`, reject log
+  `ocr_gate_rejects.jsonl`.
+
+### Endpoint move (2026-12-17)
+
+`127.0.0.1:40004` stopped serving this instance's gateway model; the translator
+and the OCR judge now point at `http://127.0.0.1:33000/v1` with
+`model: deepseek-4.1-flash`. The gateway authenticates, so the instance carries
+its own key in `.env` as `LOCAL_DEEPSEEK_API_KEY` and both `translate.llm` and
+`local_deepseek` reference it. Backups: `config.yaml.pre-33000.bak`,
+`.env.pre-33000.bak`. Verified before any restart: `GET /v1/models` lists
+exactly `deepseek-4.1-flash`, one chat completion returns 200, and the gate's
+own `_Endpoint` (JSON-schema judge prompt) parses a strict verdict through the
+new endpoint with `max_tokens: 8192`. The daemon was **not** running at the time
+and remains stopped; the 24 quarantined scans still need the re-queue below.
 
 ### Next: re-queue the 24 scans
 
