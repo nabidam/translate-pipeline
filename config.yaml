@@ -153,6 +153,13 @@ translate:
   normal:
     workers: 8 # concurrent chat-completion requests
     batch_size: 500 # chunks locked per extraction cycle
+    # Optional extra JSON-body fields added to every chat-completions call.
+    # Use this for provider-specific knobs that are not part of the OpenAI
+    # request schema. Example for a reasoning model that must not "think"
+    # before translating (vLLM/SGLang gateways accept this):
+    # extra_body:
+    #   reasoning_effort: none
+    extra_body: {}
   # LLM prompt configuration: parameterizes system prompts for the translation worker
   # (translate_batch.py / main.py) and pre-translation LLM approver (worker_approver.py).
   # Note: text-level ingestion gating and post-translation filtering thresholds

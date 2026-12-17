@@ -46,13 +46,22 @@ class NormalConfig:
 
     workers: int = DEFAULT_WORKERS
     batch_size: int = DEFAULT_BATCH_SIZE
+    # Extra JSON-body fields for every chat-completions call (e.g.
+    # {"reasoning_effort": "none"}).  Forwarded through the OpenAI SDK's
+    # ``extra_body`` so provider-specific knobs never collide with the SDK's
+    # own method signature.
+    extra_body: dict = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict | None = None) -> NormalConfig:
         data = data or {}
+        extra_body = data.get("extra_body")
+        if not isinstance(extra_body, dict):
+            extra_body = {}
         return cls(
             workers=max(1, int(data.get("workers", DEFAULT_WORKERS))),
             batch_size=max(1, int(data.get("batch_size", DEFAULT_BATCH_SIZE))),
+            extra_body=dict(extra_body),
         )
 
 
@@ -201,6 +210,7 @@ def translate_normal_request(
     request: NormalRequest,
     *,
     fail_key: str = "__TRANSLATION_FAILED__",
+    extra_body: dict | None = None,
 ) -> NormalTranslationResult:
     """Send one exact batch-line body as a synchronous chat completion."""
     if not request.source_text.strip():
@@ -210,9 +220,14 @@ def translate_normal_request(
     if not isinstance(body, dict):
         return _failure(request, "invalid_request_body")
 
+    # `extra_body` is merged by the SDK into the JSON payload, so provider
+    # specific knobs (reasoning_effort, chat_template_kwargs, ...) do not have
+    # to be part of the batch-line body or the SDK method signature.
+    call_kwargs = {**body, "extra_body": dict(extra_body)} if extra_body else body
+
     try:
         response = with_api_retry(
-            lambda: client.chat.completions.create(**body),
+            lambda: client.chat.completions.create(**call_kwargs),
             f"chat completion {request.line.get('custom_id')}",
         )
     except Exception as exc:  # noqa: BLE001 - keep one chunk failure local
@@ -323,6 +338,7 @@ class NormalTranslator:
             self.client,
             request,
             fail_key=self.fail_key,
+            extra_body=self.config.extra_body,
         )
 
     def translate_many(
