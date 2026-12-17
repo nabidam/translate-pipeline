@@ -2158,6 +2158,78 @@ def reject_short_pair(row, cfg):
     return "short_pair"
 
 
+# --- flattened tables (issue 8) --------------------------------------------
+# Mirrors `scripts/audit_translation_quality.py`: the rule that ships must be
+# the rule that was judged. A pipe/tab table that kept its columns is fine; a
+# grid inside a chunk that also has a sentence is fine. Only a source with no
+# prose line at all is dropped.
+TABLE_ONLY_CAPTION_RE = re.compile(
+    r"(?:^|[\s。；;])"
+    r"(?:图|圖|図|Fig(?:ure)?\.?|Table|Tab\.)\s*\d+(?:[.\-–]\d+)?",
+    re.IGNORECASE,
+)
+TABLE_ONLY_SECTION_RE = re.compile(r"^\s*\d+(?:\.\d+)+\s*[\u3400-\u9fff]")
+TABLE_ONLY_SUBFIGURE_RE = re.compile(r"^\s*\([a-z]\)\s*\S")
+TABLE_ONLY_ARROW_RE = re.compile(r"[→←]|->|<-")
+TABLE_ONLY_CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]{8,}")
+TABLE_ONLY_INNER_PUNCT_RE = re.compile(r"[，,、；;：:！？。]")
+# Same set as the audit's `TERMINAL_PUNCT`, so a line that ends a sentence is
+# never counted as a cell.
+TABLE_ONLY_TERMINAL_PUNCT = "。！？!?.;；:：…”\"'»›」』）)】》〉、,，"
+
+
+def _table_only_prose_line(line):
+    """True when a source line is prose, a caption or a heading.
+
+    The measured false positives were 10-37 char sentence fragments, figure
+    captions, numbered headings, subfigure labels and path-diagram labels, none
+    of which ended in terminal punctuation.
+    """
+    if (
+        TABLE_ONLY_CAPTION_RE.match(line)
+        or TABLE_ONLY_SECTION_RE.match(line)
+        or TABLE_ONLY_SUBFIGURE_RE.match(line)
+        or TABLE_ONLY_ARROW_RE.search(line)
+    ):
+        return True
+    if not TABLE_ONLY_CJK_RUN_RE.search(line):
+        return len(line) > 40
+    return len(line) >= 12 or bool(TABLE_ONLY_INNER_PUNCT_RE.search(line))
+
+
+def reject_table_only(row, cfg):
+    """The source is a flattened table and nothing else.
+
+    A table cell becomes its own tiny line after the PDF is flattened; a chunk
+    of only such lines teaches no translation. The cell test is the audit's:
+    at most 16 chars, at least 0.35 digits, not a caption, not sentence-final.
+    """
+    if not is_enabled(cfg, "filters.table_only"):
+        return None
+    lines = source_lines(row.get("en"))
+    if len(lines) < 3:
+        return None
+    if any(_table_only_prose_line(line) for line in lines):
+        return None
+    cells = [
+        line
+        for line in lines
+        if len(line) <= 16
+        and digit_ratio(line) >= 0.35
+        and not TABLE_ONLY_CAPTION_RE.match(line)
+        and not line.endswith(TABLE_ONLY_TERMINAL_PUNCT)
+    ]
+    floor = int(cfg_get(cfg, "filters.table_only.min_cell_lines", 5))
+    share_floor = float(cfg_get(cfg, "filters.table_only.min_cell_share", 0.55))
+    if len(cells) < floor or len(cells) / len(lines) < share_floor:
+        return None
+    if any(
+        len(line) > 40 or line.endswith(("。", "！", "？", "；")) for line in lines
+    ):
+        return None
+    return "table_only"
+
+
 def reject_language(row, cfg):
     if not is_enabled(cfg, "filters.language_validation"):
         return None
@@ -2408,6 +2480,7 @@ FILTERS = (
     reject_furniture_dominated,
     reject_caption_only,
     reject_short_pair,
+    reject_table_only,
     reject_language,
     reject_foreign_language,
     reject_length,

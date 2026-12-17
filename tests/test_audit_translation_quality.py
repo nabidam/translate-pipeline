@@ -155,8 +155,16 @@ def test_hard_wrapped_lines_are_flagged():
     assert hits and hits[0]["issue"] == audit.ISSUE_INTRA_WORD_LINEBREAK
 
 
-def test_pipe_rows_are_a_broken_table():
+def test_preserved_pipe_table_is_not_a_broken_table():
+    # The delimiters came through with their columns intact, so the row is a
+    # usable table: the judge called every target-side markdown table a false
+    # positive for `broken_table`.
     table = "| 类别 | 数值 |\n| A | 1 |\n| B | 2 |"
+    assert audit.detect_broken_table(table, "", None) == []
+
+
+def test_pipe_rows_without_columns_are_a_broken_table():
+    table = "| 类别 | 数值 |\n| A | 1 |\n| B |"
     hits = audit.detect_broken_table(table, "", None)
     assert hits and hits[0]["issue"] == audit.ISSUE_BROKEN_TABLE
 

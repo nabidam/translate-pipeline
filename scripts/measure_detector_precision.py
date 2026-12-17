@@ -119,6 +119,12 @@ ISSUE_QUESTIONS: dict[str, str] = {
         "a numeric grid with no header, column fragments, pipe/tab remnants? A "
         "normal sentence that happens to contain numbers does not count."
     ),
+    audit.ISSUE_TABLE_ONLY: (
+        "Is the source of this chunk nothing but flattened table cells -- "
+        "numbers, short cell labels and units in a column-like run -- with no "
+        "prose line at all, so the pair teaches no translation? A table that "
+        "sits inside a chunk which also has a real sentence is NOT this defect."
+    ),
     audit.ISSUE_FIGURE_TABLE_CAPTION: (
         "Is this field a figure or table caption (e.g. '图 1 ...', 'Table 3 ...', "
         "'شکل ۲ ...'), i.e. a caption without the body it describes? A sentence "

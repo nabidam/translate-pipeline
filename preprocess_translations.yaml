@@ -89,6 +89,16 @@ filters:
     enabled: true
     min_source_chars: 10
 
+  # The source is nothing but flattened table cells (issue 8). A grid inside a
+  # chunk that also has a sentence, a caption or a heading is still a usable
+  # pair; only a chunk with no prose line at all is dropped. The broad table
+  # detector measured 0.70 precision, and the first table-only band 0.68; this
+  # narrower band (with a prose veto) is the one a judged sample agreed on.
+  table_only:
+    enabled: true
+    min_cell_lines: 5
+    min_cell_share: 0.55
+
   artifact_filter:
     enabled: true
     # A URL, email or DOI retained verbatim in Persian appears once on each

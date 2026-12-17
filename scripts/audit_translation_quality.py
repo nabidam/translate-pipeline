@@ -114,6 +114,7 @@ ISSUE_PERSIAN_HAMZA_OMISSION = "persian_hamza_omission"
 ISSUE_FURNITURE_DOMINATED = "furniture_dominated"
 ISSUE_CAPTION_ONLY = "caption_only"
 ISSUE_SHORT_PAIR = "short_pair"
+ISSUE_TABLE_ONLY = "table_only"
 
 AUDIT_ISSUES: tuple[str, ...] = (
     ISSUE_OCR_CORRUPTION,
@@ -132,6 +133,7 @@ AUDIT_ISSUES: tuple[str, ...] = (
     ISSUE_FURNITURE_DOMINATED,
     ISSUE_CAPTION_ONLY,
     ISSUE_SHORT_PAIR,
+    ISSUE_TABLE_ONLY,
 )
 
 ISSUE_LABELS: dict[str, str] = {
@@ -151,6 +153,7 @@ ISSUE_LABELS: dict[str, str] = {
     ISSUE_FURNITURE_DOMINATED: "Row is mostly page furniture, little content left",
     ISSUE_CAPTION_ONLY: "Row is nothing but figure/table captions",
     ISSUE_SHORT_PAIR: "Source too short to teach a translation",
+    ISSUE_TABLE_ONLY: "Row is nothing but flattened table cells",
 }
 
 SOURCE = "source"
@@ -1084,6 +1087,22 @@ def detect_reference_list(src: str, tgt: str, cfg: dict | None) -> list[dict]:
     return hits
 
 
+def _preserved_table(lines: list[str], pattern: re.Pattern, sep: str) -> bool:
+    """True when the delimited rows keep their columns.
+
+    A pipe or tab table that arrived intact is not `broken_table` — the
+    extractor kept both the cells and the columns, and the judge said so for
+    every target-side markdown table the old rule flagged. Broken means the
+    delimiters survived and the structure did not, e.g. a header row and no
+    data, or rows of unequal width.
+    """
+    rows = [line for line in lines if len(pattern.findall(line)) >= 2]
+    if len(rows) < 2:
+        return False
+    widths = {len(line.split(sep)) for line in rows}
+    return len(widths) == 1 and widths.pop() >= 3
+
+
 def detect_broken_table(src: str, tgt: str, cfg: dict | None) -> list[dict]:
     """Column structure lost on the way out of the PDF.
 
@@ -1096,8 +1115,12 @@ def detect_broken_table(src: str, tgt: str, cfg: dict | None) -> list[dict]:
         lines = text_lines(text)
         if len(lines) < 3:
             continue
-        pipe_rows = sum(1 for line in lines if len(TABLE_PIPE_RE.findall(line)) >= 2)
-        tab_rows = sum(1 for line in lines if len(TABLE_TAB_RE.findall(line)) >= 2)
+        pipe_rows = 0 if _preserved_table(lines, TABLE_PIPE_RE, "|") else sum(
+            1 for line in lines if len(TABLE_PIPE_RE.findall(line)) >= 2
+        )
+        tab_rows = 0 if _preserved_table(lines, TABLE_TAB_RE, "\t") else sum(
+            1 for line in lines if len(TABLE_TAB_RE.findall(line)) >= 2
+        )
         # After whitespace collapse a table cell becomes its own tiny line.
         # Only mostly-numeric cells count: a short line that merely mentions a
         # number is a heading or a caption, not a table cell.
@@ -1151,6 +1174,80 @@ def _longest_run(flags: list[bool]) -> int:
         current = current + 1 if flag else 0
         best = max(best, current)
     return best
+
+
+CJK_PROSE_RUN_RE = re.compile(r"[\u3400-\u9fff]{8,}")
+SOURCE_INNER_PUNCT_RE = re.compile(r"[，,、；;：:！？。]")
+SECTION_HEADING_RE = re.compile(r"^\s*\d+(?:\.\d+)+\s*[\u3400-\u9fff]")
+SUBFIGURE_LABEL_RE = re.compile(r"^\s*\([a-z]\)\s*\S")
+PATH_ARROW_RE = re.compile(r"[→←]|->|<-")
+
+
+def _source_prose_line(line: str) -> bool:
+    """True when a source line reads as prose or as a heading/caption.
+
+    A flattened table is a run of labels and values; the moment one line is a
+    sentence, a figure caption or a section heading, the chunk is a table
+    *inside* prose and still worth keeping. `table_only` measured 0.68 while
+    this test only vetoed `>40` chars or terminal punctuation: the false
+    positives were 10-37 char sentence fragments, captions and numbered
+    headings, so length plus an eight-character Han run is the proxy used here.
+    """
+    if (
+        FIGURE_CAPTION_SRC_RE.match(line)
+        or SECTION_HEADING_RE.match(line)
+        or SUBFIGURE_LABEL_RE.match(line)
+        or PATH_ARROW_RE.search(line)
+    ):
+        return True
+    if not CJK_PROSE_RUN_RE.search(line):
+        return len(line) > 40
+    return len(line) >= 12 or bool(SOURCE_INNER_PUNCT_RE.search(line))
+
+
+def detect_table_only(src: str, tgt: str, cfg: dict | None) -> list[dict]:
+    """The source is a flattened table and nothing else.
+
+    Issue 8's flags at 0.64 are mostly a grid *inside* a row that also has
+    prose, and that row is still a usable pair. What is dropped is the row whose
+    source has no prose line at all: only cells, which is a table the model
+    cannot learn a translation from.
+    """
+    lines = text_lines(src)
+    if len(lines) < 3:
+        return []
+    if any(_source_prose_line(line) for line in lines):
+        return []
+    cells = [
+        line
+        for line in lines
+        if len(line) <= 16
+        and pp.digit_ratio(line) >= 0.35
+        and not FIGURE_CAPTION_SRC_RE.match(line)
+        and not line.endswith(TERMINAL_PUNCT)
+    ]
+    knobs = (cfg or {}).get("filters", {}).get("table_only", {})
+    floor = int(knobs.get("min_cell_lines", 5))
+    share_floor = float(knobs.get("min_cell_share", 0.55))
+    if len(cells) < floor or len(cells) / len(lines) < share_floor:
+        return []
+    if any(
+        len(line) > 40 or line.endswith(("。", "！", "？", "；")) for line in lines
+    ):
+        return []
+    return [
+        _hit(
+            ISSUE_TABLE_ONLY,
+            SOURCE,
+            round(min(1.0, len(cells) / len(lines)), 2),
+            [_clip(line, 60) for line in cells[:3]],
+            {
+                "lines": len(lines),
+                "cell_lines": len(cells),
+                "cell_share": round(len(cells) / len(lines), 3),
+            },
+        )
+    ]
 
 
 def detect_figure_table_caption(src: str, tgt: str, cfg: dict | None) -> list[dict]:
@@ -1423,6 +1520,7 @@ def detect_row(
     hits += detect_furniture_dominated(src, cfg, ctx)
     hits += detect_caption_only(src, tgt, cfg)
     hits += detect_short_pair(src, tgt, cfg)
+    hits += detect_table_only(src, tgt, cfg)
     # One hit per (issue, field), keeping the highest score.
     best: dict[tuple[str, str], dict] = {}
     for hit in hits:
@@ -1482,6 +1580,9 @@ a chunk that also has body text is NOT this defect.
 16. short_pair (pair) — the source is too thin to teach anything, e.g. a label, \
 a unit, a table header, a bare number or a name with its comma, with no sentence \
 in it. Judge the source, not the Persian length.
+17. table_only (source) — the chunk is nothing but flattened table cells (numbers, \
+short cell labels, units in a column-like run) with no prose line; a table inside \
+a chunk that also has a real sentence is NOT this defect.
 
 Detector hints are unverified regex guesses: confirm or refute them, and add any \
 issue they missed. Return JSON only:
