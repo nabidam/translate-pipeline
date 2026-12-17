@@ -602,10 +602,13 @@ ingests the HAL French corpus and translates it to Persian. Design record:
   whole `normal.batch_size` group finishes, so a 500-chunk group appears as
   `SUBMITTING` for the length of the cycle and then flips to `DONE` at once.
   A restart recovers orphaned `SUBMITTING` chunks back to `PENDING`.
-- `translate.llm`: local OpenAI-compatible gateway `http://127.0.0.1:40004/v1`,
-  `model: /models/deep`, `timeout: 300`, `max_retries: 3`, single account
-  `OPENAI_API_KEY_1`, `disabled_keys: []` (changed Dec 11 2026). With `backend:
-  normal` the key is only a client-required placeholder for the local gateway.
+- `translate.llm`: local OpenAI-compatible gateway `http://127.0.0.1:33000/v1`,
+  `model: deepseek-4.1-flash`, `timeout: 300`, `max_retries: 3`, single account
+  `OPENAI_API_KEY_1`, `disabled_keys: []`. Moved from `40004/v1` +
+  `/models/deep` on Dec 17 2026 after that gateway started answering `401`.
+  The 33000 gateway **validates** `OPENAI_API_KEY_1` (real value in `.env`, not
+  the earlier placeholder); a bad key surfaces as `AuthenticationError: 401` and
+  empty cycles. `GET /v1/models` there lists exactly `deepseek-4.1-flash`.
   Throughput comes from `translate.normal.workers: 8` (concurrent requests) and
   `normal.batch_size: 500` (chunks locked per cycle).
 - `input_root: ./pdfs`; `domain_dirs` maps the **generalized** directory names
@@ -693,14 +696,16 @@ generated; the mapping JSON carries the subfield).
   ~10 h of throughput. Check `curl -s -o /dev/null -w '%{http_code}'
   http://127.0.0.1:40004/health` and `vllm:process_start_time_seconds` before
   assuming the daemon is at fault.
-- **Endpoint change (Dec 17 2026, 19:51 +0330):** `127.0.0.1:40004` began
+- **Endpoint move (Dec 17 2026, 19:51 +0330):** `127.0.0.1:40004` began
   answering `401 Unauthorized` to the stored `OPENAI_API_KEY_1`; cycles logged
   `AuthenticationError: Error code: 401` and stopped producing. The daemon was
-  stopped at 20:58 with `done=84,256` / `PENDING=195,066` and must not be
-  restarted until `translate.llm.base_url` / `model` (and the key, if the new
-  gateway enforces auth) are updated. Ports probed at that time: `40004` 401,
-  `50004` serves `translategemma` / `tg-fa` (`/base`, 131,072 ctx), `40000-40003`
-  and `50003`/`50005` silent or 404.
+  stopped at 20:58 (`done=84,256`, `PENDING=195,066`), `config.yaml` and `.env`
+  were backed up to `config.yaml.pre-33000.bak` / `.env.pre-33000.bak`, and
+  `translate.llm` plus `OPENAI_API_KEY_1` were pointed at
+  `http://127.0.0.1:33000/v1` + `deepseek-4.1-flash`. Verified with the venv
+  OpenAI client (`/v1/models` 200, one chat completion 200) before any restart.
+  The other instances that still reference `40004` (`zh_papers_pipeline`,
+  `zh_books_pipeline`) need the same change before they can translate.
 
 ### Before the first (paid) run
 
