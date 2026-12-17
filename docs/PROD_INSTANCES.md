@@ -586,9 +586,9 @@ ingests the HAL French corpus and translates it to Persian. Design record:
 | Database | `fr_papers_db` (created Dec 11 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
 | Corpus | Copied from `/mnt/c/paper/french` into `pdfs/<Domain>/<Subfield>/` inside the instance (HAL tree: 9 top dirs, 175 level-2 dirs, **7,327 PDFs, 13 GB**); `input_root: ./pdfs` |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
-| Code | branch `feat/french-support` @ `3237333` (Round-1 review fixes; Round-2 PASS), deployed Dec 11 2026 with `./deploy.sh --clean --dir .../fr_papers_pipeline`. **Not on `main` yet.** |
+| Code | branch `feat/french-support` (Round-1 fixes + Round-2 PASS; docs and the `normal.extra_body` fix through `9bae0a9`), installed by copying changed files into the instance; **not on `main` yet** |
 | Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
-| Config backups | `config.yaml.pre-latin-floor.bak` (before the Round-1 document-gate comment + `min_doc_latin_ratio` sync) |
+| Config backups | `config.yaml.pre-latin-floor.bak` (before the Round-1 document-gate comment + `min_doc_latin_ratio` sync), `config.yaml.pre-33000.bak` (before the gateway move), `config.yaml.pre-reasoning-off.bak` (before `normal.extra_body`) |
 
 ### Config highlights (live `config.yaml`)
 
@@ -611,6 +611,11 @@ ingests the HAL French corpus and translates it to Persian. Design record:
   empty cycles. `GET /v1/models` there lists exactly `deepseek-4.1-flash`.
   Throughput comes from `translate.normal.workers: 8` (concurrent requests) and
   `normal.batch_size: 500` (chunks locked per cycle).
+- `translate.normal.extra_body: {reasoning_effort: none}` (added Dec 17 2026) —
+  forwarded to the SDK as `extra_body`, so every request carries
+  `reasoning_effort: none`. Required for `deepseek-4.1-flash`: without it each
+  chunk spends 600–13,600 hidden reasoning tokens and cycles stall for minutes
+  or never return (see the reasoning-model note above).
 - `input_root: ./pdfs`; `domain_dirs` maps the **generalized** directory names
   back to themselves, so the ingester walks every
   `pdfs/<Domain>/<Subfield>/` tree: Chemical Sciences, Computer Science,
@@ -678,13 +683,13 @@ generated; the mapping JSON carries the subfield).
 
 ### Operational notes (2026-12-17)
 
-- **Host access:** logs, DB and CSVs sit on the shared `/mnt/g` drive, so a
-  plain `ssh -p 2257 hrms@hrms-wsl` session can read all instance state. The
-  daemon *process* lives in a WSL distro whose process table is not visible from
-  that ssh session; manage it with
-  `/mnt/c/Windows/System32/wsl.exe -d Ubuntu-22.04 -u hrms -- bash -lc '...'`
-  (that command sees pid `297596` and its forkserver children). Port `2256`,
-  used earlier for this instance, started refusing the key on Dec 17 2026.
+- **Host access (updated Dec 17 2026, 22:52 +0330):** `ssh -p 2257
+  hrms@hrms-wsl` (Ubuntu-Server) is the only entry point now — port `2256` (and
+  the Ubuntu-22.04 distro that hosted the daemon earlier) is abandoned. From
+  2257 both halves are visible: the shared `/mnt/g` state (DB, CSVs, logs) and
+  the daemon process itself (`pgrep -af "python main.py"`, `ss -tnp`). Other
+  instances run on the same host, so confirm ownership before signalling
+  anything: `readlink /proc/<pid>/cwd` must point at this instance.
 - **Gateway outage (Dec 17 2026, ~05:00–15:38 +0330):** the local gateway
   `http://127.0.0.1:40004/v1` (SSH tunnel to `192.168.100.10:30000`, kept up by
   `autossh`) could not complete requests. Symptom in `daemon_service.log`:
@@ -706,6 +711,25 @@ generated; the mapping JSON carries the subfield).
   OpenAI client (`/v1/models` 200, one chat completion 200) before any restart.
   The other instances that still reference `40004` (`zh_papers_pipeline`,
   `zh_books_pipeline`) need the same change before they can translate.
+- **Reasoning-model hang and fix (Dec 17 2026, 22:00–23:40 +0330):** after the
+  move to `deepseek-4.1-flash` the daemon locked its 500 chunks and then
+  produced nothing: 8 ESTAB sockets to `127.0.0.1:33000`, log frozen at
+  `Translating 500 chunk(s) ...`, `DONE` stuck at 84,256 for 20+ minutes — no
+  `200 OK`, no timeout, no error, and no DB movement. A `faulthandler` thread
+  dump of a replay of the daemon call path (`build_accounts` +
+  `NormalTranslator.translate_many`) showed all 8 workers parked in
+  `httpcore ... _receive_response_headers`: the gateway accepted the request and
+  never answered. Cause: the model is a reasoning model. On the identical body
+  it burned 600–13,600 hidden reasoning tokens per chunk (15–170 s, sometimes
+  unbounded), while a tiny prompt answered in 0.2 s — so "endpoint up" and
+  "small request 200" both look healthy while cycles stay empty. The gateway
+  accepts `reasoning_effort: none`; with it reasoning tokens drop to **0** and a
+  3–4k-char chunk returns in 14–17 s at 8-way concurrency with full-length
+  output (3.2k Persian characters). Shipped as
+  `translate.normal.extra_body` (`feat/french-support` @ `9bae0a9`) and the live
+  config sets `normal.extra_body: {reasoning_effort: none}`, backed up as
+  `config.yaml.pre-reasoning-off.bak`. A bare restart is **not** a fix — it
+  recovers the 500 `SUBMITTING` chunks and reproduces the hang.
 
 ### Before the first (paid) run
 

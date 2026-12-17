@@ -116,6 +116,7 @@ the approval cap logic, and the exported `domain` column all use them.
 | | `workers`, `batch_size` | Concurrency and locked chunk batch size for the extraction cycle. |
 | `translate.normal` | `workers` | Concurrent synchronous chat-completion requests (default 8). |
 | | `batch_size` | Chunks locked per extraction cycle (default 500). |
+| | `extra_body` | Extra JSON fields merged into every chat-completions request through the SDK's `extra_body` (e.g. `reasoning_effort: none` to silence a reasoning model on a vLLM-style gateway). Default `{}`. |
 | `translate.llm` | `model`, `base_url`, `timeout`, `max_retries` | OpenAI client settings (used when `backend: batch` or `normal`). |
 | | `api_key_envs` | Ordered env-var names; each is one account in the rotation pool. |
 | | `disabled_keys` | Keys blocked from **new** submissions (still poll their in-flight batches). |
@@ -389,11 +390,33 @@ translate:
   normal:
     workers: 8
     batch_size: 500
+    extra_body: {}   # provider-specific JSON fields, see below
 ```
 
 The normal backend uses `translate.llm` for `base_url`, `model`, keys and
 retries. It applies the same math masking/validation/restoration contract and
 the same canonical-deduplication and chunk-retry rules as `codex`.
+
+`normal.extra_body` is merged into the JSON payload of every request (it never
+touches the batch-line body, the system prompt, or the math contract). Use it
+for knobs the OpenAI request schema does not model. The common case is a
+reasoning model served by vLLM/SGLang: without a hint it spends hundreds to
+thousands of hidden reasoning tokens per chunk — minutes per request — and can
+hold a connection open until the client timeout, which looks like a hung
+daemon (`0` translations per cycle, sockets open, no `200` in the log).
+
+```yaml
+translate:
+  normal:
+    extra_body:
+      reasoning_effort: none   # 0 reasoning tokens on deepseek-4.1-flash
+```
+
+Measured on `fr_papers_pipeline` (Dec 17 2026): a 3–4k-character chunk took
+15–170 s with 600–13,600 reasoning tokens by default, and 14–17 s with
+`reasoning_effort: none` at 8-way concurrency, producing full-length output
+(3.2k Persian characters). Gateways that do not accept the field may reject or
+ignore it — leave `extra_body` empty unless the endpoint documents it.
 
 ### Reapproving chunks rejected by an older gate
 
