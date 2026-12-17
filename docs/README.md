@@ -57,7 +57,7 @@ before treating a finding as still applicable.
   hamza), why each one survives the gate and approval stages, the measured
   false-positive rate of every detector, and the regenerations of the served
   file that followed (hamza map, paragraph reflow, and the page-furniture,
-  caption and thin-source drops).
+  caption, thin-source and table-only drops).
   Tooling:
   [`scripts/audit_translation_quality.py`](../scripts/audit_translation_quality.py)
   reproduces the counts and can run an LLM judge over candidate rows;

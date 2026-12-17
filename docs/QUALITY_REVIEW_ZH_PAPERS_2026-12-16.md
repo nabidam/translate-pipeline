@@ -7,8 +7,8 @@ which only opens its input for reading.
 
 The review answers three questions for each of the 13 reported defects: how
 often it occurs, where it comes from, and why the existing ingestion gates let
-it through. Three of them have since been fixed and the export regenerated; those
-sections say so inline and record the swap (§5.6, §8.4, §9.4).
+it through. Six of them have since been fixed and the export regenerated; those
+sections say so inline and record the swap (§5.6, §8.4, §9.6, §10.5, §11.5).
 
 ## 1. What was audited
 
@@ -28,8 +28,8 @@ Engineering 6,317 · Computer Science 1,024 · Electrical Engineering 149.
 
 That is the snapshot the review was taken on. It has since been regenerated
 from the untouched raw export: the hamza fix (§5.6), the reflow (§8.4), the
-furniture drop (§9.6), the caption drop and the thin-source drop (§10.5). What
-is served now is the file in §10.5.
+furniture drop (§9.6), the caption drop and the thin-source drop (§10.5), and
+the table-only drop (§11.5). What is served now is the file in §11.5.
 
 The row count matches the export described in
 [`reports/zh_papers_pipeline_FINAL_2026-12-14.md`](../reports/zh_papers_pipeline_FINAL_2026-12-14.md)
@@ -103,11 +103,12 @@ Rows = distinct rows carrying the issue (not (row, field) pairs). "Source" and
 | 12 | `wrong_source_language` | 561 | 2.1% | 561 | — |
 | 13 | `persian_hamza_omission` | 14,142 | 53.5% | — | 14,142 |
 
-Three ids were added while fixing, because a fix has a shape of its own that is
+Four ids were added while fixing, because a fix has a shape of its own that is
 narrower than the defect: `furniture_dominated` (a row that is nothing but page
-furniture, §9), `caption_only` (a row that is nothing but figure/table captions)
-and `short_pair` (a source too thin to teach). Each is measured like the rest;
-the broad detectors they narrow stay in the report.
+furniture, §9), `caption_only` (a row that is nothing but figure/table captions),
+`short_pair` (a source too thin to teach) and `table_only` (a source that is
+nothing but flattened cells, §11). Each is measured like the rest; the broad
+detectors they narrow stay in the report.
 
 Only **1,113 rows (4.2%)** are clean under all 13 detectors. The dataset is not
 "mostly fine with a few bad rows": the defects are pervasive, and several are
@@ -742,6 +743,7 @@ Measured on the regenerated file (25,730 rows), 50 samples per issue:
 | `too_short` | 50 | 37 | 0.74 | 0.60–0.84 | act, but check boundary rows |
 | `truncated_sentence` | 50 | 30 | 0.60 | 0.46–0.72 | act only after reflow |
 | `broken_table` | 50 | 23 | 0.46 | 0.33–0.60 | rule needs a tighter shape |
+| `table_only` (narrow rule) | 11 | 11 | 1.00 | 0.74–1.00 | ship; see §11 |
 | `intra_word_linebreak` | 50 | 22 | 0.44 | 0.31–0.58 | reflow, do not drop |
 | `ocr_corruption` | 50 | 19 | 0.38 | 0.26–0.52 | narrow rule, source side |
 | `figure_table_caption` | 50 | 18 | 0.36 | 0.24–0.50 | strip the line, do not drop the row |
@@ -765,6 +767,9 @@ What this changes:
   precision must be fixed by joining lines and re-splitting chunks, not by
   deleting rows: a drop list built on either would throw away roughly half true
   and half false positives, i.e. tens of thousands of usable pairs.
+- **`broken_table` at 0.46 became a narrower drop, not a detector.** Preserving
+  pipe/tab tables lifted the broad rule to 0.70; the shipped `table_only` band
+  measured **1.00 (11/11)** — §11.
 - **`ocr_corruption` at 0.38** is worth a narrow rule only: symbol soup and
   broken diacritics, not formulas, not transliterated names.
 - **The two 0.36/0.74 rules became narrow drops, not detectors.** Both were
@@ -1189,7 +1194,124 @@ both files passed the structural check before the swap: duplicate ids 0, empty
 `en` 0, empty `fa` 0, control characters 0. Rollback for either is a single `cp`
 from its backup directory, and the `notes.txt` there says which file.
 
-## 11. Re-running and reusing the audit
+## 11. Issue 8 in depth: flattened tables
+
+`broken_table` says "table content that lost its row/column structure". On the
+served file before this fix it flagged 1,298 rows, and a judged sample put its
+precision at **0.70 (28/40)**. The false positives were not random:
+
+- a preserved markdown table in the target field (`| a | b |`, columns intact);
+- running prose with table values embedded in the sentences;
+- a Persian interview Q&A and a formula-heavy article.
+
+The first was a bug in the rule: a pipe/tab table whose rows all have the same
+width of at least three columns did not lose its structure. `_preserved_table`
+now exempts it, which alone removed 478 flags (1,776 → 1,298 on this file).
+
+The rest are the same shape as issues 9 and 10: a table grid *inside* a chunk
+that also has prose. That chunk is still a usable pair, and cutting the grid out
+would desynchronise `en` and `fa`. What is not usable is a source that has no
+prose line at all — only cells.
+
+### 11.1 What counts as a table-only source
+
+The shipped `table_only` rule needs all of:
+
+- at least three lines;
+- no prose line (§11.2);
+- at least five cell lines, where a cell is at most 16 characters, at least
+  0.35 digits, not a caption and not sentence-final;
+- those cells are at least 55% of the lines;
+- no line over 40 characters and no line ending in `。！？；`.
+
+The cell test is the audit's existing one. The prose veto is what the measured
+samples added.
+
+### 11.2 The prose veto, and why it is wider than "ends a sentence"
+
+The first table-only band measured **0.68 (27/40)**. Its veto only rejected a
+line longer than 40 characters or one ending in terminal punctuation, and the
+false positives were exactly the lines that slip through that:
+
+- 10–37 character sentence fragments: `,则三个主成分可依次写`,
+  `员工正念与员工情感联结策略并入一个因子; 配`;
+- figure captions: `图4 悬臂板颤振响应与模拟响应对比`;
+- numbered headings: `4.3进一步分析`;
+- subfigure labels: `(a) 最小支撑半径`;
+- path-diagram labels: `神经质(妻)→妻子支持→婚姻质量(妻)`.
+
+So a source line is now prose when it matches a figure/table caption, a
+numbered heading, a subfigure label or a path arrow; otherwise, when it carries
+an eight-character Han run, it is prose if it is at least 12 characters or
+contains inner punctuation. A short cell label is none of those. With the veto
+the rule measured **1.00 (11/11)**.
+
+Two caveats, recorded rather than smoothed over:
+
+- **The judge is not stable on the boundary.** `264:21` (axis ticks plus `(a)` /
+  `(b)` subfigure labels) and the three `2655:*` path rows were confirmed on the
+  first fresh run and refuted on the next. The veto treats both shapes as prose,
+  so they are not shipped; a later judge could disagree again.
+- **The shipped band is small.** It removes 11 rows. That is the honest size of
+  the unambiguous subset: the broad detector's other flags are grids embedded in
+  prose, which this rule deliberately keeps.
+
+### 11.3 Measured effect
+
+Regenerating the raw export with the rule and auditing the result:
+
+| Metric | Before | After |
+|---|---|---|
+| Rows | 24,055 | **24,044** |
+| `broken_table` | 1,298 | 1,287 |
+| `table_only` (shipped band) | 11 | **0** |
+| All-detectors-clean | 3,263 | 3,263 |
+| Survivor `en`/`fa` changed | — | **0** |
+
+The 11 removed ids are `31:17`, `44:34`, `1494:18`, `1529:44`, `1529:60`,
+`2238:15`, `2443:23`, `2600:217`, `469:38`, `528:44`, `964:32` — all confirmed
+by the judge. Nothing else changed: every surviving row is byte-identical, so
+the only difference between the two served files is those 11 rows.
+
+The clean count does not move because all 11 rows were flagged; the corpus gets
+smaller, not cleaner under the broad detector.
+
+### 11.4 What this does not fix, and why
+
+- **1,287 `broken_table` remain.** These are grids inside chunks that also have
+  prose. Dropping them would throw away the prose; cutting the grid out is the
+  line-level edit §9.2 rejects.
+- **The reflow cannot put them back together.** `reflow_line_breaks` refuses to
+  join numeric-heavy prose because it reads it as a table block. That is a known
+  interaction, not a bug this rule can fix; it is also why prose-with-formulas
+  rows still appear in `broken_table` false positives.
+- **A preserved table is not a defect.** Uniform pipe/tab rows with at least
+  three columns stay. They are a usable table, and the judge called every
+  target-side markdown table it saw a false positive.
+- **Fix plan residue.** A real table parser, or a chunker that keeps table cells
+  out of prose chunks, needs a re-ingest. This rule only removes the rows where
+  the source is already nothing else.
+
+### 11.5 The regeneration that was applied
+
+Backed up, deployed, re-run on the instance from its own copy of the raw export,
+verified, swapped — the same sequence as §9.6.
+
+| Step | Result |
+|---|---|
+| Backup on the instance | `backup/2026-12-17T123129Z_pre_table_only/` (served CSV, code, both YAMLs, `SHA256SUMS`, `notes.txt` with the rollback line) |
+| Deployed code | `9d1c9b1` (rule in `0b4ef8e`, then the deploy-port fix); `./deploy.sh --clean --dir …/zh_papers_pipeline`; `config.yaml` untouched |
+| Cleaning run on the instance | 2m23s, 24,044 rows |
+| New file | `6b333b7c…ded4`, 134,077,605 bytes |
+| Old served file | `3dc2a86f…361f`, 24,055 rows |
+| `db_writes` | none |
+
+The instance run was byte-identical to the local run (`6b333b7c…ded4`) and
+passed the structural check before the swap: duplicate ids 0, empty `en` 0,
+empty `fa` 0, control characters 0. Rollback is a single `cp` from the backup
+directory; its `notes.txt` names the file.
+
+## 12. Re-running and reusing the audit
 
 Deterministic only (fast, no network):
 
@@ -1253,7 +1375,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
   scripts/out/quality_audit/zh_clean/quality_audit_summary.json
 ```
 
-## 12. Limits
+## 13. Limits
 
 - The detectors are heuristics. They are calibrated on this corpus (500-row
   sample, then eyeballing the smallest and largest per-issue counts), but
@@ -1275,7 +1397,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
 - The report measures the *cleaned* export. The 2,353 rows the cleaning step
   already removed were not re-examined here.
 
-## 13. Status and next step
+## 14. Status and next step
 
 ### Done
 
@@ -1305,23 +1427,27 @@ jq -r '.hamza_top_forms[] | @tsv' \
 6. **Issue 10, thin sources** (§10.2) — the word floor cannot see Chinese, where
    a clause is one token, so the rule counts characters. Twenty characters still
    scored 0.75; ten scored **1.00 (40/40)** and removes 600 rows (§10.5).
+7. **Issue 8, flattened tables** (§11) — a preserved pipe/tab table is no longer
+   `broken_table`, and a source that is nothing but cells with no prose line is
+   rejected. The broad rule measured 0.70; the narrowed rule **1.00 (11/11)**
+   and removes 11 rows (§11.5).
 
 ### Order of the remaining work
 
 | # | Work | Issues | Why this order |
 |---|---|---|---|
-| 1 | Table shape rule | 8 | needs a shape that a separator-less PDF table satisfies |
-| 2 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
+| 1 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
+| — | Table shape rule | 8 | done at 1.00 precision for the pure-cell band only (§11); the broad rule measured 0.70 and is reporting-only |
 | — | Whole-row drop on furniture | 4, 5, 6 | done at 1.00 precision for the pure-furniture band only (§9); the wider bands measured 0.35 and 0.57 and were rejected |
 | — | Caption-only and thin-source drops | 9, 10 | done, each its own swap (§10); the wider bands measured 0.36, 0.74 and 0.75 and were rejected |
 | — | Not fixed by design | 11 | precision 0.10; keep reporting, do not filter |
 | — | Chunk-level, needs re-ingest | 2 (residual) | a re-split changes ids and orphans translations |
 
-Every step re-runs the cleaning on the raw export, the 16-detector audit and the
+Every step re-runs the cleaning on the raw export, the 17-detector audit and the
 precision harness on the affected issues, and is compared against the previous
 served file (kept under `backup/`) before it touches the served file.
 
-The file served as of this writing: **24,055 rows**, SHA-256
-`3dc2a86f1ce81f612184c2e6325983ffdf3ba7c6fadecf6817017ceb444f361f`, produced
-by `f6b7f96` (§10.5). Rollback for the last swap is a single `cp` from
-`backup/2026-12-16T185956Z_pre_short_pair/`.
+The file served as of this writing: **24,044 rows**, SHA-256
+`6b333b7c3581d06faf992cac4f1d3a94ee690a92807ffb0f02b7e34cb456ded4`, produced
+by `0b4ef8e` (§11.5). Rollback for the last swap is a single `cp` from
+`backup/2026-12-17T123129Z_pre_table_only/`.
