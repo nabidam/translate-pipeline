@@ -673,6 +673,26 @@ generated; the mapping JSON carries the subfield).
   `translate_batches/` deleted, DB tables truncated (`RESTART IDENTITY`),
   `input_root` restored to `./pdfs`.
 
+### Operational notes (2026-12-17)
+
+- **Host access:** the instance runs in the WSL distro reached with
+  `ssh -p 2256 hrms@hrms-wsl` (`Ubuntu-Server`). The `hrms-wsl` ssh alias and
+  port `2257` land in the default `Ubuntu-22.04` distro. Both distros mount the
+  same `/mnt/g`, so DB/CSV/logs are readable from either, but the daemon process
+  is only visible in the `2256` distro's process table. On Dec 17 2026 the
+  `2256` sshd started refusing the key; `2257` still worked (monitoring only).
+- **Gateway outage (Dec 17 2026, ~05:00–15:38 +0330):** the local gateway
+  `http://127.0.0.1:40004/v1` (SSH tunnel to `192.168.100.10:30000`, kept up by
+  `autossh`) could not complete requests. Symptom in `daemon_service.log`:
+  repeated `Normal translation cycle finished: 0 chunks completed/reused` plus
+  ~1.2–1.5k `APIConnectionError` warnings per hour, `done` frozen at 80,991.
+  The tunnel child ssh restarted 15:22 and vLLM's `process_start_time_seconds`
+  shows a 15:24 start; requests returned 200 again from 15:38. Every failed chunk
+  rolled back to `PENDING` (terminal `failed=0`), so nothing was lost — only
+  ~10 h of throughput. Check `curl -s -o /dev/null -w '%{http_code}'
+  http://127.0.0.1:40004/health` and `vllm:process_start_time_seconds` before
+  assuming the daemon is at fault.
+
 ### Before the first (paid) run
 
 1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
