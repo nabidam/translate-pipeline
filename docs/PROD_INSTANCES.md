@@ -614,8 +614,8 @@ ingests the HAL French corpus and translates it to Persian. Design record:
 - `translate.normal.extra_body: {reasoning_effort: none}` (added Dec 17 2026) —
   forwarded to the SDK as `extra_body`, so every request carries
   `reasoning_effort: none`. Required for `deepseek-4.1-flash`: without it each
-  chunk spends 600–13,600 hidden reasoning tokens and cycles stall for minutes
-  or never return (see the reasoning-model note above).
+  chunk spends 600–13,600 hidden reasoning tokens and a 500-chunk cycle takes
+  hours instead of minutes (see the reasoning-model note above).
 - `input_root: ./pdfs`; `domain_dirs` maps the **generalized** directory names
   back to themselves, so the ingester walks every
   `pdfs/<Domain>/<Subfield>/` tree: Chemical Sciences, Computer Science,
@@ -711,32 +711,43 @@ generated; the mapping JSON carries the subfield).
   OpenAI client (`/v1/models` 200, one chat completion 200) before any restart.
   The other instances that still reference `40004` (`zh_papers_pipeline`,
   `zh_books_pipeline`) need the same change before they can translate.
-- **Reasoning-model hang and fix (Dec 17 2026, 22:00–23:40 +0330):** after the
-  move to `deepseek-4.1-flash` the daemon locked its 500 chunks and then
-  produced nothing: 8 ESTAB sockets to `127.0.0.1:33000`, log frozen at
-  `Translating 500 chunk(s) ...`, `DONE` stuck at 84,256 for 20+ minutes — no
-  `200 OK`, no timeout, no error, and no DB movement. A `faulthandler` thread
-  dump of a replay of the daemon call path (`build_accounts` +
-  `NormalTranslator.translate_many`) showed all 8 workers parked in
-  `httpcore ... _receive_response_headers`: the gateway accepted the request and
-  never answered. Cause: the model is a reasoning model. On the identical body
-  it burned 600–13,600 hidden reasoning tokens per chunk (15–170 s, sometimes
-  unbounded), while a tiny prompt answered in 0.2 s — so "endpoint up" and
-  "small request 200" both look healthy while cycles stay empty. The gateway
-  accepts `reasoning_effort: none`; with it reasoning tokens drop to **0** and a
-  3–4k-char chunk returns in 14–17 s at 8-way concurrency with full-length
-  output (3.2k Persian characters). Shipped as
-  `translate.normal.extra_body` (`feat/french-support` @ `9bae0a9`) and the live
-  config sets `normal.extra_body: {reasoning_effort: none}`, backed up as
-  `config.yaml.pre-reasoning-off.bak`. A bare restart is **not** a fix — it
-  recovers the 500 `SUBMITTING` chunks and reproduces the hang.
+- **Reasoning-model latency and fix (Dec 17 2026, 22:00 – Dec 18 00:00 +0330):**
+  after the move to `deepseek-4.1-flash` cycles stopped showing progress:
+  `Locked 500 chunks` / `Translating 500 chunk(s) ...` and then 20+ minutes
+  with `DONE` frozen at 84,256, no `200 OK` in `quick_pipeline.log`, no error —
+  just 8 ESTAB sockets to `127.0.0.1:33000`. A `faulthandler` dump of the live
+  daemon (`kill -USR2`, see the tooling bullet below) showed all 8 workers in
+  `httpcore ... _receive_response_headers`: waiting on the gateway, which is
+  also the normal state *while the model generates*. Cause: the model is a
+  reasoning model — the identical request body burned 600–13,600 hidden
+  reasoning tokens per chunk (15–170 s, with 300 s client timeouts and retries
+  for the big ones), so a 500-chunk cycle took hours and looked dead. Small
+  prompts answered in 0.2 s, so "endpoint up" and "small request 200" are not
+  health checks for this workload. The gateway accepts `reasoning_effort: none`
+  and then reports **0** reasoning tokens. Measured on the same 12 real
+  1.5–4k-char chunks with 6 workers (12/12 successful in every mode, ~2.1k
+  Persian chars average): default 270 s, `reasoning_effort: low` 139 s,
+  `reasoning_effort: none` 28 s. Shipped as `translate.normal.extra_body`
+  (`feat/french-support` @ `9bae0a9`); the live config sets
+  `normal.extra_body: {reasoning_effort: none}` (backup
+  `config.yaml.pre-reasoning-off.bak`). Treat the `httpx2` "HTTP Request ...
+  200 OK" lines as unreliable on this instance — after the change chunks
+  completed while those lines never appeared; watch `chunks`/`STATS` instead.
+- **Getting thread stacks without root:** `py-spy` needs `sudo` here
+  (`ptrace_scope=1`, no passwordless sudo). The working trick is a
+  `sitecustomize.py` on `PYTHONPATH` that registers
+  `faulthandler.register(signal.SIGUSR2, file=<path>, all_threads=True)`, then
+  `kill -USR2 <daemon pid>`; the dump lands in that file and the daemon keeps
+  running. Do not use `SIGUSR1` — without `faulthandler` it just kills the
+  process.
 
 ### Before the first (paid) run
 
 1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
-2. The branch is already deployed at `3237333` (Round-1 fixes live). Redeploy
-   again only if further commits land:
-   `./deploy.sh --clean --dir .../fr_papers_pipeline`.
+2. The branch is deployed through `9bae0a9` by copying the changed files into the
+   instance (code + `config.yaml.pre-*` backups above). A full
+   `./deploy.sh --clean --dir .../fr_papers_pipeline` would overwrite the live
+   `config.yaml` — only use it with that in mind.
 3. Start the daemon in the background; the first cycle submits batches (cost).
    A canary (a few documents, then `--poll-only`) is the cheap path.
 
