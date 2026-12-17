@@ -675,12 +675,13 @@ generated; the mapping JSON carries the subfield).
 
 ### Operational notes (2026-12-17)
 
-- **Host access:** the instance runs in the WSL distro reached with
-  `ssh -p 2256 hrms@hrms-wsl` (`Ubuntu-Server`). The `hrms-wsl` ssh alias and
-  port `2257` land in the default `Ubuntu-22.04` distro. Both distros mount the
-  same `/mnt/g`, so DB/CSV/logs are readable from either, but the daemon process
-  is only visible in the `2256` distro's process table. On Dec 17 2026 the
-  `2256` sshd started refusing the key; `2257` still worked (monitoring only).
+- **Host access:** logs, DB and CSVs sit on the shared `/mnt/g` drive, so a
+  plain `ssh -p 2257 hrms@hrms-wsl` session can read all instance state. The
+  daemon *process* lives in a WSL distro whose process table is not visible from
+  that ssh session; manage it with
+  `/mnt/c/Windows/System32/wsl.exe -d Ubuntu-22.04 -u hrms -- bash -lc '...'`
+  (that command sees pid `297596` and its forkserver children). Port `2256`,
+  used earlier for this instance, started refusing the key on Dec 17 2026.
 - **Gateway outage (Dec 17 2026, ~05:00–15:38 +0330):** the local gateway
   `http://127.0.0.1:40004/v1` (SSH tunnel to `192.168.100.10:30000`, kept up by
   `autossh`) could not complete requests. Symptom in `daemon_service.log`:
@@ -692,6 +693,14 @@ generated; the mapping JSON carries the subfield).
   ~10 h of throughput. Check `curl -s -o /dev/null -w '%{http_code}'
   http://127.0.0.1:40004/health` and `vllm:process_start_time_seconds` before
   assuming the daemon is at fault.
+- **Endpoint change (Dec 17 2026, 19:51 +0330):** `127.0.0.1:40004` began
+  answering `401 Unauthorized` to the stored `OPENAI_API_KEY_1`; cycles logged
+  `AuthenticationError: Error code: 401` and stopped producing. The daemon was
+  stopped at 20:58 with `done=84,256` / `PENDING=195,066` and must not be
+  restarted until `translate.llm.base_url` / `model` (and the key, if the new
+  gateway enforces auth) are updated. Ports probed at that time: `40004` 401,
+  `50004` serves `translategemma` / `tg-fa` (`/base`, 131,072 ctx), `40000-40003`
+  and `50003`/`50005` silent or 404.
 
 ### Before the first (paid) run
 
