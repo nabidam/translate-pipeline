@@ -770,8 +770,10 @@ What this changes:
 - **`broken_table` at 0.46 became a narrower drop, not a detector.** Preserving
   pipe/tab tables lifted the broad rule to 0.70; the shipped `table_only` band
   measured **1.00 (11/11)** — §11.
-- **`ocr_corruption` at 0.38** is worth a narrow rule only: symbol soup and
-  broken diacritics, not formulas, not transliterated names.
+- **`ocr_corruption` at 0.38 had no narrow band.** Restricting it to lost
+  glyphs outside Thai text scored 0.06; its true flags are Thai mastheads (§12).
+- **Issue 12 stays reporting-only.** A Thai-share rule reached 0.85 at 0.25 and
+  0.47 at 0.35 because the judge flips on the same masthead rows (§12).
 - **The two 0.36/0.74 rules became narrow drops, not detectors.** Both were
   re-shaped until the judged sample agreed, and the shape is far narrower than
   the detector: a caption and nothing else (1.00), and a source under ten
@@ -1311,7 +1313,64 @@ passed the structural check before the swap: duplicate ids 0, empty `en` 0,
 empty `fa` 0, control characters 0. Rollback is a single `cp` from the backup
 directory; its `notes.txt` names the file.
 
-## 12. Re-running and reusing the audit
+## 12. Issues 1 and 12: measured, not shipped
+
+Neither issue produced a rule that a judged sample agreed on, so neither became
+a filter. Both measurements were taken on the current 24,044-row file.
+
+| Candidate | Rows | Judged | Precision |
+|---|---|---|---|
+| `ocr_corruption` (broad) | 792 | 40 | **0.38** (15/40) |
+| Lost glyphs outside Thai text | 142 | 36 | **0.06** (2/36) |
+| `wrong_source_language` (broad) | 556 | 40 | **0.10** (4/40) |
+| Thai share ≥ 0.25 | 84 | 40 | **0.85** (34/40) |
+| Thai share ≥ 0.35 | 32 | 32 | **0.47** (15/32) |
+
+### 12.1 Issue 1: the true flags are Thai headers, not glyph damage
+
+The broad detector's true rows are Thai journal headers where `U+FFFD` stands
+for Thai glyphs the PDF font did not carry. That is the same Thai masthead shape
+as issue 12, and the judge reads it as corruption or as a legitimate header
+depending on the row.
+
+Restricting the rule to replacement/private-use characters outside Thai text
+made it much worse, not better: 0.06 (2/36). The flagged characters were
+private-use boxes standing for Greek coefficient symbols in formulas, and
+`U+FFFD` used as a formula placeholder. The two confirmed rows were `U+FFFD`
+inside a formula and beside image captions; the other 34 were legitimate
+symbols. There is no stable line between the two readings.
+
+### 12.2 Issue 12: the judge flips on the same Thai header
+
+A share floor of 0.25 took the broad 0.10 to 0.85: absolute character counts
+were flagging a 33-character header and a 297-character quotation alike. But the
+false positives sat at Thai shares of 0.26–0.32 and the true rows at 0.26–0.55,
+so the share did not separate them.
+
+Raising the floor to 0.35 removed every false positive in the first sample and
+then measured **0.47 (15/32)** on the narrower population. The same rows flipped
+verdict: `468:17` (Thai share 0.359) was confirmed at 0.25 and refuted at 0.35,
+with the reason "journal masthead/citation header preceding the Chinese prose".
+The judge applies a semantic rule — a masthead never counts — regardless of the
+share in the prompt.
+
+Kana was no better: one of four sampled kana rows was confirmed; the rest were
+quoted Japanese work titles.
+
+### 12.3 What would actually fix them
+
+- **A repeated-header strip.** The Thai masthead is the same block on every
+  chunk of its document, so the repetition index already sees it. Cutting it
+  out is the line-level edit §9.2 rejects because `en` and `fa` are wrapped
+  independently.
+- **A re-ingest** that keeps mastheads out of content chunks, or drops pages
+  whose content is a foreign-language header. That changes ids and orphans
+  translations, the same constraint as issue 2's residual.
+- Until then both stay reporting-only. Dropping a row with a Thai masthead and a
+  Chinese body would discard the body; the masthead itself is a small part of
+  the pair.
+
+## 13. Re-running and reusing the audit
 
 Deterministic only (fast, no network):
 
@@ -1375,7 +1434,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
   scripts/out/quality_audit/zh_clean/quality_audit_summary.json
 ```
 
-## 13. Limits
+## 14. Limits
 
 - The detectors are heuristics. They are calibrated on this corpus (500-row
   sample, then eyeballing the smallest and largest per-issue counts), but
@@ -1397,7 +1456,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
 - The report measures the *cleaned* export. The 2,353 rows the cleaning step
   already removed were not re-examined here.
 
-## 14. Status and next step
+## 15. Status and next step
 
 ### Done
 
@@ -1431,12 +1490,16 @@ jq -r '.hamza_top_forms[] | @tsv' \
    `broken_table`, and a source that is nothing but cells with no prose line is
    rejected. The broad rule measured 0.70; the narrowed rule **1.00 (11/11)**
    and removes 11 rows (§11.5).
+8. **Issues 1 and 12 measured, not shipped** (§12) — no candidate band reached
+   agreement. Lost glyphs outside Thai text scored 0.06; Thai share scored 0.85
+   at 0.25 and 0.47 at 0.35 because the judge flips on the same masthead rows.
+   Both stay reporting-only; a repeated-header strip or a re-ingest is the fix.
 
 ### Order of the remaining work
 
 | # | Work | Issues | Why this order |
 |---|---|---|---|
-| 1 | Source-side rules | 1, 12 | narrow symbol-soup and foreign-script-share rules; issue 4's fix covers most of 12 |
+| 1 | Foreign headers / lost glyphs | 1, 12 | measured, no stable band (§12); needs a header strip or re-ingest, not another drop |
 | — | Table shape rule | 8 | done at 1.00 precision for the pure-cell band only (§11); the broad rule measured 0.70 and is reporting-only |
 | — | Whole-row drop on furniture | 4, 5, 6 | done at 1.00 precision for the pure-furniture band only (§9); the wider bands measured 0.35 and 0.57 and were rejected |
 | — | Caption-only and thin-source drops | 9, 10 | done, each its own swap (§10); the wider bands measured 0.36, 0.74 and 0.75 and were rejected |
