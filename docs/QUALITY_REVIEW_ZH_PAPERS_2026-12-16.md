@@ -7,7 +7,7 @@ which only opens its input for reading.
 
 The review answers three questions for each of the 13 reported defects: how
 often it occurs, where it comes from, and why the existing ingestion gates let
-it through. Six of them have since been fixed and the export regenerated; those
+it through. Eight of them have since been fixed and the export regenerated; those
 sections say so inline and record the swap (§5.6, §8.4, §9.6, §10.5, §11.5).
 
 ## 1. What was audited
