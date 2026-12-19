@@ -297,10 +297,47 @@ def source_gate_reason(
     Order roughly mirrors `preprocess_translations.py` so reason attribution is
     comparable. Pure function, no I/O, no dedup state.
     """
+    for reason in _gate_reasons(
+        en, cfg,
+        math_protection_enabled=math_protection_enabled,
+        section_reason=section_reason,
+    ):
+        return reason
+    return None
+
+
+def source_gate_rule_hits(
+    en, cfg, *, math_protection_enabled=False, section_reason=None
+):
+    """Every rule that matches, in gate order (empty when the chunk passes).
+
+    The production gate stops at the first match, so `source_gate_reason` never
+    exposes the other rules a chunk breaks. A judged precision sample has to
+    start from the flags of one specific rule, and the character share a rule
+    removes is its *first*-hit share. Both read this. Measurement only: the
+    worker calls `source_gate_reason`.
+    """
+    return list(
+        _gate_reasons(
+            en, cfg,
+            math_protection_enabled=math_protection_enabled,
+            section_reason=section_reason,
+        )
+    )
+
+
+def _gate_reasons(en, cfg, *, math_protection_enabled=False, section_reason=None):
+    """The gate's rules in order, yielding every match.
+
+    A generator so `source_gate_reason` keeps today's short-circuit cost: it
+    takes the first value and abandons the rest, skipping the language and
+    repetition scans a passed chunk never needed.
+    """
     if en is None:
-        return None
+        return
     if section_reason:
-        return section_reason
+        yield section_reason
+        return
     short = en_is_short(en, cfg)
 
     # --- extraction integrity (glyph explosion) ---
@@ -319,7 +356,7 @@ def source_gate_reason(
                 0.5,
             )
         ):
-            return "extraction_exploded"
+            yield "extraction_exploded"
 
     if pp.is_enabled(cfg, "filters.math_policy") and pp.cfg_get(
         cfg, "filters.math_policy.reject_math_only", True
@@ -332,7 +369,7 @@ def source_gate_reason(
             # confidently delimited malformed TeX. Keep the legacy parser path
             # below for disabled rollbacks.
             if is_formula_only(en, min_prose_words):
-                return "math_only"
+                yield "math_only"
         else:
             spans, parse_status = pp.parse_math_spans(en)
             if (
@@ -340,7 +377,7 @@ def source_gate_reason(
                 and spans
                 and pp.prose_word_count(en) < min_prose_words
             ):
-                return "math_only"
+                yield "math_only"
 
     # A reference list legitimately carries several links, and the postprocess
     # counts URLs/DOIs only in the surviving pair, so its combined count can
@@ -358,7 +395,7 @@ def source_gate_reason(
             )
         )
         if pp.count_pattern(pp.DOI_RE, en) > source_pair_allowance(max_doi):
-            return reference_reason or "too_many_dois"
+            yield reference_reason or "too_many_dois"
         max_url = int(
             pp.cfg_get(
                 cfg,
@@ -367,7 +404,7 @@ def source_gate_reason(
             )
         )
         if pp.count_pattern(pp.URL_RE, en) > source_pair_allowance(max_url):
-            return reference_reason or "too_many_urls"
+            yield reference_reason or "too_many_urls"
         max_email = int(
             pp.cfg_get(
                 cfg,
@@ -376,13 +413,13 @@ def source_gate_reason(
             )
         )
         if pp.count_pattern(pp.EMAIL_RE, en) > source_pair_allowance(max_email):
-            return reference_reason or "too_many_emails"
+            yield reference_reason or "too_many_emails"
 
         max_c0 = int(
             pp.cfg_get(cfg, "filters.artifact_filter.max_c0_control_count", 50)
         )
         if max_c0 > 0 and len(pp.CORRUPT_C0_RE.findall(en)) >= max_c0:
-            return "too_many_control_chars"
+            yield "too_many_control_chars"
 
         # Digit-ratio: carve out SHORT source. Short numeric strings are almost
         # always unit/measurement terms ("50mm", "1.5 kV") whose Persian target
@@ -393,7 +430,7 @@ def source_gate_reason(
         if not short and pp.digit_ratio(en) > float(
             pp.cfg_get(cfg, "filters.artifact_filter.max_digit_ratio", 0.45)
         ):
-            return "digit_dominated"
+            yield "digit_dominated"
 
         if pp.cfg_get(cfg, "filters.artifact_filter.reject_affiliation_like", True):
             lower_words = set(pp.token_words(en))
@@ -401,7 +438,7 @@ def source_gate_reason(
                 pp.cfg_get(cfg, "filters.artifact_filter.affiliation_keywords", [])
             )
             if len(lower_words & keywords) >= 2 and pp.word_count(en) <= 30:
-                return "affiliation_like"
+                yield "affiliation_like"
 
         if pp.cfg_get(cfg, "filters.artifact_filter.reject_table_like", True):
             lines = [line for line in en.splitlines() if line.strip()]
@@ -410,12 +447,12 @@ def source_gate_reason(
                     1 for line in lines if pp.TABLE_SEPARATORS_RE.search(line)
                 )
                 if table_lines / len(lines) > 0.50:
-                    return "table_like"
+                    yield "table_like"
 
         if pp.cfg_get(cfg, "filters.artifact_filter.reject_mostly_markup", True):
             # Preprocess counts markup on en+fa; en-only is a subset (safe).
             if len(pp.MARKUP_RE.findall(en)) >= 3:
-                return "markup_like"
+                yield "markup_like"
 
     # --- bibliography / reference list ---
     # Dominance-based, like the boilerplate and TOC rules. The question is not
@@ -426,7 +463,7 @@ def source_gate_reason(
     # those (it rejected 45 of 64 chunks, of which 13 were the bibliography);
     # entry density can. Shared with the post-translation pass, one rule.
     if reference_reason:
-        return reference_reason
+        yield reference_reason
 
     # --- publisher / legal boilerplate (standards) ---
     # Standards carry per-page license & copyright stamps ("COPYRIGHT PROTECTED
@@ -448,7 +485,7 @@ def source_gate_reason(
                     cfg, "filters.boilerplate_filter.min_boilerplate_line_ratio", 0.5
                 )
             ):
-                return "boilerplate"
+                yield "boilerplate"
 
     # --- table-of-contents / back-of-book index ---
     # Navigation, not translatable prose: lines of "term/title ... <page>".
@@ -460,7 +497,7 @@ def source_gate_reason(
         if nlines >= min_lines and ratio >= float(
             pp.cfg_get(cfg, "filters.toc_index_filter.min_index_line_ratio", 0.6)
         ):
-            return "toc_index"
+            yield "toc_index"
 
     # --- short-text boilerplate, source side ---
     if short and pp.cfg_get(cfg, "filters.short_text_policy.enabled", True) and pp.cfg_get(
@@ -471,24 +508,24 @@ def source_gate_reason(
             for term in pp.cfg_get(cfg, "filters.artifact_filter.boilerplate_terms", [])
         }
         if pp.normalize_for_hash(en) in boilerplate:
-            return "short_boilerplate_only"
+            yield "short_boilerplate_only"
 
     # --- language signal, source side only ---
     if pp.is_enabled(cfg, "filters.language_validation"):
         if not pp.source_script_ok(en, cfg):
-            return "low_english_latin_signal"
+            yield "low_english_latin_signal"
 
     foreign_reason = pp.reject_foreign_language(
         {"en": en}, cfg, default_languages=pp.SOURCE_GATE_FOREIGN_LANGUAGE_BASELINE
     )
     if foreign_reason:
-        return foreign_reason
+        yield foreign_reason
 
     # --- repetition, source side only ---
     if pp.is_enabled(cfg, "filters.repetition_filter"):
         max_run = int(pp.cfg_get(cfg, "filters.repetition_filter.max_repeated_char_run", 8))
         if re.search(pp.REPEATED_CHAR_RE_TEMPLATE.format(min_run=max_run), en):
-            return "repeated_character_run"
+            yield "repeated_character_run"
         ngram_size = int(pp.cfg_get(cfg, "filters.repetition_filter.ngram_size", 4))
         min_tokens = int(
             pp.cfg_get(cfg, "filters.repetition_filter.min_tokens_for_ngram_check", 12)
@@ -497,9 +534,7 @@ def source_gate_reason(
             pp.cfg_get(cfg, "filters.repetition_filter.max_ngram_repetition_ratio", 0.35)
         )
         if pp.ngram_repetition_ratio(en, ngram_size, min_tokens) > max_ngram:
-            return "ngram_repetition"
-
-    return None
+            yield "ngram_repetition"
 
 
 def en_dedup_hash(en):
