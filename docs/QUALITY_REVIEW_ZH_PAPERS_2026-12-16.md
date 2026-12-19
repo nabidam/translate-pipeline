@@ -1536,9 +1536,7 @@ On Landau, `markup_like` went 1,070 → 0 rejects and approved characters
 The fix is `c6543cc`: `extractors.unwrap_sci_tags` now also strips `<mark>` and
 doubled `~~`, alongside the `<sup>/<sub>/<u>` it already unwrapped. A single `~`
 is kept because it is a real character in prose and maths (`~5`, `~=`), and
-other markup still reaches the gate so `markup_like` keeps its purpose. This is
-the one production change taken from the books measurement branch; the rest of
-that branch is measurement tooling and is not merged.
+other markup still reaches the gate so `markup_like` keeps its purpose.
 
 Scope: `zh_papers_pipeline` extracts with `plain` (fallback `pymupdf4llm`), so
 the served file here was not affected, though a document that fell through the
@@ -1559,3 +1557,26 @@ chunks that would trip `markup_like` fall from **1,072 to 12** once
 rule is meant to catch). The earlier measurement on the books branch saw
 1,070 → 0 on the same title; the small difference is the local extractor
 version, not the rule.
+
+### Provenance: what came from `feat/books`
+
+The fix and its tests are the only thing taken from the books measurement
+branch, `feat/books` @ `d92066d` (Aug 3 2026, 19 commits over `main`, two of
+them merges of `main` into the branch). That commit (`34bb2ce`) was
+cherry-picked here as `c6543cc`; no other commit from the branch is in `main`.
+
+Everything else on that branch was deliberately left there:
+
+- the measurement tooling — `scripts/books_readiness_report.py`,
+  `scripts/compare_books_backends.py`, `analysis/analyze_books.py`;
+- the narrative — `analysis/BOOKS_REPORT.md`, where the 542-book corpus run,
+  the per-book retention table and the backend comparison live;
+- `ARCHITECTURE.md` §20 (books as a document class) and the generic
+  `scripts/postprocess_file.py`;
+- its `.gitignore` and `uv.lock` edits.
+
+Two pieces of that branch were already superseded: `pymupdf4llm` is declared in
+`pyproject.toml` on `main` through another route, and the dataset-catalog design
+spec (`526f43c`) already exists at
+`docs/superpowers/specs/2026-08-02-dataset-catalog-design.md`. The branch is
+unmerged and kept in place; nothing was deleted.
