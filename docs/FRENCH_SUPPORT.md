@@ -187,4 +187,11 @@ redeploying the instance so the Round-1 fixes are live.
 ## 6. Instance
 
 See [PROD_INSTANCES.md §5](PROD_INSTANCES.md#5-instance-4--fr_papers_pipeline-french-papers-frfa)
-for paths, database, config highlights, and the first-run checklist.
+for paths, database, config highlights, and the run outcome.
+
+The first full run finished on Dec 19 2026: 186,125 chunks `DONE` (98.0 % of
+the approved corpus), 3,755 `FAILED` (mostly Mathematics `provider_output_invalid`),
+6,974 documents `COMPLETED`. `normal.extra_body: {reasoning_effort: none}` is
+part of this branch and was required to make the run practical. Per-instance
+numbers, the metrics rebuild and the shutdown procedure live in
+[PROD_INSTANCES.md §5](PROD_INSTANCES.md#5-instance-4--fr_papers_pipeline-french-papers-frfa).

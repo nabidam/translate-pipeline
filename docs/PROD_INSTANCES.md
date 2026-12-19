@@ -580,20 +580,22 @@ ingest Chinese papers and translate them to Persian.
 
 ## 5. Instance 4 — `fr_papers_pipeline` (French papers, fr→fa)
 
-Prepared Dec 11 2026. **Daemon has never been started** and no OpenAI call has
-been made for this instance; the database tables exist and are empty. It
-ingests the HAL French corpus and translates it to Persian. Design record:
-[FRENCH_SUPPORT.md](FRENCH_SUPPORT.md).
+Prepared Dec 11 2026, translated Dec 17–19 2026, **daemon stopped Dec 19
+2026 (21:46 +0330)**. It ingests the HAL French corpus and translates it to
+Persian. Design record: [FRENCH_SUPPORT.md](FRENCH_SUPPORT.md). Final state:
+`chunks` 186,125 `DONE` / 3,755 `FAILED` / 89,442 `PENDING` (56 approved, the
+rest approver rejects), `documents` 6,974 `COMPLETED` / 6 `ACTIVE` / 347
+`QUARANTINED` — see the run outcome below.
 
 | | |
 |---|---|
 | Path | `/mnt/g/Translator/projects/abaspour_test/fr_papers_pipeline` |
-| Database | `fr_papers_db` (created Dec 11 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
+| Database | `fr_papers_db` (created Dec 11 2026; `api_batches` and `translation_requests` empty by design under `backend: normal`; final `chunks`/`documents`/`dataset_metrics` counts in the run outcome below) |
 | Corpus | Copied from `/mnt/c/paper/french` into `pdfs/<Domain>/<Subfield>/` inside the instance (HAL tree: 9 top dirs, 175 level-2 dirs, **7,327 PDFs, 13 GB**); `input_root: ./pdfs` |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
-| Code | branch `feat/french-support` @ `3237333` (Round-1 review fixes; Round-2 PASS), deployed Dec 11 2026 with `./deploy.sh --clean --dir .../fr_papers_pipeline`. **Not on `main` yet.** |
+| Code | branch `feat/french-support` (Round-1 fixes + Round-2 PASS; docs and the `normal.extra_body` fix through `9bae0a9`), installed by copying changed files into the instance; **not on `main` yet** |
 | Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
-| Config backups | `config.yaml.pre-latin-floor.bak` (before the Round-1 document-gate comment + `min_doc_latin_ratio` sync) |
+| Config backups | `config.yaml.pre-latin-floor.bak` (before the Round-1 document-gate comment + `min_doc_latin_ratio` sync), `config.yaml.pre-33000.bak` (before the gateway move), `config.yaml.pre-reasoning-off.bak` (before `normal.extra_body`) |
 
 ### Config highlights (live `config.yaml`)
 
@@ -607,12 +609,20 @@ ingests the HAL French corpus and translates it to Persian. Design record:
   whole `normal.batch_size` group finishes, so a 500-chunk group appears as
   `SUBMITTING` for the length of the cycle and then flips to `DONE` at once.
   A restart recovers orphaned `SUBMITTING` chunks back to `PENDING`.
-- `translate.llm`: local OpenAI-compatible gateway `http://127.0.0.1:40004/v1`,
-  `model: /models/deep`, `timeout: 300`, `max_retries: 3`, single account
-  `OPENAI_API_KEY_1`, `disabled_keys: []` (changed Dec 11 2026). With `backend:
-  normal` the key is only a client-required placeholder for the local gateway.
+- `translate.llm`: local OpenAI-compatible gateway `http://127.0.0.1:33000/v1`,
+  `model: deepseek-4.1-flash`, `timeout: 300`, `max_retries: 3`, single account
+  `OPENAI_API_KEY_1`, `disabled_keys: []`. Moved from `40004/v1` +
+  `/models/deep` on Dec 17 2026 after that gateway started answering `401`.
+  The 33000 gateway **validates** `OPENAI_API_KEY_1` (real value in `.env`, not
+  the earlier placeholder); a bad key surfaces as `AuthenticationError: 401` and
+  empty cycles. `GET /v1/models` there lists exactly `deepseek-4.1-flash`.
   Throughput comes from `translate.normal.workers: 8` (concurrent requests) and
   `normal.batch_size: 500` (chunks locked per cycle).
+- `translate.normal.extra_body: {reasoning_effort: none}` (added Dec 17 2026) —
+  forwarded to the SDK as `extra_body`, so every request carries
+  `reasoning_effort: none`. Required for `deepseek-4.1-flash`: without it each
+  chunk spends 600–13,600 hidden reasoning tokens and a 500-chunk cycle takes
+  hours instead of minutes (see the reasoning-model note above).
 - `input_root: ./pdfs`; `domain_dirs` maps the **generalized** directory names
   back to themselves, so the ingester walks every
   `pdfs/<Domain>/<Subfield>/` tree: Chemical Sciences, Computer Science,
@@ -678,14 +688,125 @@ generated; the mapping JSON carries the subfield).
   `translate_batches/` deleted, DB tables truncated (`RESTART IDENTITY`),
   `input_root` restored to `./pdfs`.
 
-### Before the first (paid) run
+### Operational notes (2026-12-17)
+
+- **Host access (updated Dec 17 2026, 22:52 +0330):** `ssh -p 2257
+  hrms@hrms-wsl` (Ubuntu-Server) is the only entry point now — port `2256` (and
+  the Ubuntu-22.04 distro that hosted the daemon earlier) is abandoned. From
+  2257 both halves are visible: the shared `/mnt/g` state (DB, CSVs, logs) and
+  the daemon process itself (`pgrep -af "python main.py"`, `ss -tnp`). Other
+  instances run on the same host, so confirm ownership before signalling
+  anything: `readlink /proc/<pid>/cwd` must point at this instance.
+- **Gateway outage (Dec 17 2026, ~05:00–15:38 +0330):** the local gateway
+  `http://127.0.0.1:40004/v1` (SSH tunnel to `192.168.100.10:30000`, kept up by
+  `autossh`) could not complete requests. Symptom in `daemon_service.log`:
+  repeated `Normal translation cycle finished: 0 chunks completed/reused` plus
+  ~1.2–1.5k `APIConnectionError` warnings per hour, `done` frozen at 80,991.
+  The tunnel child ssh restarted 15:22 and vLLM's `process_start_time_seconds`
+  shows a 15:24 start; requests returned 200 again from 15:38. Every failed chunk
+  rolled back to `PENDING` (terminal `failed=0`), so nothing was lost — only
+  ~10 h of throughput. Check `curl -s -o /dev/null -w '%{http_code}'
+  http://127.0.0.1:40004/health` and `vllm:process_start_time_seconds` before
+  assuming the daemon is at fault.
+- **Endpoint move (Dec 17 2026, 19:51 +0330):** `127.0.0.1:40004` began
+  answering `401 Unauthorized` to the stored `OPENAI_API_KEY_1`; cycles logged
+  `AuthenticationError: Error code: 401` and stopped producing. The daemon was
+  stopped at 20:58 (`done=84,256`, `PENDING=195,066`), `config.yaml` and `.env`
+  were backed up to `config.yaml.pre-33000.bak` / `.env.pre-33000.bak`, and
+  `translate.llm` plus `OPENAI_API_KEY_1` were pointed at
+  `http://127.0.0.1:33000/v1` + `deepseek-4.1-flash`. Verified with the venv
+  OpenAI client (`/v1/models` 200, one chat completion 200) before any restart.
+  The other instances that still reference `40004` (`zh_papers_pipeline`,
+  `zh_books_pipeline`) need the same change before they can translate.
+- **Reasoning-model latency and fix (Dec 17 2026, 22:00 – Dec 18 00:00 +0330):**
+  after the move to `deepseek-4.1-flash` cycles stopped showing progress:
+  `Locked 500 chunks` / `Translating 500 chunk(s) ...` and then 20+ minutes
+  with `DONE` frozen at 84,256, no `200 OK` in `quick_pipeline.log`, no error —
+  just 8 ESTAB sockets to `127.0.0.1:33000`. A `faulthandler` dump of the live
+  daemon (`kill -USR2`, see the tooling bullet below) showed all 8 workers in
+  `httpcore ... _receive_response_headers`: waiting on the gateway, which is
+  also the normal state *while the model generates*. Cause: the model is a
+  reasoning model — the identical request body burned 600–13,600 hidden
+  reasoning tokens per chunk (15–170 s, with 300 s client timeouts and retries
+  for the big ones), so a 500-chunk cycle took hours and looked dead. Small
+  prompts answered in 0.2 s, so "endpoint up" and "small request 200" are not
+  health checks for this workload. The gateway accepts `reasoning_effort: none`
+  and then reports **0** reasoning tokens. Measured on the same 12 real
+  1.5–4k-char chunks with 6 workers (12/12 successful in every mode, ~2.1k
+  Persian chars average): default 270 s, `reasoning_effort: low` 139 s,
+  `reasoning_effort: none` 28 s. Shipped as `translate.normal.extra_body`
+  (`feat/french-support` @ `9bae0a9`); the live config sets
+  `normal.extra_body: {reasoning_effort: none}` (backup
+  `config.yaml.pre-reasoning-off.bak`). Treat the `httpx2` "HTTP Request ...
+  200 OK" lines as unreliable on this instance — after the change chunks
+  completed while those lines never appeared; watch `chunks`/`STATS` instead.
+- **Getting thread stacks without root:** `py-spy` needs `sudo` here
+  (`ptrace_scope=1`, no passwordless sudo). The working trick is a
+  `sitecustomize.py` on `PYTHONPATH` that registers
+  `faulthandler.register(signal.SIGUSR2, file=<path>, all_threads=True)`, then
+  `kill -USR2 <daemon pid>`; the dump lands in that file and the daemon keeps
+  running. Do not use `SIGUSR1` — without `faulthandler` it just kills the
+  process.
+
+### Run outcome, shutdown and metrics rebuild (2026-12-19 +0330)
+
+- **Run finished.** From the first paid call (Dec 17, 22:24) to the last
+  productive cycle the instance translated the whole approved corpus:
+  `chunks` **186,125 `DONE`**, **3,755 `FAILED`** (all `attempts=4`, terminal),
+  **89,442 `PENDING`** of which only **56 are `approved`** (Mathematics,
+  attempts 1–2 — they were in flight when the daemon stopped and will end
+  `FAILED` if it is started again). `documents` **6,974 `COMPLETED`**,
+  **6 `ACTIVE`**, **347 `QUARANTINED`** (ingestion rejects: 170 `no_text_layer`,
+  147 non-French, 30 duplicate SHA).
+- **CSV artifacts:** `final_translations.csv` **186,125** rows,
+  `preprocessed_translations.csv` **165,138** rows (**88.7 %** accepted by the
+  clean pass). Both equal the live counts — the postprocess export never missed
+  a chunk.
+- **Failure profile:** 3,436 Mathematics, 107 Earth/Env, 68 Computer Science,
+  55 Life Sciences, 42 Physics, 16 Materials, 13 Mechanical, 13 Chemical, 4
+  Interdisciplinary, 1 Electrical. Mathematics is the only domain with a
+  meaningful rate (9.9 %); everything else is <1 %. Reason is overwhelmingly
+  `provider_output_invalid` — the model emits the fail marker on formula-dense
+  or OCR-mangled chunks. Not a config problem; recovering them needs a different
+  extractor or model.
+- **Daemons stopped** with `kill -TERM <pid>` after confirming ownership via
+  `readlink /proc/<pid>/cwd`: fr pid **3054989** (up 1 d 21 h), `zh_books` pid
+  **3127287** (up 1 d 20 h). Both exited cleanly; no `SUBMITTING` orphans were
+  left behind, so a future start has nothing to recover.
+- **`dataset_metrics` was double counted** before the rebuild: `exported`
+  summed to **372,250** and `clean` to **330,276**, exactly 2× the CSV row
+  counts (only `exported`/Mathematics 31,261 escaped the doubling). Fixed with
+  `./.venv/bin/python rebuild_dataset_metrics.py` (dry run) followed by
+  `--apply`; the script validates both CSV headers first, replaces both
+  datasets atomically, and writes a `__all__` row per dataset. After the rebuild:
+
+  | dataset | `__all__` row | sum of domain rows | CSV rows |
+  |---|---|---|---|
+  | `exported` | 186,125 | 186,125 | 186,125 |
+  | `clean` | 165,138 | 165,138 | 165,138 |
+
+  12 metric rows per dataset (11 domains + `__all__`). The domain caps are
+  computed from `dataset=clean`, so the corrected (smaller) numbers only relax
+  them — no domain becomes newly blocked.
+- **Restart notes:** a restarted daemon picks up the 56 approved `PENDING`
+  chunks and fails them; re-run `rebuild_dataset_metrics.py --apply` after any
+  further translation, because normal-mode cycles update the aggregate
+  incrementally (that is what produced the doubling above).
+
+### Before restarting the daemon
 
 1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
-2. The branch is already deployed at `3237333` (Round-1 fixes live). Redeploy
-   again only if further commits land:
-   `./deploy.sh --clean --dir .../fr_papers_pipeline`.
-3. Start the daemon in the background; the first cycle submits batches (cost).
-   A canary (a few documents, then `--poll-only`) is the cheap path.
+2. The branch is deployed through `9bae0a9` by copying the changed files into the
+   instance (code + `config.yaml.pre-*` backups above) — the instance now also
+   has the docs commits, but only code/config matter for running. A full
+   `./deploy.sh --clean --dir .../fr_papers_pipeline` would overwrite the live
+   `config.yaml` — only use it with that in mind.
+3. Start the daemon in the background (`setsid nohup ./.venv/bin/python main.py
+   >> logs/service.log 2>&1 < /dev/null &` after `cd` into the instance). It
+   fails the 56 leftovers, finds no other approved work and idles at
+   `Next poll in 600s`.
+4. Run `rebuild_dataset_metrics.py --apply` after the new cycle settles — the
+   aggregate is updated incrementally by the daemon.
 
 ---
 
@@ -941,14 +1062,49 @@ so a gate quarantine can be retried without re-OCR.
   it. Redeploying `zh_papers_pipeline` from a pre-`fd29313` commit would
   silently drop Chinese support; redeploying either Russian instance from
   `main` is safe (all zh paths key off `source_language`).
-- `fr_papers_pipeline` is the only instance running `feat/french-support`
-  (same rule: keep deploying the branch until it merges). All `fr` paths key
-  off `source_language`, so deploying that branch to the ru/zh instances is
-  safe, but no redeploy is needed for them.
-- `zh_books_pipeline` runs `feat/zh-books-ingestion` @ `6001a9c` (three commits
-  on top of `main` `6247d2a`) and is the only instance with the opt-in
-  `source.repeated_glyph_cleanup` plus the stale-`SUBMITTING` sweep. A redeploy
-  from `main` alone would drop both; deploy the branch (or merge it) first.
+- `feat/french-support` is merged into `main` (2026-12-19), so `main` carries
+  the French paths plus the `normal.extra_body` passthrough.
+  `fr_papers_pipeline` is the only instance running an `fr` source; all `fr`
+  paths key off `source_language`, so deploying `main` to the ru/zh instances
+  is safe and needs no extra config for them.
+- **`zh_books_pipeline`** runs `main`: `feat/zh-books-ingestion` (`6001a9c`)
+  is merged, so `main` carries the opt-in `source.repeated_glyph_cleanup` and
+  the stale-`SUBMITTING` sweep. A redeploy from `main` now keeps both; before
+  the merge it did not. Path
+  `/mnt/g/Translator/projects/abaspour_test/zh_books_pipeline`, DB
+  `zh_books_db`, `backend: normal`, `workers: 8`, `batch_size: 500`. Before
+  the merge its code was `main` plus a hand-copied `normal_translator.py`; that
+  copy is now in `main` as the `extra_body` passthrough. It shares the 33000
+  gateway with `fr_papers_pipeline`, so the two compete for slots.
+  On Dec 18 2026 (01:23) it got the same treatment as the French instance:
+  `normal_translator.py` from `feat/french-support` (backup
+  `normal_translator.py.pre-extra-body.bak`) and
+  `normal.extra_body: {reasoning_effort: none}` (backup
+  `config.yaml.pre-reasoning-off.bak`), daemon restarted. State at that moment:
+  `DONE` 7,025 · `FAILED` 47 · `PENDING` 11,769 (all rejected by the approver,
+  **0 approved pending**, so it idles after the in-flight retries). Check that
+  reasoning-off is safe for its math corpus: re-translating 6 already-DONE
+  TeX-protected chunks gave 4/6 valid in *both* modes (`placeholder_reordered`
+  and `target_tex_invented` for the same two chunks), while `none` took 28.8 s
+  and `low` 137.8 s — the rejections come from the chunks, not from the
+  setting.
+
+  **Final state (Dec 19 2026, daemon stopped 21:46 +0330, `kill -TERM` on pid
+  3127287):** `DONE` **13,253** · `FAILED` **1,317** (all `attempts=4`) ·
+  `PENDING` 14,639 with **0 approved** — the run is complete and nothing is
+  queued. `documents` **37 `COMPLETED`** · **2 `QUARANTINED`**.
+  `final_translations.csv` 13,253 rows, `preprocessed_translations.csv` 12,524
+  rows (94.5 %). The 1,317 failures are math-protection rejects
+  (`target_tex_invented` 4,266 log lines, `placeholder_reordered` 882, plus
+  `placeholder_missing`/`unknown`/`duplicate`); re-running 8 of them with
+  reasoning **on** gave **0/8 valid** (all `target_tex_invented`), the same
+  outcome as with `none` — corpus/validator rejects, not the setting.
+  `dataset_metrics` was rebuilt on the same day with
+  `./.venv/bin/python rebuild_dataset_metrics.py --apply` (it carried the same
+  doubling bug as the French instance): `exported` `__all__` = 13,253 and
+  `clean` `__all__` = 12,524, 1 domain (`general`) + `__all__` per dataset.
+  Note the CSV domain column is the literal `general` here, not a real
+  classification.
 
 ## 8. Refreshing This Snapshot
 

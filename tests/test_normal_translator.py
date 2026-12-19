@@ -156,6 +156,68 @@ def test_translate_many_preserves_order_with_workers():
     assert [r.fa_text for r in results] == [f"ترجمه: text_{i}" for i in range(5)]
 
 
+def test_normal_config_parses_extra_body():
+    config = NormalConfig.from_dict(
+        {"workers": "3", "extra_body": {"reasoning_effort": "none"}}
+    )
+
+    assert config.workers == 3
+    assert config.extra_body == {"reasoning_effort": "none"}
+
+
+def test_normal_config_ignores_non_mapping_extra_body():
+    assert NormalConfig.from_dict({"extra_body": "none"}).extra_body == {}
+    assert NormalConfig.from_dict({}).extra_body == {}
+
+
+def test_extra_body_is_forwarded_without_touching_body():
+    request = build_normal_request(
+        7,
+        "5",
+        3,
+        "Hello world.",
+        "test-model",
+        "system prompt",
+        math_protection=False,
+    )
+    client = _client(_fa_from_target)
+
+    result = translate_normal_request(
+        client, request, extra_body={"reasoning_effort": "none"}
+    )
+
+    assert result.success
+    sent = client.chat.completions.calls[0]
+    assert sent["extra_body"] == {"reasoning_effort": "none"}
+    # Base fields still come from the exact batch-line body.
+    assert sent["model"] == request.line["body"]["model"]
+    assert sent["messages"] == request.line["body"]["messages"]
+
+
+def test_translator_sends_configured_extra_body():
+    client = _client(_fa_from_target)
+    translator = NormalTranslator(
+        client,
+        NormalConfig(workers=1, extra_body={"reasoning_effort": "none"}),
+    )
+    request = build_normal_request(
+        7,
+        "5",
+        3,
+        "Hello world.",
+        "test-model",
+        "system prompt",
+        math_protection=False,
+    )
+
+    result = translator.translate(request)
+
+    assert result.success
+    assert client.chat.completions.calls[0]["extra_body"] == {
+        "reasoning_effort": "none"
+    }
+
+
 class FakeDB:
     def __init__(self):
         self.engine = create_engine("sqlite://")
