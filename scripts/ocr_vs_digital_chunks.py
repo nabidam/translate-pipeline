@@ -156,7 +156,9 @@ AFFILIATION_RE = re.compile(
     r"(?:大学|学院|研究院|研究所|实验室|重点实验室|中心|公司|医院)"
 )
 POSTAL_RE = re.compile(r"\b\d{6}\b")
-AUTHOR_LINE_RE = re.compile(r"^[\u3400-\u9fffA-Za-z.\-·\s]*(?:\d[\d,，、*\s]*)+$")
+AUTHOR_LINE_RE = re.compile(
+    r"^[\u3400-\u9fffA-Za-z.\-·\s]*\d[\d,，、*\s]*$"
+)
 SYMBOL_ONLY_RE = re.compile(r"^[\d\s.,%±×÷/()（）\[\]{}<>≤≥=+\-–—~^°′″:;!?·|\\]*$")
 
 FURNITURE_REASON_RE = re.compile(
@@ -391,24 +393,28 @@ def _is_caption(line: str) -> bool:
 
 
 def _is_author_or_affiliation(line: str) -> bool:
+    # Length is the cheap discriminator and the loop below runs on every line of
+    # a document, so it is checked before the patterns. `AUTHOR_LINE_RE` in
+    # particular backtracks badly on a long line (it is `[...]*(?:...)+$`), and
+    # matching it first stalled the cleaner on a 100-page protocol paper.
     if (
-        AFFILIATION_RE.search(line)
+        len(line) <= 80
         and "。" not in line
-        and len(line) <= 80
+        and AFFILIATION_RE.search(line)
         and len(re.findall(r"[,，、；;]", line)) <= 3
     ):
         return True
     if (
-        POSTAL_RE.search(line)
-        and AFFILIATION_RE.search(line)
+        len(line) <= 160
         and "。" not in line
-        and len(line) <= 160
+        and POSTAL_RE.search(line)
+        and AFFILIATION_RE.search(line)
     ):
         return True
     return bool(
-        AUTHOR_LINE_RE.match(line)
+        len(line) <= 60
         and len(re.findall(r"[,，、]", line)) >= 2
-        and len(line) <= 60
+        and AUTHOR_LINE_RE.match(line)
     )
 
 
