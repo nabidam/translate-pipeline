@@ -1514,3 +1514,40 @@ The file served as of this writing: **24,044 rows**, SHA-256
 `6b333b7c3581d06faf992cac4f1d3a94ee690a92807ffb0f02b7e34cb456ded4`, produced
 by `0b4ef8e` (§11.5). Rollback for the last swap is a single `cp` from
 `backup/2026-12-17T123129Z_pre_table_only/`.
+
+## 16. A related artifact outside this corpus: `<mark>` markup
+
+This is not one of the thirteen findings and it was not found in the `zh_papers`
+data. It belongs here because it is the same failure mode as issues 4, 9 and 10 —
+a rule rejecting prose that only *looks* like an artifact — and because it was
+fixed the other way round: at extraction, not with another drop rule.
+
+`pymupdf4llm` wraps text it reads as highlighted in `<mark>`, and struck text in
+`~~`. Both are rendering artifacts. The source gate's `markup_like` rule counts
+any three markup tags in a chunk and rejects it, so ordinary paragraphs that
+happened to be highlighted were dropped. Measured on the production books
+corpus (`ru_books_pipeline`, 542 PDFs): **10,678 chunks and about 2.5M
+characters** discarded corpus-wide, including plain theorem statements. Inside
+the 65 books whose retention regressed against the plain extractor, the
+population is 1,539,636 characters across 6,466 chunks (238 characters each).
+On Landau, `markup_like` went 1,070 → 0 rejects and approved characters
+903,758 → 1,013,244 (+12.1%) for 21 extra requests.
+
+The fix is `c6543cc`: `extractors.unwrap_sci_tags` now also strips `<mark>` and
+doubled `~~`, alongside the `<sup>/<sub>/<u>` it already unwrapped. A single `~`
+is kept because it is a real character in prose and maths (`~5`, `~=`), and
+other markup still reaches the gate so `markup_like` keeps its purpose. This is
+the one production change taken from the books measurement branch; the rest of
+that branch is measurement tooling and is not merged.
+
+Scope: `zh_papers_pipeline` extracts with `plain` (fallback `pymupdf4llm`), so
+the served file here was not affected, though a document that fell through the
+fallback could have been. `ru_books_pipeline` runs `pymupdf4llm` as its primary
+backend on `feat/ocr-ingest` @ `0d5cde0`, which predates `c6543cc`; its
+`markup_like` losses continue until the instance is redeployed from `main`.
+
+Unlike the rules in this review, this one was not validated with a judged
+sample: the rule is not being weakened, the artifact is removed before the rule
+sees it, and the four new tests pin exactly what is and is not stripped. If a
+judged measurement is wanted, the right object is the post-fix `markup_like`
+rejects, not the pre-fix population.

@@ -48,7 +48,7 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 | Instance | Running code | Verified files |
 |---|---|---|
 | ru_papers_pipeline | `7d33769` (Nov 13 2026 deploy) | `preprocess_translations.py`, `source_gate.py`, `pdf_ingester.py`, `worker_approver.py`, `translate_batch.py` all match `7d33769` |
-| ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`) |
+| ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`). **Predates the `<mark>`/`~~` unwrap (`c6543cc`)**: until it is redeployed from `main`, `markup_like` keeps rejecting highlighted prose the backend emitted |
 | zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; that commit is merged into `main` (ancestor of `6247d2a`) |
 | fr_papers_pipeline | `feat/french-support` @ `3237333` (Dec 11 2026; Round-1 fixes, Round-2 PASS); branch merged into `main` 2026-12-19 (`279d49a`) | `main.py` md5-verified by `deploy.sh` |
 | zh_books_pipeline | `feat/zh-books-ingestion` @ `6001a9c` (Dec 15 2026; merged into `main` 2026-12-19 at `279d49a`) | deployed with `./deploy.sh --clean` (main.py md5-verified); adds the opt-in `source.repeated_glyph_cleanup` and the stale-`SUBMITTING` sweep, both now in `main` |
