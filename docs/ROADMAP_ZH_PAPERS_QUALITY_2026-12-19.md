@@ -197,14 +197,34 @@ table, the idempotency proof.
 
 **Status (2026-12-20).** Implemented and canaried on ten prod papers —
 [CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md](CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md).
-Exposure on the same chunks fell 2.842 → 1.945 (raw → normalized); the gate is
-unchanged (0.614 → 0.613) and the harness-clean arm reproduces the frozen
-baseline (0.872). The two criteria phrased "against the harness's cleaned
-numbers" cannot be met in this phase: that reference arm drops running heads,
-tables, captions and references, and work item 8 forbids dropping here. The
-sentence-punctuation trigger fires, but `_split_paragraph_zh` already prefers
-sentence boundaries; the residue is non-prose blocks and single sentences longer
-than the cap — a splitter change for all pipelines, not part of this phase.
+On the same chunks, exposure fell 2.842 → 1.945 (raw → normalized) with the
+reflow alone, and 1.945 → **1.547** once page furniture is dropped; the gate
+rose 0.614 → **0.636**, and the harness-clean arm reproduces the frozen
+baseline (0.651 sum, gate 0.872 vs 0.869).
+
+Scope extended after the first pass, by decision:
+
+* **Work item 8 was lifted for page furniture.** Normalization now drops the
+  line the shared `furniture_line_kind` classifier already calls page furniture
+  (running heads, printed page numbers, metadata/author lines), switched by
+  `filters.furniture_dominated`. It never removes prose, never a line overlapping
+  a TeX span or URL, and reverts a page's drop if its literal multiset changes.
+  531 lines / 7,876 characters across the ten documents; 10% of the chunks were
+  furniture-only and are now gone before the gate. Tables, captions and
+  references are still Phase 2.
+* **Two splitter bugs were fixed.** `_split_paragraph_zh`'s Latin fallback and
+  `_split_with_sections` sliced at exactly `max_chars` and split words. Both use
+  the clause → space → cap boundary cut now. Chunks ending at sentence
+  punctuation rose 0.398 → 0.486.
+
+10 of 17 issues now land within ±0.05 of the harness-clean arm. The remaining
+seven are table/caption/reference text the cleaner deletes (Phase 2), the
+furniture shapes the classifier has no pattern for, or detector artefacts
+(`truncated_sentence`'s `starts_mid` fires on the real boundary the footer used to
+hide; `intra_word_linebreak` on table cells). Idempotency and literal invariance
+hold on 150 sampled production PDFs. Repo default stays
+`source.normalize.enabled: false`; the flag is enabled per instance for new
+documents only.
 
 ## 4. Phase 2 — Narrow `source_gate` rules
 

@@ -103,15 +103,18 @@ source:
   #   #     # store_dir: ocr_store  # default <chunks_dir>/ocr_store; empty
   #   #                             # string disables the store (not
   #   #                             # recommended)
-  # Normalization at ingestion (roadmap phase 1). Reflows the PDF's hard
-  # wrapping *before* the language check, the chunker, the gate and the
-  # translator, so all four see the text the served CSV used to get only after
-  # `canonicalize_row`. Off by default: the text change also changes
-  # `source_hash`, so existing translations are not reused and the setting is
-  # enabled per instance (new documents only) after a canary.
-  # The reflow switches themselves live in `normalization.reflow` of the
-  # preprocess config below (`config`), which defaults to the same file the
-  # approver's source gate reads.
+  # Normalization at ingestion (roadmap phase 1). Joins the PDF's hard wrapping
+  # and removes the page's own furniture (running heads, printed page numbers,
+  # author/affiliation lines) *before* the language check, the chunker, the gate
+  # and the translator, so all four see the text the served CSV used to get only
+  # after `canonicalize_row`. The furniture rule is the same classifier the
+  # export filter uses: `filters.furniture_dominated` in the preprocess config
+  # below switches it, and content is never removed. Off by default: the text
+  # change also changes `source_hash`, so existing translations are not reused
+  # and the setting is enabled per instance (new documents only) after a canary.
+  # The reflow and furniture switches themselves live in `normalization.reflow`
+  # and `filters.furniture_dominated` of the preprocess config below (`config`),
+  # which defaults to the same file the approver's source gate reads.
   normalize:
     enabled: false
     # config: preprocess_translations.yaml   # default: approval.source_gate.config

@@ -586,7 +586,7 @@ instance: no daemon, no translation calls, its own database.
 |---|---|
 | Path | `/mnt/g/Translator/projects/abaspour_test/zh_papers_canary_pipeline` |
 | Database | `zh_papers_canary_db` (dropped and recreated per run) |
-| Code | branch `feat/zh-papers-ingest-normalization` at `d99126e`, deployed with `./deploy.sh --dir ...` |
+| Code | branch `feat/zh-papers-ingest-normalization`, code at `8fcdfe3` (the doc commit follows it), deployed with `./deploy.sh --dir ...` |
 | Corpus | `pdfs_canary/`, 10 symlinks into the live `pdfs/` tree |
 | Config differences | `source.input_root: ./pdfs_canary`, `source.normalize.enabled: true`, `source.normalize.metrics_log: logs/normalize_metrics.jsonl` |
 | Report | [CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md](CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md) |
