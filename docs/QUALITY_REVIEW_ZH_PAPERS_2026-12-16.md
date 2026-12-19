@@ -1551,3 +1551,11 @@ sample: the rule is not being weakened, the artifact is removed before the rule
 sees it, and the four new tests pin exactly what is and is not stripped. If a
 judged measurement is wanted, the right object is the post-fix `markup_like`
 rejects, not the pre-fix population.
+
+Re-checked on the local copy of the Landau book after the merge, with
+`pymupdf4llm` 2.2 and `use_layout(False)`: 51,724 `<mark>` tags in the output;
+chunks that would trip `markup_like` fall from **1,072 to 12** once
+`unwrap_sci_tags` runs first (the 12 are chunks carrying other markup, which the
+rule is meant to catch). The earlier measurement on the books branch saw
+1,070 → 0 on the same title; the small difference is the local extractor
+version, not the rule.
