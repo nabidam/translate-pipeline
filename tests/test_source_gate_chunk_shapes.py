@@ -193,3 +193,20 @@ def test_rejects_an_author_block_that_also_prints_names():
         "3. *通讯作者：刘向东"
     )
     assert gate(text) == "author_info"
+
+
+# ------------------------------------------------- measurement-only invariants
+
+def test_a_chunk_tripping_two_ceilings_reports_one_reason():
+    # A bibliography carries several links, so it can trip the DOI and the URL
+    # ceiling at once; both attribute to `reference_like`. Production returns
+    # one reason, so the measurement list must not count the rule twice.
+    text = (
+        "References\n"
+        "[1] A. Author, Title one. https://example.org/one doi:10.1000/one\n"
+        "[2] B. Author, Title two. https://example.org/two doi:10.1000/two\n"
+        "[3] C. Author, Title three. https://example.org/three doi:10.1000/three"
+    )
+    reasons = hits(text)
+    assert reasons[0] == "reference_like"
+    assert len(reasons) == len(set(reasons))

@@ -323,13 +323,18 @@ def source_gate_rule_hits(
     removes is its *first*-hit share. Both read this. Measurement only: the
     worker calls `source_gate_reason`.
     """
-    return list(
-        _gate_reasons(
-            en, cfg,
-            math_protection_enabled=math_protection_enabled,
-            section_reason=section_reason,
-        )
-    )
+    hits: list[str] = []
+    for reason in _gate_reasons(
+        en, cfg,
+        math_protection_enabled=math_protection_enabled,
+        section_reason=section_reason,
+    ):
+        # A chunk can trip two artifact ceilings that both attribute to the
+        # reference rule; production returns one reason, so the list must not
+        # count the same rule twice.
+        if reason not in hits:
+            hits.append(reason)
+    return hits
 
 
 def _gate_reasons(en, cfg, *, math_protection_enabled=False, section_reason=None):
