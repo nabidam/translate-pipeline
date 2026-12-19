@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from datetime import UTC, datetime
 from functools import partial
 from multiprocessing import get_context
 from typing import Any
@@ -270,6 +271,35 @@ class PdfIngesterWorker:
             raise ValueError(
                 "source.repeated_glyph_cleanup.min_run must be at least 2"
             )
+        # Ingestion normalization (roadmap phase 1). Reflows the hard-wrapped
+        # PDF text *before* the language check, the chunker, the gate and the
+        # translator, so all four see the text the served CSV used to get only
+        # after `canonicalize_row`. Off by default: re-ingest changes chunk
+        # hashes, so an existing corpus is only touched by an explicit decision.
+        # The reflow switches live in the preprocess gate config (the same file
+        # the approver's source_gate reads); `source.normalize.config` overrides
+        # it for an instance that keeps a different copy.
+        normalize_cfg = dict(source_cfg.get("normalize", {}) or {})
+        self.normalize_enabled = bool(normalize_cfg.get("enabled", False))
+        self.normalize_cfg: dict = {}
+        approval_cfg = dict(cfg.get("approval", {}) or {})
+        gate_section = dict(approval_cfg.get("source_gate", {}) or {})
+        self.normalize_metrics_log = str(
+            normalize_cfg.get("metrics_log")
+            or os.path.join(cfg.get("logs_dir", "logs"), "normalize_metrics.jsonl")
+        )
+        if self.normalize_enabled:
+            normalize_path = str(
+                normalize_cfg.get("config")
+                or gate_section.get("config", "preprocess_translations.yaml")
+            )
+            try:
+                self.normalize_cfg = pp.load_config(normalize_path)
+            except FileNotFoundError as e:
+                raise ValueError(
+                    "source.normalize.enabled is true but its config file was "
+                    f"not found: {normalize_path}"
+                ) from e
         self.chunks_dir = cfg.get("chunks_dir", "translate_chunks")
         self.max_chars = cfg["max_chars"]
         self.split_workers = max(1, int(cfg.get("split_workers", os.cpu_count() or 4)))
@@ -291,11 +321,16 @@ class PdfIngesterWorker:
             if self.glyph_cleanup_enabled
             else "off"
         )
+        normalize_state = (
+            f"on (metrics_log={self.normalize_metrics_log})"
+            if self.normalize_enabled
+            else "off"
+        )
         logger.info(
             f"PDF ingester initialized: root={self.input_root}, "
             f"{len(self.domain_dirs)} domain dir(s), extractor={self.extractor}, "
             f"ocr={ocr_state}, {gate_state}, glyph_cleanup={glyph_state}, "
-            f"split_workers={self.split_workers}"
+            f"normalize={normalize_state}, split_workers={self.split_workers}"
         )
 
     def _build_chunk_gates(self, cfg):
@@ -714,6 +749,31 @@ class PdfIngesterWorker:
                 self._quarantine(rel_path, sha, domain, page_count, reason, subfield=subfield)
                 return
 
+        # Phase 1: the text every downstream stage sees is the text the export
+        # cleaner used to produce only after chunking, gating and translation.
+        # Runs after the thin-text/OCR decision (both arms) and before the
+        # document language check and the split. Config off by default.
+        page_starts = result.page_starts
+        block_starts = result.block_starts
+        normalize_metrics: dict | None = None
+        if self.normalize_enabled:
+            normalized = pp.normalize_document_text(
+                full_text,
+                self.normalize_cfg,
+                page_starts=() if ocr_used else result.page_starts,
+                page_joiner=(
+                    "" if (not ocr_used and result.is_markdown) else "\n\n"
+                ),
+            )
+            full_text = normalized.text
+            page_starts = normalized.page_starts
+            # Reflow rewrites the line structure the extractor's block offsets
+            # describe, so the old offsets no longer point at block starts. The
+            # abstract section detector treats a blank line as its first end
+            # boundary, which is the boundary reflow preserves.
+            block_starts = ()
+            normalize_metrics = dict(normalized.metrics)
+
         language_reason = pp.source_document_language_reason(
             full_text,
             self.source_language,
@@ -749,10 +809,10 @@ class PdfIngesterWorker:
                 # Gate-aware packing runs in-thread: the block gate closes over the
                 # lingua detector (not picklable to the process pool). pysbd is only
                 # invoked for the rare oversized block.
-                chunks, split_sections = self._split_markdown(full_text, result.page_starts)
+                chunks, split_sections = self._split_markdown(full_text, page_starts)
             else:
                 chunks, split_sections = self._split_with_sections(
-                    full_text, split_plain, result.page_starts, block_starts=result.block_starts,
+                    full_text, split_plain, page_starts, block_starts=block_starts,
                 )
         except Exception as e:
             if _is_executor_lifecycle_error(executor, e):
@@ -853,9 +913,49 @@ class PdfIngesterWorker:
             )
             session.commit()
 
+        if normalize_metrics is not None:
+            self._record_normalize_metrics(
+                rel_path, sha, domain, page_count, ocr_used, chunks, normalize_metrics
+            )
+
         logger.info(
             f"Ingested {rel_path}: {page_count} pages -> {len(chunks)} chunk(s)"
         )
+
+    def _record_normalize_metrics(
+        self, rel_path, sha, domain, page_count, ocr_used, chunks, metrics
+    ):
+        """Append the per-document normalization record to the sidecar log.
+
+        Phase 3's OCR trigger reads these metrics, so they are measured once
+        here instead of being recomputed later. A write failure never fails the
+        ingest: the document is already committed, and the log is diagnostic.
+        """
+        record = {
+            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+            "rel_path": rel_path,
+            "sha256": sha,
+            "domain": domain,
+            "page_count": page_count,
+            "ocr_used": ocr_used,
+            **metrics,
+            "chunks": len(chunks),
+            "chunks_at_cap": sum(1 for chunk in chunks if len(chunk) >= self.max_chars),
+            "repeated_headers": len(
+                pp.repeated_header_lines(chunks, cfg=self.normalize_cfg)
+            ),
+        }
+        try:
+            directory = os.path.dirname(self.normalize_metrics_log)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(self.normalize_metrics_log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as e:
+            logger.warning(
+                f"Could not write normalization metrics "
+                f"{self.normalize_metrics_log}: {e}"
+            )
 
     @staticmethod
     def _load_book_catalog(path):

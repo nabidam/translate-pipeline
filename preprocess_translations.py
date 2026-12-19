@@ -10,8 +10,9 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from datetime import datetime
-from itertools import chain
+from itertools import accumulate, chain
 
 import yaml
 from pylatexenc.latexwalker import LatexEnvironmentNode, LatexMathNode, LatexWalker, LatexWalkerParseError
@@ -911,6 +912,117 @@ def _normalize_pair_parts(text: str, cfg: dict, literals: Iterable[re.Match[str]
     tail = normalize_text(left + text[end:], cfg)
     parts.append(url_boundary + reflow_line_breaks(tail[len(left):], cfg))
     return parts
+
+
+# --------------------------------------------------------------------------
+# Document normalization at ingestion (roadmap phase 1)
+# --------------------------------------------------------------------------
+#
+# The export cleaner (`canonicalize_row`) reflows *after* chunking, gating and
+# translation, so until here the chunker, the gate and the translator saw the
+# PDF's hard-wrapped text. This is the same normalization moved to the one place
+# where every stage can see it, composed from the existing pieces rather than a
+# second implementation: `normalize_text`, `reflow_line_breaks` and the
+# literal-preserving prose-gap walker.
+
+
+@dataclass(frozen=True)
+class NormalizedText:
+    """What the ingester gets back from `normalize_document_text`.
+
+    `text` is the document the chunker now sees. `metrics` is the per-document
+    record the phase-1 sidecar log stores (raw/normalized chars, paragraphs per
+    page, repeated page headers). `page_starts` are recomputed offsets, because
+    normalization changes the length of every page; passing the extractor's old
+    offsets to `reference_sections` would misplace every page boundary.
+    """
+
+    text: str
+    metrics: dict
+    repeated_headers: tuple[str, ...] = ()
+    page_starts: tuple[int, ...] = ()
+
+
+def _paragraph_count(text: str) -> int:
+    return sum(1 for block in re.split(r"\n\s*\n", text or "") if block.strip())
+
+
+def _normalize_document_fragment(text: str, cfg: dict) -> str:
+    """Normalize one page, keeping every TeX span and URL byte-identical.
+
+    `_normalize_pair_parts` is the export cleaner's own literal discipline:
+    prose gaps are normalized and reflowed, literals are copied verbatim. Using
+    it here means ingestion and export agree on what a literal is, and keeps a
+    multi-line equation from being joined into prose.
+    """
+    literals = tuple(_pair_literals(text or "", include_urls=True))
+    return "".join(_normalize_pair_parts(text or "", cfg, literals))
+
+
+def normalize_document_text(
+    text: str,
+    cfg: dict,
+    page_starts: tuple[int, ...] | None = None,
+    *,
+    page_joiner: str = "\n\n",
+) -> NormalizedText:
+    """Normalize a whole extracted document before language checks and splitting.
+
+    Pages are normalized independently only when the extractor's page joiner is
+    a real separator (plain text joins pages with a blank line). A Markdown
+    backend joins pages with an empty string, so there is no boundary to slice
+    on after normalization; it is normalized as one document and loses its page
+    offsets rather than getting mis-sliced offsets.
+
+    No rule here drops anything: this joins and measures. Whole-chunk decisions
+    stay in the gate.
+    """
+    raw = "" if text is None else str(text)
+    starts = tuple(int(value) for value in (page_starts or ()))
+    use_pages = bool(page_joiner) and bool(starts) and all(
+        0 <= start <= len(raw) for start in starts
+    )
+
+    if use_pages:
+        pages = [
+            raw[start : starts[index + 1] if index + 1 < len(starts) else len(raw)]
+            for index, start in enumerate(starts)
+        ]
+        fragments = [_normalize_document_fragment(page, cfg) for page in pages]
+        normalized = page_joiner.join(fragments)
+        out_starts = tuple(
+            accumulate(
+                (len(fragment) + len(page_joiner) for fragment in fragments),
+                initial=0,
+            )
+        )[:-1]
+        paragraphs = sum(_paragraph_count(fragment) for fragment in fragments)
+        paragraphs_per_page = paragraphs / len(fragments) if fragments else 0.0
+        repeated = repeated_header_lines(fragments, cfg=cfg)
+    else:
+        normalized = _normalize_document_fragment(raw, cfg)
+        out_starts = ()
+        paragraphs = _paragraph_count(normalized)
+        paragraphs_per_page = None
+        repeated = ()
+
+    metrics = {
+        "raw_chars": len(raw),
+        "normalized_chars": len(normalized),
+        "chars_removed": len(raw) - len(normalized),
+        "pages": len(starts) if use_pages else None,
+        "paragraphs": paragraphs,
+        "paragraphs_per_page": (
+            round(paragraphs_per_page, 3) if paragraphs_per_page is not None else None
+        ),
+        "repeated_headers_pages": len(repeated),
+    }
+    return NormalizedText(
+        text=normalized,
+        metrics=metrics,
+        repeated_headers=tuple(sorted(repeated)),
+        page_starts=out_starts,
+    )
 
 
 def normalize_for_hash(text):
@@ -1923,6 +2035,84 @@ def furniture_key(line):
     means two different things.
     """
     return normalize_for_hash(line)
+
+
+# --------------------------------------------------------------------------
+# Repeated lines: the one shared document-context helper
+# --------------------------------------------------------------------------
+#
+# A running head repeats across a document's units. The unit is a chunk in the
+# export audit and a page at ingestion (pages exist before the chunker runs);
+# the counting rule itself is the same, so both callers share it instead of
+# keeping two copies of the floor arithmetic.
+
+DEFAULT_REPEAT_SHARE = 0.10
+
+
+def repetition_floor(unit_count: int, min_repeat_share: float = DEFAULT_REPEAT_SHARE) -> int:
+    """How many units a line must appear in to count as a running header.
+
+    A header need not reach all of them (its line may also land at a unit tail),
+    and a short document has no room for a percentage, so two is the floor.
+    """
+    return 2 if unit_count < 5 else max(2, int(unit_count * min_repeat_share))
+
+
+def repeated_header_candidate(line: str) -> bool:
+    """Whether a line could be a running header at all.
+
+    Content prose is excluded up front: a repeated line that ends a sentence is
+    a duplicate paragraph, not page furniture. Headings, captions, list items
+    and page numbers are structural, not running text.
+    """
+    text = (line or "").strip()
+    if len(text) < 2 or len(text) > 80:
+        return False
+    if text[-1] in "。！？!?." and len(text) > 30:
+        return False
+    if not (re.search(r"[\dA-Za-z]", text) or len(text) >= 12):
+        return False
+    if _REFLOW_PAGE_LINE.match(text):
+        return True
+    return not (
+        _REFLOW_HEADING_START.match(text)
+        or _REFLOW_LIST_START.match(text)
+        or _REFLOW_CAPTION_START.match(text)
+    )
+
+
+def repeated_line_counts(units: Iterable[str], candidate=None) -> Counter:
+    """Count each candidate line once per unit (page or chunk).
+
+    `units` is an iterable of unit texts, not lines: the per-unit dedupe is what
+    makes "repeats in N units" mean the same thing for pages and chunks.
+    """
+    counts: Counter = Counter()
+    predicate = candidate or repeated_header_candidate
+    for text in units:
+        seen = set()
+        for line in (text or "").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped in seen or not predicate(stripped):
+                continue
+            seen.add(stripped)
+            counts[stripped] += 1
+    return counts
+
+
+def repeated_header_lines(
+    units: Iterable[str], cfg: dict | None = None, candidate=None
+) -> frozenset[str]:
+    """The lines that repeat across enough of a document's units."""
+    texts = list(units)
+    share = float(
+        cfg_get(cfg, "filters.furniture_dominated.min_repeat_share", DEFAULT_REPEAT_SHARE)
+        if cfg
+        else DEFAULT_REPEAT_SHARE
+    )
+    counts = repeated_line_counts(texts, candidate)
+    floor = repetition_floor(len(texts), share)
+    return frozenset(line for line, count in counts.items() if count >= floor)
 
 
 def furniture_line_kind(line, repeated=frozenset(), edge=False):

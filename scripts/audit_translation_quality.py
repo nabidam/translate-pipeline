@@ -416,19 +416,15 @@ def build_doc_contexts(rows: list[dict[str, str]]) -> dict[str, RowContext]:
     contexts: dict[str, RowContext] = {}
     for doc, entries in by_doc.items():
         entries.sort(key=lambda item: item[0])
-        line_counts: Counter[str] = Counter()
-        for _, row_id in entries:
-            src = by_id[row_id].get("en", "") or ""
-            seen_here = set()
-            for line in text_lines(src):
-                if line in seen_here or not _header_candidate(line):
-                    continue
-                seen_here.add(line)
-                line_counts[line] += 1
+        # The per-unit dedupe and the floor arithmetic are shared with the
+        # ingestion normalizer (`preprocess_translations.repetition_floor`);
+        # only the candidate predicate is audit-specific.
+        line_counts = pp.repeated_line_counts(
+            (by_id[row_id].get("en", "") or "" for _, row_id in entries),
+            candidate=_header_candidate,
+        )
         chunk_count = len(entries)
-        # A header appears in *several* chunks but need not reach all of them
-        # (its line may also land at a chunk tail). Two chunks is the floor.
-        min_repeat = 2 if chunk_count < 5 else max(2, int(chunk_count * 0.10))
+        min_repeat = pp.repetition_floor(chunk_count)
         repeated = frozenset(
             line for line, count in line_counts.items() if count >= min_repeat
         )

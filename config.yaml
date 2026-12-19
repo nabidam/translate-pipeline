@@ -103,6 +103,19 @@ source:
   #   #     # store_dir: ocr_store  # default <chunks_dir>/ocr_store; empty
   #   #                             # string disables the store (not
   #   #                             # recommended)
+  # Normalization at ingestion (roadmap phase 1). Reflows the PDF's hard
+  # wrapping *before* the language check, the chunker, the gate and the
+  # translator, so all four see the text the served CSV used to get only after
+  # `canonicalize_row`. Off by default: the text change also changes
+  # `source_hash`, so existing translations are not reused and the setting is
+  # enabled per instance (new documents only) after a canary.
+  # The reflow switches themselves live in `normalization.reflow` of the
+  # preprocess config below (`config`), which defaults to the same file the
+  # approver's source gate reads.
+  normalize:
+    enabled: false
+    # config: preprocess_translations.yaml   # default: approval.source_gate.config
+    # metrics_log: logs/normalize_metrics.jsonl
   # Content-level duplicate detection. Documents are keyed by rel_path, so the
   # same PDF under two names ingested twice: 20.9% of the standards export was
   # redundant, and copies filed under two domain dirs produced identical text
