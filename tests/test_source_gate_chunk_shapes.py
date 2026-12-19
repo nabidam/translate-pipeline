@@ -95,10 +95,13 @@ CELLS = "0\n10\n20\n30\n40\n50"
 
 
 def test_rejects_a_bare_numeric_grid():
-    # `digit_dominated` claims a numeric grid first, which is the desktop
-    # behaviour; the table rule is what drops it when that rule is off.
+    # `digit_dominated` and the Latin floor claim a numeric grid before the
+    # table rule does; all three reject the same chunk, and the table rule is
+    # the one that still names it when the other two are off.
     assert "table_only" in hits(CELLS)
-    cfg = cfg_with({"artifact_filter": {"max_digit_ratio": 2.0}})
+    cfg = cfg_with(
+        {"artifact_filter": {"max_digit_ratio": 2.0}, "language_validation": {"enabled": False}}
+    )
     assert gate(CELLS, cfg) == "table_only"
 
 
