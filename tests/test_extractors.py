@@ -56,6 +56,34 @@ def test_unwrap_sci_tags_keeps_inner_text():
     assert unwrap_sci_tags("a<sup>2</sup>+b<sub>0</sub>") == "a2+b0"
 
 
+def test_unwrap_sci_tags_strips_highlight_markup():
+    """pymupdf4llm wraps text it reads as highlighted in <mark>, and struck text
+    in ~~. Three such tags in a chunk trip the gate's markup_like rule, which
+    was measured discarding real prose (a theorem statement in Strogatz) across
+    10,678 chunks of the production books corpus."""
+    src = "**<mark>Theorem</mark>** <mark>6.8.1</mark>: <mark>closed</mark> curve"
+    assert unwrap_sci_tags(src) == "**Theorem** 6.8.1: closed curve"
+
+
+def test_unwrap_sci_tags_strips_strikethrough_runs():
+    src = "~~If~~ ~~a~~ ~~closed~~ curve C surrounds n fixed points"
+    assert unwrap_sci_tags(src) == "If a closed curve C surrounds n fixed points"
+
+
+def test_unwrap_sci_tags_leaves_other_markup_alone():
+    """Only the artifact tags are unwrapped. Genuine markup must still reach the
+    gate so markup_like keeps its purpose."""
+    src = "<div class='x'>body</div> and <span>more</span>"
+    assert unwrap_sci_tags(src) == src
+
+
+def test_unwrap_sci_tags_keeps_tilde_operators():
+    """A tilde is a real character in prose and maths (~n, approx). Only the
+    doubled strikethrough marker is removed."""
+    src = "values ~5 and ~10 differ by ~=5"
+    assert unwrap_sci_tags(src) == src
+
+
 def test_markdown_chunker_packs_small_blocks():
     # 20 tiny markdown blocks: naive splitter -> 20 chunks; packer -> few.
     md = "\n\n".join(f"# Heading {i}\n\nSome prose paragraph number {i}." for i in range(20))
