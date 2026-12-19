@@ -37,7 +37,7 @@ def hits(text, cfg=None):
 
 
 def test_every_shipped_reason_is_named():
-    for reason in ("caption_only", "short_pair"):
+    for reason in ("caption_only", "short_pair", "table_only"):
         assert reason in GATE_REASONS, reason
 
 
@@ -87,3 +87,32 @@ def test_short_pair_floor_comes_from_the_config():
     assert "short_pair" in hits("教学案例不是标准答案", cfg)
     cfg = cfg_with({"short_pair": {"enabled": False}})
     assert "short_pair" not in hits("教学案例不是标准答案", cfg)
+
+
+# ----------------------------------------------------------- flattened tables
+
+CELLS = "0\n10\n20\n30\n40\n50"
+
+
+def test_rejects_a_bare_numeric_grid():
+    # `digit_dominated` claims a numeric grid first, which is the desktop
+    # behaviour; the table rule is what drops it when that rule is off.
+    assert "table_only" in hits(CELLS)
+    cfg = cfg_with({"artifact_filter": {"max_digit_ratio": 2.0}})
+    assert gate(CELLS, cfg) == "table_only"
+
+
+def test_rejects_cells_with_short_labels():
+    assert "table_only" in hits(f"变量\n{CELLS}")
+
+
+def test_keeps_a_table_inside_a_chunk_that_has_prose():
+    text = (
+        "根据指标体系,利用上述标度法,通过邀请本领域 8 位专家分别对指标的"
+        "重要程度打分\n" + CELLS
+    )
+    assert "table_only" not in hits(text)
+
+
+def test_keeps_a_grid_with_a_figure_caption():
+    assert "table_only" not in hits(f"图4 悬臂板颤振响应与模拟响应对比\n{CELLS}")

@@ -73,6 +73,7 @@ GATE_REASONS = (
     "extraction_exploded",
     "caption_only",
     "short_pair",
+    "table_only",
 )
 
 # TOC / back-of-book index line: dotted leaders to a page number
@@ -557,6 +558,13 @@ def _gate_reasons(en, cfg, *, math_protection_enabled=False, section_reason=None
     # token, so the word floor never fires. Ten characters is the judged line;
     # a line that ends a sentence is prose and stays.
     reason = pp.reject_short_pair({"en": en}, cfg)
+    if reason:
+        yield reason
+
+    # Flattened tables (issue 8): one cell per line and no prose line at all.
+    # The broad table detector measured 0.70; this band — cells dominating and
+    # a prose-line veto — is the one the judged sample agreed on (11/11).
+    reason = pp.reject_table_only({"en": en}, cfg)
     if reason:
         yield reason
 
