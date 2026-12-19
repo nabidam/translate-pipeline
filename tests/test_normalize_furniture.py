@@ -131,6 +131,23 @@ def test_tex_spans_survive_furniture_removal():
     assert pp.MATH_SPAN_RE.findall(result.text) == before
 
 
+def test_a_corrupt_math_page_keeps_its_literals():
+    # A glyph-mangled page can carry so many `$` that removing a line re-pairs
+    # the delimiters. The drop is verified against the literal multiset and
+    # reverted when it is not the same afterwards, so the contract here is the
+    # invariant, not the drop decision.
+    for body in (
+        "$$\na+b\n\\int_0^1\n12\n$$",
+        "$\n12\n$a$b$c$d$e\n$f$g$h$",
+        "作者简介: 张三\n$\nx=1\n$",
+    ):
+        raw, _ = build(body)
+        result = normalize_pages(body)
+        assert sorted(pp.MATH_SPAN_RE.findall(result.text)) == sorted(
+            pp.MATH_SPAN_RE.findall(raw)
+        )
+
+
 def test_disabling_the_furniture_filter_keeps_everything():
     cfg = copy.deepcopy(CFG)
     cfg["filters"]["furniture_dominated"]["enabled"] = False

@@ -957,17 +957,35 @@ def _paragraph_count(text: str) -> int:
 _NORMALIZE_MAX_PASSES = 4
 
 
-def _carries_a_literal(line: str) -> bool:
-    """Whether a furniture line also holds something that must survive verbatim.
+def _literal_line_flags(text: str) -> list[bool]:
+    """Per line: whether it overlaps a TeX span or a URL.
 
-    A running head can carry a DOI or a URL and an affiliation line can carry a
-    department address written as a link. Ingestion promises every TeX span and
-    URL stays byte-identical, so a line that holds one is kept: the classifier
-    still counts it, the export filter still decides about the row, but the
-    literal is not deleted here.
+    A multi-line displayed equation has interior lines that hold no `$` at all,
+    so a character-level test is not enough: dropping one of those lines leaves
+    the delimiters behind and `math_metadata` rejects the row as a changed span.
+    The spans come from `_pair_literals`, the same scan `_normalize_pair_parts`
+    uses, so protection and reflow agree on what a literal is.
     """
-    text = line or ""
-    return "$" in text or bool(_INLINE_URL_RE.search(text))
+    spans = [(match.start(), match.end()) for match in _pair_literals(text or "", include_urls=True)]
+    lines = (text or "").split("\n")
+    flags: list[bool] = []
+    cursor = 0
+    for line in lines:
+        start, end = cursor, cursor + len(line)
+        flags.append(any(span_start < end and start < span_end for span_start, span_end in spans))
+        cursor = end + 1
+    return flags
+
+
+def _literal_multiset(text: str) -> Counter:
+    """TeX spans and URLs as a multiset, for the post-drop verification."""
+    counts: Counter = Counter(match.group() for match in MATH_SPAN_RE.finditer(text or ""))
+    counts.update(
+        match.group()
+        for match in _pair_literals(text or "", include_urls=True)
+        if match.re is _INLINE_URL_RE
+    )
+    return counts
 
 
 def _drop_furniture_lines(text: str, repeated: frozenset[str]) -> tuple[str, Counter]:
@@ -980,10 +998,20 @@ def _drop_furniture_lines(text: str, repeated: frozenset[str]) -> tuple[str, Cou
     or equation value and stays. The classifier is the *only* rule here: content
     blocks, tables, captions and references are still left to the gate.
 
-    Blank lines are kept, so reflow still sees the paragraph and page
-    boundaries. A unit that loses all of its lines becomes empty.
+    A line that overlaps a TeX span or a URL is kept whatever the classifier
+    says, so literals survive byte-identically. Blank lines are kept too, so
+    reflow still sees the paragraph and page boundaries. A unit that loses all
+    of its lines becomes empty.
+
+    The overlap test is not sufficient on a corrupt text layer: a glyph-mangled
+    page can carry so many `$` that removing a `$`-free line re-pairs the
+    remaining delimiters and two spans come out different. So the drop is
+    verified: if the page's literals are not the same multiset afterwards, the
+    page keeps its lines. Losing furniture on one broken page is cheaper than
+    breaking the one promise the export path depends on.
     """
-    lines = (text or "").splitlines()
+    lines = (text or "").split("\n")
+    protected = _literal_line_flags(text)
     non_empty = [index for index, line in enumerate(lines) if line.strip()]
     edges = {non_empty[0], non_empty[-1]} if non_empty else set()
     kept: list[str] = []
@@ -991,14 +1019,16 @@ def _drop_furniture_lines(text: str, repeated: frozenset[str]) -> tuple[str, Cou
     for index, line in enumerate(lines):
         stripped = line.strip()
         if not stripped:
-            kept.append("")
+            kept.append(line)
             continue
         kind = furniture_line_kind(stripped, repeated, edge=index in edges)
-        if kind is None or _carries_a_literal(stripped):
+        if kind is None or protected[index]:
             kept.append(line)
         else:
             dropped[kind] += 1
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip("\n")
+    if dropped and _literal_multiset(out) != _literal_multiset(text):
+        return text, Counter()
     return out, dropped
 
 
