@@ -71,6 +71,7 @@ GATE_REASONS = (
     "repeated_character_run",
     "math_only",
     "extraction_exploded",
+    "caption_only",
 )
 
 # TOC / back-of-book index line: dotted leaders to a page number
@@ -535,6 +536,20 @@ def _gate_reasons(en, cfg, *, math_protection_enabled=False, section_reason=None
         )
         if pp.ngram_repetition_ratio(en, ngram_size, min_tokens) > max_ngram:
             yield "ngram_repetition"
+
+    # --- chunk-local shapes the export cleaner already rejects ---------------
+    # These run last so every reason the gate already produced keeps its
+    # attribution: a rule here can only decide a chunk that passed every rule
+    # above, which is exactly the chunk that used to be paid for and dropped at
+    # export. Same predicates as `preprocess_translations.FILTERS`, new call
+    # site, so the judged samples that shipped those rules transfer — and each
+    # rule keeps its own `enabled` switch, so rollback is a config edit.
+    #
+    # Caption records (issue 9): the whole source is figure/table captions.
+    # A caption line inside a body chunk is not this and stays.
+    reason = pp.reject_caption_only({"en": en}, cfg)
+    if reason:
+        yield reason
 
 
 def en_dedup_hash(en):
