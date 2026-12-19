@@ -1,8 +1,9 @@
 # French (`fr→fa`) source support
 
-Status: **implemented** on branch `feat/french-support`, deployed to the
-`fr_papers_pipeline` instance (2026-12-11). This document records the readiness
-audit, the gaps that blocked French, the changes, and the validation.
+Status: **implemented** and merged into `main` (2026-12-19, `279d49a`);
+deployed to the `fr_papers_pipeline` instance (2026-12-11). This document
+records the readiness audit, the gaps that blocked French, the changes, and the
+validation.
 
 ## 1. Readiness audit (before the change)
 

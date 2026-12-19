@@ -50,8 +50,8 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 | ru_papers_pipeline | `7d33769` (Nov 13 2026 deploy) | `preprocess_translations.py`, `source_gate.py`, `pdf_ingester.py`, `worker_approver.py`, `translate_batch.py` all match `7d33769` |
 | ru_books_pipeline | `feat/ocr-ingest` @ `0d5cde0` (Nov 25 2026 OCR rollout re-deploy) | `main.py` md5-verified by `deploy.sh` on every deploy; supersedes `c493708` (Nov 15 second pass); adds the OCR fallback + quality gate (`69cb20b`) and the Picture-block client fix (`0d5cde0`) |
 | zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; that commit is merged into `main` (ancestor of `6247d2a`) |
-| fr_papers_pipeline | `feat/french-support` @ `3237333` (Dec 11 2026; Round-1 fixes, Round-2 PASS) | `main.py` md5-verified by `deploy.sh`; branch is **not on `main` yet** |
-| zh_books_pipeline | `feat/zh-books-ingestion` @ `6001a9c` on top of `main` `6247d2a` (Dec 15 2026) | deployed with `./deploy.sh --clean` (main.py md5-verified); adds the opt-in `source.repeated_glyph_cleanup` and the stale-`SUBMITTING` sweep. Branch is **not on `main` yet** |
+| fr_papers_pipeline | `feat/french-support` @ `3237333` (Dec 11 2026; Round-1 fixes, Round-2 PASS); branch merged into `main` 2026-12-19 (`279d49a`) | `main.py` md5-verified by `deploy.sh` |
+| zh_books_pipeline | `feat/zh-books-ingestion` @ `6001a9c` (Dec 15 2026; merged into `main` 2026-12-19 at `279d49a`) | deployed with `./deploy.sh --clean` (main.py md5-verified); adds the opt-in `source.repeated_glyph_cleanup` and the stale-`SUBMITTING` sweep, both now in `main` |
 
 ---
 
@@ -593,7 +593,7 @@ rest approver rejects), `documents` 6,974 `COMPLETED` / 6 `ACTIVE` / 347
 | Database | `fr_papers_db` (created Dec 11 2026; `api_batches` and `translation_requests` empty by design under `backend: normal`; final `chunks`/`documents`/`dataset_metrics` counts in the run outcome below) |
 | Corpus | Copied from `/mnt/c/paper/french` into `pdfs/<Domain>/<Subfield>/` inside the instance (HAL tree: 9 top dirs, 175 level-2 dirs, **7,327 PDFs, 13 GB**); `input_root: ./pdfs` |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
-| Code | branch `feat/french-support` (Round-1 fixes + Round-2 PASS; docs and the `normal.extra_body` fix through `9bae0a9`), installed by copying changed files into the instance; **not on `main` yet** |
+| Code | branch `feat/french-support` (Round-1 fixes + Round-2 PASS; docs and the `normal.extra_body` fix through `9bae0a9`), installed by copying changed files into the instance; branch merged into `main` 2026-12-19 (`279d49a`) |
 | Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
 | Config backups | `config.yaml.pre-latin-floor.bak` (before the Round-1 document-gate comment + `min_doc_latin_ratio` sync), `config.yaml.pre-33000.bak` (before the gateway move), `config.yaml.pre-reasoning-off.bak` (before `normal.extra_body`) |
 
@@ -825,7 +825,7 @@ gateway, not OpenAI). This is the long-form Chinese counterpart of
 | Corpus | `books/general/` — **39 Chinese textbooks, 1.7 GB**, 27–708 pages each |
 | Input root | `./books`; only directories named in `source.domain_dirs` are walked, so every PDF lives in `books/general/` |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2`, `LOCAL_DEEPSEEK_API_KEY` (added Dec 17 2026 for the 33000 gateway) |
-| Code | `feat/zh-books-ingestion` @ `6001a9c` on top of `main` `6247d2a` (Dec 15 2026), deployed with `./deploy.sh --clean --dir .../zh_books_pipeline`; `main.py` md5-verified, `config.yaml` protected. Branch is **not on `main` yet**. |
+| Code | `feat/zh-books-ingestion` @ `6001a9c` on top of `main` `6247d2a` (Dec 15 2026), deployed with `./deploy.sh --clean --dir .../zh_books_pipeline`; `main.py` md5-verified, `config.yaml` protected. Merged into `main` 2026-12-19 (`279d49a`). |
 | Venv | `./.venv` (Python 3.14.5, created with the shared `uv` at `/mnt/e/wsl/.local/bin/uv`) |
 | Config backups | `config.yaml.pre-zh-books.bak` (repo default, before this instance's edits); `config.yaml.pre-33000.bak` / `.env.pre-33000.bak` (2026-12-17 endpoint move) |
 | Removed file | `rejected/顧樵_量子力學 I_2014_MP.pdf` — a 55.9 MB PDF that is all zero bytes and fails every extractor with `FileDataError` |
