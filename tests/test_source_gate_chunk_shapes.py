@@ -37,7 +37,12 @@ def hits(text, cfg=None):
 
 
 def test_every_shipped_reason_is_named():
-    for reason in ("caption_only", "short_pair", "table_only"):
+    for reason in (
+        "caption_only",
+        "short_pair",
+        "table_only",
+        "furniture_dominated",
+    ):
         assert reason in GATE_REASONS, reason
 
 
@@ -119,3 +124,47 @@ def test_keeps_a_table_inside_a_chunk_that_has_prose():
 
 def test_keeps_a_grid_with_a_figure_caption():
     assert "table_only" not in hits(f"图4 悬臂板颤振响应与模拟响应对比\n{CELLS}")
+
+
+# ------------------------------------------------------------ page furniture
+
+def test_rejects_a_chunk_that_is_only_classification_codes():
+    assert gate("中图分类号:TM615\n文献标识码:A") == "furniture_dominated"
+
+
+def test_keeps_a_title_page_because_the_title_is_content():
+    text = (
+        "智能城市应用·2024 第7卷 第9期\n"
+        "Smart City Application.2024,7(9)\n"
+        "22 Copyright © 2024 by authors and Viser Technology Pte. Ltd.\n"
+        "高层建筑暖通设计中存在的问题及改进策略吴海博\n"
+        "河北拓朴建筑设计有限公司,河北 石家庄 050000"
+    )
+    assert "furniture_dominated" not in hits(text)
+
+
+def test_keeps_a_masthead_above_a_real_paragraph():
+    text = (
+        "水电科技·2024 第7卷 第5期\n"
+        "108 Copyright © 2024 by authors and Viser Technology Pte. Ltd.\n"
+        "本文以某地铁车站深基坑工程为背景,通过现场监测与数值模拟相结合的方法,"
+        "分析了开挖过程中围护结构的变形规律与周边地表沉降的空间分布特征。"
+    )
+    assert "furniture_dominated" not in hits(text)
+
+
+def test_the_gate_is_stricter_than_export_because_it_has_no_document_context():
+    # Export knows the line repeats in the document; the gate only has the
+    # chunk, so an unmarked running head leaves the chunk as content and it
+    # survives. Paying for one chunk is the intended trade.
+    text = "Indexed in the Thai-Journal Citation Index (TCI 2)\n" * 3
+    repeated = frozenset(
+        {pp.furniture_key("Indexed in the Thai-Journal Citation Index (TCI 2)")}
+    )
+    assert (
+        pp.reject_furniture_dominated(
+            {"en": text, "_furniture": pp.furniture_stats(text, repeated)}, CFG
+        )
+        == "furniture_dominated"
+    )
+    assert "furniture_dominated" not in hits(text)

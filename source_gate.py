@@ -74,6 +74,7 @@ GATE_REASONS = (
     "caption_only",
     "short_pair",
     "table_only",
+    "furniture_dominated",
 )
 
 # TOC / back-of-book index line: dotted leaders to a page number
@@ -547,6 +548,23 @@ def _gate_reasons(en, cfg, *, math_protection_enabled=False, section_reason=None
     # site, so the judged samples that shipped those rules transfer — and each
     # rule keeps its own `enabled` switch, so rollback is a config edit.
     #
+    # Page furniture with nothing else left (issues 4, 5, 6): running heads,
+    # printed page numbers, the DOI/ISSN/classification block, author and
+    # affiliation lines. Only the "no content line at all" band ships, the one
+    # a judged sample agreed on at 1.00; a title page, a name line or a
+    # masthead above a paragraph all still pass.
+    #
+    # The export pass knows which lines repeat across the document; this gate is
+    # a pure per-chunk function, so it classifies on pattern only. That makes it
+    # strictly more conservative than export: a header the classifier has no
+    # pattern for is content here and the chunk survives.
+    if pp.is_enabled(cfg, "filters.furniture_dominated"):
+        reason = pp.reject_furniture_dominated(
+            {"en": en, "_furniture": pp.furniture_stats(en)}, cfg
+        )
+        if reason:
+            yield reason
+
     # Caption records (issue 9): the whole source is figure/table captions.
     # A caption line inside a body chunk is not this and stays.
     reason = pp.reject_caption_only({"en": en}, cfg)
