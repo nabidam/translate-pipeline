@@ -199,6 +199,117 @@ about 7 s per page. The digital arm took 0.1 s per document. That is the price
 of the quality gap, and it is the reason the production pipeline does not use
 OCR on documents that already have a usable layer.
 
+### 4.5 Against the 13 Chinese-data findings
+
+The judge answers "is this good translation input". The audit that started this
+work answers a different question: which of the 13 known Chinese-data defects
+does the text carry. That comparison is deterministic, so it can be re-run
+without paying for a judge, and it is the one that matters for ingestion —
+every one of these defects survived into the shipped corpus before it was
+filtered.
+
+Method: `scripts/audit_ocr_vs_digital_issues.py` runs the shipped detectors
+from `scripts/audit_translation_quality.py` over every chunk of both arms. The
+chunk is passed as both `en` and `fa` (there is no translation in this
+experiment), and only `source`/`pair` hits are counted, so no target-only issue
+can be invented. `persian_hamza_omission` is therefore not evaluated. Two views:
+
+- **raw** — page text joined and split at 4,000 characters with no cleaner.
+  This is what ingestion receives today, because `pdf_ingester` calls
+  `split_into_chunks` directly and never runs `reflow_line_breaks`.
+- **clean** — the same shared cleaner and reflow the experiment applied.
+
+Exposure is the share of characters sitting in chunks that carry the issue. It
+is used instead of the row rate because the arms produce very different chunk
+counts (the 7012 digital layer alone splits into 1,208 word-per-line chunks),
+and a row rate would reward whichever arm produced more fragments. The
+detectors are not independent: one chunk can carry several, so the exposure
+column sums to more than 1 and is an index, not a share of the corpus.
+
+**Raw**
+
+| Issue | digital | OCR | digital rows | OCR rows | lower |
+|---|---|---|---|---|---|
+| `ocr_corruption` | 0.001 | 0.000 | 0.025 | 0.000 | OCR |
+| `truncated_sentence` | 0.701 | 0.340 | 0.072 | 0.500 | OCR |
+| `intra_word_linebreak` | 0.842 | 0.537 | 0.062 | 0.265 | OCR |
+| `running_header_footer` | 0.611 | 0.255 | 0.022 | 0.114 | OCR |
+| `publication_metadata` | 0.233 | 0.155 | 0.008 | 0.349 | OCR |
+| `author_info` | 0.024 | 0.066 | 0.002 | 0.036 | digital |
+| `reference_list` | 0.042 | 0.000 | 0.001 | 0.000 | OCR |
+| `broken_table` | 0.049 | 0.025 | 0.004 | 0.006 | OCR |
+| `figure_table_caption` | 0.255 | 0.370 | 0.042 | 0.199 | digital |
+| `too_short` | 0.103 | 0.000 | 0.879 | 0.000 | OCR |
+| `too_long_multi_topic` | 0.125 | 0.053 | 0.003 | 0.018 | OCR |
+| `wrong_source_language` | 0.403 | 0.428 | 0.766 | 0.470 | digital |
+| **sum** | **3.390** | **2.231** | | | |
+
+OCR carries less of 9 of 12 source-side issues; digital less of 3.
+
+**Clean**
+
+| Issue | digital | OCR | digital rows | OCR rows | lower |
+|---|---|---|---|---|---|
+| `ocr_corruption` | 0.000 | 0.000 | 0.000 | 0.000 | tie |
+| `truncated_sentence` | 0.364 | 0.251 | 0.264 | 0.164 | OCR |
+| `intra_word_linebreak` | 0.231 | 0.296 | 0.226 | 0.254 | digital |
+| `running_header_footer` | 0.127 | 0.000 | 0.057 | 0.000 | OCR |
+| `publication_metadata` | 0.000 | 0.000 | 0.000 | 0.000 | tie |
+| `author_info` | 0.014 | 0.000 | 0.019 | 0.000 | OCR |
+| `reference_list` | 0.000 | 0.000 | 0.000 | 0.000 | tie |
+| `broken_table` | 0.000 | 0.000 | 0.000 | 0.000 | tie |
+| `figure_table_caption` | 0.217 | 0.104 | 0.075 | 0.075 | OCR |
+| `too_short` | 0.000 | 0.000 | 0.019 | 0.000 | OCR |
+| `too_long_multi_topic` | 0.000 | 0.125 | 0.000 | 0.045 | digital |
+| `wrong_source_language` | 0.040 | 0.073 | 0.075 | 0.045 | digital |
+| **sum** | **0.993** | **0.848** | | | |
+
+After the cleaner: OCR lower on 5, digital lower on 3, 4 ties. The narrow
+furniture/caption/short-pair/table ids are zero on both arms, which is expected
+— the cleaner removes exactly what those four ids measure.
+
+**The aggregate hides the per-document result.** Summed exposure per document:
+
+| Document | Raw digital | Raw OCR | Clean digital | Clean OCR |
+|---|---|---|---|---|
+| dqkx (17p) | 4.447 | **2.014** | 1.272 | **0.905** |
+| iclec (14p) | **1.502** | 2.007 | **0.244** | 0.610 |
+| 7012 (11p) | **1.954** | 2.767 | 0.970 | **0.935** |
+
+OCR's raw advantage is one document. On iclec and 7012 the digital arm has the
+lower defect exposure. And the judge and the detectors disagree on 7012: the
+judge scored OCR higher (4.00 vs 3.36) while the detectors penalize it, because
+dots.ocr copies the running header into 18 of its 28 chunks (`running_header_footer`
+0.867) and keeps page furniture the digital word-per-line layer had broken up.
+The judge reads through repeated headers; the detectors do not.
+
+**Reading each side's defects:**
+
+- Digital's exposure is structural: `intra_word_linebreak` 0.842 and
+  `truncated_sentence` 0.701 on dqkx are reflow and chunk-boundary artifacts,
+  `too_short` 0.879 (row rate) is the word-per-line layer, and
+  `publication_metadata` 0.233 is page furniture. These are exactly the defects
+  the shipped cleaner and filters now fix, which is why the clean view drops
+  digital's sum from 3.390 to 0.993.
+- OCR's exposure is different in kind: repeated headers/footers, caption and
+  author blocks merged into prose, and denser `truncated_sentence` on dqkx
+  (0.340) from losing paragraph ends. A cleaner helps less, because the text was
+  never line-wrapped in the first place.
+- `wrong_source_language` is near a tie on characters (0.403 vs 0.428 raw) and
+  the row rate is misleading: it fires when fewer than 30% of letters are Han
+  on a chunk of at least 100 letters, so small Latin-heavy chunks (math,
+  references, English abstracts) trip it. Digital's 1,208 tiny chunks inflate
+  the row rate. Both arms carry the same foreign-language material; neither
+  extractor removes it.
+
+**Verdict.** OCR has the cleaner data in aggregate — 34% lower summed defect
+exposure before the cleaner, 15% after — but the margin is one document wide and
+it reverses on two of three. Neither raw arm is clean. The cleaner is a bigger
+lever than the extractor: it removes 71% of digital's exposure and 62% of OCR's,
+while the extractor choice moves the clean sum by 0.145. That is the reason
+the plan is a per-document OCR trigger for structurally bad digital text, not
+an OCR migration, and the reason the paragraph-structure signal comes first.
+
 ## 5. Limitations
 
 - Three documents is a demonstration, not a distribution. The per-document
@@ -219,6 +330,15 @@ OCR on documents that already have a usable layer.
   would need the same normalization before chunking.
 - One run, no repeated OCR passes. dots.ocr output can vary with rendering and
   service version.
+- The raw view in §4.5 joins pages and splits at the cap; production ingestion
+  also runs `_split_with_sections` for reference/foreign-abstract sections and
+  passes `block_starts`. That difference is small here (none of these three
+  documents has a detected reference section) but the raw numbers are an
+  approximation of production chunking, not a byte-for-byte replay.
+- The 13 detectors were calibrated on exported rows, not on extraction output.
+  They measure structure and furniture well; they are weaker at recognition
+  errors, which is why `ocr_corruption` barely moves while the judge found 5
+  corrupt OCR chunks.
 
 ## 6. Conclusion
 
@@ -229,6 +349,14 @@ no paragraph breaks, where reflow collapses a whole document into a few
 multi-thousand-character paragraphs and the splitter has to cut them at the
 cap. OCR's layout blocks keep paragraph-sized units, which is what the splitter
 and the translator want.
+
+The 13-detector comparison in §4.5 sharpens this. OCR carries less defect
+exposure in aggregate, but the advantage is one document (dqkx) wide and the
+digital arm is cleaner on the other two. What is unambiguous is that both raw
+arms carry defects, and that the cleaner is the bigger lever: it takes digital
+from 3.390 to 0.993 summed exposure and OCR from 2.231 to 0.848, moving the gap
+from 1.159 to 0.145. So the ordering of the work is structural normalization
+first, per-document OCR trigger second.
 
 The result does not justify switching the pipeline to OCR by default. The
 digital arm was already gate-clean on 48 of 53 chunks and judge-clean on 36 of
@@ -262,3 +390,10 @@ under `scripts/out/ocr_vs_digital/run_20261219/`, which is gitignored; the
 summary is `summary.md` in the same directory. The three OCR arms are cached
 there, so the judge can be re-run with `--reuse-extraction --judge` without
 calling dots.ocr again.
+
+The 13-finding comparison is a separate, judge-free pass over the same run:
+
+```bash
+.venv-local/bin/python scripts/audit_ocr_vs_digital_issues.py \
+  --run-dir scripts/out/ocr_vs_digital/run_20261219
+```
