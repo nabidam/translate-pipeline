@@ -310,6 +310,12 @@ while the extractor choice moves the clean sum by 0.145. That is the reason
 the plan is a per-document OCR trigger for structurally bad digital text, not
 an OCR migration, and the reason the paragraph-structure signal comes first.
 
+A 30-document follow-up (`EXPERIMENT_OCR_VS_DIGITAL_30DOCS_2026-12-19.md`)
+confirms the ordering on a random sample: OCR is lower on 28 of 30 documents
+before the cleaner (p < 0.001), but the cleaned difference is inside detector
+noise (18 of 30, p = 0.36) and flips to digital once the reporting-only
+`too_long_multi_topic` detector is excluded.
+
 ## 5. Limitations
 
 - Three documents is a demonstration, not a distribution. The per-document
