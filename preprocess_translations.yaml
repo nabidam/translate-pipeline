@@ -73,6 +73,22 @@ filters:
     min_repeat_share: 0.10
     header_max_chars: 80
 
+  # A chunk that is a publication masthead: the DOI/ISSN/ISBN/copyright block,
+  # the received-accepted dates, the volume-issue line a Chinese journal prints
+  # above every page. `furniture_dominated` above only drops a chunk with no
+  # content line at all, so a masthead that also prints the journal name
+  # survived it. Dominance is measured over the metadata lines and the rule is
+  # capped on size; a sentence that quotes a DOI is prose and ends a sentence,
+  # so it never matches. A title page carries the title, which is content.
+  publication_metadata:
+    enabled: true
+    # Mastheads are small. Anything longer is a body chunk with a masthead line.
+    max_chars: 600
+    # At least this many metadata lines...
+    min_metadata_lines: 2
+    # ...and this share of the chunk's characters, or the masthead is a prefix.
+    min_metadata_share: 0.5
+
   # A chunk that is nothing but a figure or table caption (图4 … / 表 2 … /
   # Fig. 3 …). A caption *line* inside a body chunk is not this: cutting it
   # would leave its Persian sentence with no source.

@@ -2419,6 +2419,71 @@ def build_repetition_index(input_path, cfg):
     return index
 
 
+# --- mastheads and author blocks (issues 4 and 5) --------------------------
+# `furniture_dominated` only drops a chunk with no content line at all, so a
+# masthead that also carries the journal name, or an author block that also
+# carries a name line, survived both ingestion and export. These two rules take
+# the next slice — and no further: a title page keeps its title, a paragraph
+# that mentions an institution stays prose.
+def _publication_metadata_lines(lines):
+    """(metadata line count, metadata chars, author line count)."""
+    last = len(lines) - 1
+    count = 0
+    chars = 0
+    author = 0
+    for index, line in enumerate(lines):
+        kind = furniture_line_kind(line, edge=index in (0, last))
+        if kind == "metadata":
+            count += 1
+            chars += len(line)
+        elif kind == "author":
+            author += 1
+    return count, chars, author
+
+
+def reject_publication_metadata(row, cfg):
+    """The chunk is a masthead: journal identifiers and nothing else.
+
+    Issue 4's flags are the DOI/ISSN/ISBN/copyright/received-accepted block and
+    the volume-issue line a Chinese journal prints above every page.
+    `furniture_dominated` already drops a chunk whose every line is furniture;
+    this rule takes the masthead that also prints the journal name, which the
+    classifier calls content.
+
+    Two vetoes keep it off title pages, the band the export judged sample
+    rejected: a chunk carrying an author/affiliation line is `author_info`'s
+    shape (every title page has one), and a content line that ends a sentence
+    or is long enough to be a title keeps the chunk.
+    """
+    if not is_enabled(cfg, "filters.publication_metadata"):
+        return None
+    lines = source_lines(row.get("en"))
+    if not lines:
+        return None
+    total = sum(len(line) for line in lines)
+    if total > int(cfg_get(cfg, "filters.publication_metadata.max_chars", 600)):
+        return None
+    count, chars, author_lines = _publication_metadata_lines(lines)
+    if author_lines:
+        return None
+    if count < int(cfg_get(cfg, "filters.publication_metadata.min_metadata_lines", 2)):
+        return None
+    if chars / total < float(
+        cfg_get(cfg, "filters.publication_metadata.min_metadata_share", 0.5)
+    ):
+        return None
+    max_content = int(
+        cfg_get(cfg, "filters.publication_metadata.max_content_line_chars", 20)
+    )
+    last = len(lines) - 1
+    for index, line in enumerate(lines):
+        if furniture_line_kind(line, edge=index in (0, last)) == "metadata":
+            continue
+        if line.endswith(SOURCE_SENTENCE_END) or len(line) > max_content:
+            return None
+    return "publication_metadata"
+
+
 def reject_furniture_dominated(row, cfg):
     """Reject a chunk that is page furniture with nothing else left.
 

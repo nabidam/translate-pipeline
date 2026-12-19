@@ -75,6 +75,7 @@ GATE_REASONS = (
     "short_pair",
     "table_only",
     "furniture_dominated",
+    "publication_metadata",
 )
 
 # TOC / back-of-book index line: dotted leaders to a page number
@@ -583,6 +584,14 @@ def _gate_reasons(en, cfg, *, math_protection_enabled=False, section_reason=None
     # The broad table detector measured 0.70; this band — cells dominating and
     # a prose-line veto — is the one the judged sample agreed on (11/11).
     reason = pp.reject_table_only({"en": en}, cfg)
+    if reason:
+        yield reason
+
+    # A publication masthead (issue 4) or an author block (issue 5) that also
+    # carries a name line, which `furniture_dominated` keeps on purpose. Both
+    # are whole-chunk, dominance-based and sentence-vetoed: prose that mentions
+    # a DOI or an institution stays, a title page keeps its title.
+    reason = pp.reject_publication_metadata({"en": en}, cfg)
     if reason:
         yield reason
 

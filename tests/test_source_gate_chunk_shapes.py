@@ -42,6 +42,7 @@ def test_every_shipped_reason_is_named():
         "short_pair",
         "table_only",
         "furniture_dominated",
+        "publication_metadata",
     ):
         assert reason in GATE_REASONS, reason
 
@@ -168,3 +169,17 @@ def test_the_gate_is_stricter_than_export_because_it_has_no_document_context():
         == "furniture_dominated"
     )
     assert "furniture_dominated" not in hits(text)
+
+
+# ----------------------------------------------------- masthead and author block
+
+def test_rejects_a_masthead_that_also_prints_the_journal_name():
+    # The journal name is a content line to the furniture classifier, so
+    # `furniture_dominated` lets the chunk through; this rule drops it.
+    text = (
+        "中国科学: 地球科学\n"
+        "2023 年 第 53 卷 第 4 期\n"
+        "引用格式: 张三, 李四. 2023. 论文题目. 中国科学, 53(4): 1-10"
+    )
+    assert "furniture_dominated" not in hits(text)
+    assert gate(text) == "publication_metadata"
