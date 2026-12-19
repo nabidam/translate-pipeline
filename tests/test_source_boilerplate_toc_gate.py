@@ -39,6 +39,17 @@ def _cfg(**over):
             "min_index_line_ratio": 0.6,
         },
     }
+    # Phase-2 chunk-shape rules are on in the shipped config; this test
+    # isolates one rule, so they are off here.
+    for name in (
+        "furniture_dominated",
+        "caption_only",
+        "short_pair",
+        "table_only",
+        "publication_metadata",
+        "author_info",
+    ):
+        filters.setdefault(name, {"enabled": False})
     for section, vals in over.items():
         filters[section].update(vals)
     return {"filters": filters}

@@ -94,7 +94,11 @@ ARTIFACT_VALUES = {
 
 
 def _artifact_cfg():
-    return pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    cfg = pp.load_config(os.path.join(REPO_ROOT, "preprocess_translations.yaml"))
+    # This test is about the artifact ceilings; the furniture rule reads a
+    # prose line carrying a mail address as furniture and would answer first.
+    cfg["filters"]["furniture_dominated"]["enabled"] = False
+    return cfg
 
 
 @pytest.mark.parametrize(
