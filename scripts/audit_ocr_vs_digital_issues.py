@@ -232,6 +232,69 @@ def render(mode: str, result: dict[str, dict], docs: int) -> str:
     return "\n".join(lines)
 
 
+def per_document(
+    mode: str,
+    docs: list[str],
+    pages: dict,
+    chunks: list[dict],
+    cfg: dict,
+    max_chars: int,
+) -> list[dict]:
+    """Per-document summed exposure, so one dense file cannot drive the total."""
+    rows = []
+    for doc in docs:
+        entry: dict = {"doc": doc}
+        for arm in ("digital", "ocr"):
+            part = audit_chunks(
+                doc, arm_chunks(mode, doc, arm, pages, chunks, max_chars), cfg
+            )
+            entry[arm] = {
+                "rows": part["rows"],
+                "chars": part["chars"],
+                "exposure": sum(part["char_counts"][i] for i in SOURCE_ISSUES)
+                / max(part["chars"], 1),
+            }
+        digital = entry["digital"]["exposure"]
+        ocr = entry["ocr"]["exposure"]
+        if abs(digital - ocr) < 1e-9:
+            entry["winner"] = "tie"
+        elif digital < ocr:
+            entry["winner"] = "digital"
+        else:
+            entry["winner"] = "OCR"
+        rows.append(entry)
+    return rows
+
+
+def render_per_doc(mode: str, rows: list[dict]) -> str:
+    ocr_wins = sum(1 for row in rows if row["winner"] == "OCR")
+    digital_wins = sum(1 for row in rows if row["winner"] == "digital")
+    ties = len(rows) - ocr_wins - digital_wins
+    lines = [
+        f"### {mode} per document",
+        "",
+        (
+            f"OCR lower on **{ocr_wins}** documents, digital lower on "
+            f"**{digital_wins}**, ties **{ties}**."
+        ),
+        "",
+        (
+            "| Document | digital rows | digital chars | digital exposure "
+            "| OCR rows | OCR chars | OCR exposure | lower |"
+        ),
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for row in rows:
+        lines.append(
+            f"| `{row['doc']}` | {row['digital']['rows']} "
+            f"| {row['digital']['chars']} | {row['digital']['exposure']:.3f} "
+            f"| {row['ocr']['rows']} | {row['ocr']['chars']} "
+            f"| {row['ocr']['exposure']:.3f} | {row['winner']} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", required=True)
@@ -240,6 +303,9 @@ def main() -> int:
     )
     parser.add_argument("--max-chars", type=int, default=4000)
     parser.add_argument("--mode", choices=("raw", "clean", "both"), default="both")
+    parser.add_argument(
+        "--per-doc", action="store_true", help="append the per-document table"
+    )
     parser.add_argument(
         "--out", default=None, help="write markdown here (default: stdout)"
     )
@@ -258,6 +324,12 @@ def main() -> int:
                 len(docs),
             )
         )
+        if args.per_doc:
+            sections.append(
+                render_per_doc(
+                    mode, per_document(mode, docs, pages, chunks, cfg, args.max_chars)
+                )
+            )
     text = "\n".join(sections)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
