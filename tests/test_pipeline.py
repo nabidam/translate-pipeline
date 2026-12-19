@@ -592,7 +592,7 @@ def test_completed_reuse_is_applied_before_request_slots_are_locked(tmp_path):
     assert [chunk.chunk_idx for chunk in DBManager.lock_pending_chunks(db, limit=2)] == [2, 3]
 
 
-def test_syncer_fans_out_canonical_translation_to_waiting_duplicate(monkeypatch):
+def test_syncer_fans_out_canonical_translation_to_waiting_duplicate(monkeypatch, tmp_path):
     from worker_syncer import SyncerWorker
 
     db = FakeDB()
@@ -624,7 +624,21 @@ def test_syncer_fans_out_canonical_translation_to_waiting_duplicate(monkeypatch)
         session.commit()
         batch_id = batch.id
 
-    worker = SyncerWorker(db, {"fail_key": "__TRANSLATION_FAILED__"}, accounts=None)
+    # The legacy math check compares the translation against the raw source, so
+    # the chunk cache has to exist; without it the syncable translation is
+    # rejected as ``legacy_raw_math_mismatch``. Point the worker at a temp cache
+    # instead of the working directory's ``translate_chunks/``.
+    chunks_dir = tmp_path / "chunks"
+    chunks_dir.mkdir()
+    (chunks_dir / "doc_1.chunks.jsonl").write_text(
+        json.dumps({"corpus_id": "1", "chunks": ["Source sentence."] * 2}) + "\n",
+        encoding="utf-8",
+    )
+    worker = SyncerWorker(
+        db,
+        {"fail_key": "__TRANSLATION_FAILED__", "chunks_dir": str(chunks_dir)},
+        accounts=None,
+    )
     monkeypatch.setattr(worker, "_export_records_for_done_chunks", lambda *_: [])
     output = {
         "custom_id": "1:0",
