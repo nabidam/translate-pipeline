@@ -89,6 +89,18 @@ filters:
     # ...and this share of the chunk's characters, or the masthead is a prefix.
     min_metadata_share: 0.5
 
+  # A chunk that is an author block: names with contacts, affiliations, a
+  # biography. Like the masthead rule, this is the whole-chunk band only — a
+  # chunk that also holds the paper's title or its abstract keeps a long
+  # content line, so the share falls and the chunk stays. Any sentence keeps
+  # the chunk too: an author block is facts, never prose.
+  author_info:
+    enabled: true
+    # Biography lines are long; an author block is not.
+    max_chars: 800
+    min_author_lines: 2
+    min_author_share: 0.6
+
   # A chunk that is nothing but a figure or table caption (图4 … / 表 2 … /
   # Fig. 3 …). A caption *line* inside a body chunk is not this: cutting it
   # would leave its Persian sentence with no source.

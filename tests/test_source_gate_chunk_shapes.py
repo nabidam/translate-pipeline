@@ -43,6 +43,7 @@ def test_every_shipped_reason_is_named():
         "table_only",
         "furniture_dominated",
         "publication_metadata",
+        "author_info",
     ):
         assert reason in GATE_REASONS, reason
 
@@ -183,3 +184,12 @@ def test_rejects_a_masthead_that_also_prints_the_journal_name():
     )
     assert "furniture_dominated" not in hits(text)
     assert gate(text) == "publication_metadata"
+
+
+def test_rejects_an_author_block_that_also_prints_names():
+    text = (
+        "1. 刘向东，广东工业大学法学院，广东广州，510520, 1129359563@qq.com\n"
+        "2. 姚琳，广东工业大学法学院，广东广州，510520\n"
+        "3. *通讯作者：刘向东"
+    )
+    assert gate(text) == "author_info"

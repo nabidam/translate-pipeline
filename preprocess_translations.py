@@ -2425,6 +2425,13 @@ def build_repetition_index(input_path, cfg):
 # carries a name line, survived both ingestion and export. These two rules take
 # the next slice — and no further: a title page keeps its title, a paragraph
 # that mentions an institution stays prose.
+AUTHOR_INFO_MARKER_RE = re.compile(
+    r"作者简介|作者簡介|通讯作者|通訊作者|通信作者|Corresponding auth|"
+    r"About the author|研究方向|电子邮箱|E-?mail|ORCID|orcid\.org",
+    re.IGNORECASE,
+)
+
+
 def _publication_metadata_lines(lines):
     """(metadata line count, metadata chars, author line count)."""
     last = len(lines) - 1
@@ -2482,6 +2489,55 @@ def reject_publication_metadata(row, cfg):
         if line.endswith(SOURCE_SENTENCE_END) or len(line) > max_content:
             return None
     return "publication_metadata"
+
+
+def _author_info_line(line):
+    """Whether one line is part of an author block rather than document content."""
+    if furniture_line_kind(line) == "author":
+        return True
+    return bool(AUTHOR_INFO_MARKER_RE.search(line))
+
+
+def _author_info_strong_line(line):
+    """A line that is author-specific, not merely an institution mention."""
+    if FURNITURE_AUTHOR_START_RE.match(line):
+        return True
+    if FURNITURE_CONTACT_RE.search(line) or AUTHOR_INFO_MARKER_RE.search(line):
+        return True
+    return bool(FURNITURE_AFFILIATION_RE.search(line) and FURNITURE_POSTAL_RE.search(line))
+
+
+def reject_author_info(row, cfg):
+    """The chunk is an author block: names, contacts, affiliations, a biography.
+
+    Issue 5's flags are exactly that block. What ships is the whole-chunk band:
+    at least two author lines, most of the chunk's characters, and at least one
+    line that is author-specific — an email, a correspondence marker, a
+    biography label or a postal affiliation. A paragraph that merely mentions
+    an institution has no such line.
+
+    No sentence veto: a Chinese biography ends its sentences, so a veto would
+    make the rule unreachable on this corpus. The size cap and the block share
+    are what keep an abstract that happens to quote an address out of the rule.
+    """
+    if not is_enabled(cfg, "filters.author_info"):
+        return None
+    lines = source_lines(row.get("en"))
+    if len(lines) < 2:
+        return None
+    if sum(len(line) for line in lines) > int(
+        cfg_get(cfg, "filters.author_info.max_chars", 800)
+    ):
+        return None
+    author_lines = [line for line in lines if _author_info_line(line)]
+    if len(author_lines) < int(cfg_get(cfg, "filters.author_info.min_author_lines", 2)):
+        return None
+    share = sum(len(line) for line in author_lines) / sum(len(line) for line in lines)
+    if share < float(cfg_get(cfg, "filters.author_info.min_author_share", 0.6)):
+        return None
+    if not any(_author_info_strong_line(line) for line in author_lines):
+        return None
+    return "author_info"
 
 
 def reject_furniture_dominated(row, cfg):

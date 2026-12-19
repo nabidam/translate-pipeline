@@ -76,6 +76,7 @@ GATE_REASONS = (
     "table_only",
     "furniture_dominated",
     "publication_metadata",
+    "author_info",
 )
 
 # TOC / back-of-book index line: dotted leaders to a page number
@@ -592,6 +593,10 @@ def _gate_reasons(en, cfg, *, math_protection_enabled=False, section_reason=None
     # are whole-chunk, dominance-based and sentence-vetoed: prose that mentions
     # a DOI or an institution stays, a title page keeps its title.
     reason = pp.reject_publication_metadata({"en": en}, cfg)
+    if reason:
+        yield reason
+
+    reason = pp.reject_author_info({"en": en}, cfg)
     if reason:
         yield reason
 
