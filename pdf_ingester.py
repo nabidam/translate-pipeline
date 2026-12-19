@@ -38,7 +38,11 @@ from source_gate import (
     source_gate_reason,
     strip_repeated_glyph_runs,
 )
-from translate_text import split_into_chunks, split_markdown_into_chunks
+from translate_text import (
+    split_contiguous,
+    split_into_chunks,
+    split_markdown_into_chunks,
+)
 from chunk_cache import cache_path
 from extractors import extract as extract_document
 from ocr_client import OcrError, ocr_pdf
@@ -405,10 +409,7 @@ class PdfIngesterWorker:
             first_chunk = len(chunks)
             # Keep the section separate from prose. If it needs multiple
             # chunks, keep contiguous slices so approval can rejoin it exactly.
-            chunks.extend(
-                text[pos : min(pos + self.max_chars, stop)]
-                for pos in range(start, stop, self.max_chars)
-            )
+            chunks.extend(split_contiguous(text, start, stop, self.max_chars))
             if len(chunks) > first_chunk + 1:
                 split_sections.append((first_chunk, len(chunks)))
             cursor = stop

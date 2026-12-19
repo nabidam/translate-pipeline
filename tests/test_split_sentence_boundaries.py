@@ -77,3 +77,27 @@ def test_zh_fallback_for_a_latin_block_also_cuts_at_a_word_boundary():
     # The cut lands on the space, which the contiguous-slice guarantee keeps on
     # the chunk it belongs to.
     assert all(piece.rstrip().endswith("analysis") for piece in pieces)
+
+
+def test_split_contiguous_tiles_the_range_and_cuts_at_a_boundary():
+    # A detected section (reference list, foreign abstract) is stored as
+    # contiguous slices so approval can rejoin it exactly. That path used to cut
+    # at exactly `max_chars` and split words.
+    text = "前言。" + (
+        "The method relies on careful calibration, repeated measurement, "
+        "independent validation, and a documented uncertainty budget. "
+    ) * 4 + "尾注。"
+    start, stop = 3, len(text) - 3
+    pieces = tt.split_contiguous(text, start, stop, 100)
+    assert "".join(pieces) == text[start:stop]
+    assert all(len(piece) <= 100 for piece in pieces)
+    assert len(pieces) > 1
+    for piece in pieces[:-1]:
+        assert not (
+            piece[-1].isalnum() and text[text.find(piece) + len(piece)].isalnum()
+        ), piece[-30:]
+
+
+def test_split_contiguous_keeps_a_short_section_whole():
+    text = "一二三四五" * 4
+    assert tt.split_contiguous(text, 0, len(text), 200) == [text]

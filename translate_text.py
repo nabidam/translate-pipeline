@@ -294,6 +294,25 @@ def _slice_at_boundary(text, start, max_chars):
     return limit
 
 
+def split_contiguous(text, start, stop, max_chars):
+    """Slice ``text[start:stop]`` into contiguous pieces of at most ``max_chars``.
+
+    A detected section (a reference list, a foreign abstract) is stored as
+    contiguous slices so approval can rejoin it exactly, which rules out the
+    pack-and-strip paths. Cutting the section at exactly ``max_chars`` split
+    words — the canary's ``"... invite them t"`` / ``"o an in-person ..."`` came
+    from here, not from the paragraph splitter — so the piece boundary is chosen
+    the same way: clause punctuation, then a space, then the cap.
+    """
+    pieces: list[str] = []
+    position = start
+    while position < stop:
+        cut = _slice_at_boundary(text, position, min(max_chars, stop - position))
+        pieces.append(text[position:cut])
+        position = cut
+    return pieces
+
+
 def _split_paragraph(paragraph, max_chars, source_language=None):
     """Split an oversized paragraph on sentence boundaries (pysbd), greedily
     packing whole sentences into chunks up to ``max_chars``. A single sentence
