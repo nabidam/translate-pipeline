@@ -575,15 +575,17 @@ ingest Chinese papers and translate them to Persian.
 
 ## 5. Instance 4 — `fr_papers_pipeline` (French papers, fr→fa)
 
-Prepared Dec 11 2026. **Daemon has never been started** and no OpenAI call has
-been made for this instance; the database tables exist and are empty. It
-ingests the HAL French corpus and translates it to Persian. Design record:
-[FRENCH_SUPPORT.md](FRENCH_SUPPORT.md).
+Prepared Dec 11 2026, translated Dec 17–19 2026, **daemon stopped Dec 19
+2026 (21:46 +0330)**. It ingests the HAL French corpus and translates it to
+Persian. Design record: [FRENCH_SUPPORT.md](FRENCH_SUPPORT.md). Final state:
+`chunks` 186,125 `DONE` / 3,755 `FAILED` / 89,442 `PENDING` (56 approved, the
+rest approver rejects), `documents` 6,974 `COMPLETED` / 6 `ACTIVE` / 347
+`QUARANTINED` — see the run outcome below.
 
 | | |
 |---|---|
 | Path | `/mnt/g/Translator/projects/abaspour_test/fr_papers_pipeline` |
-| Database | `fr_papers_db` (created Dec 11 2026; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`; all 0 rows) |
+| Database | `fr_papers_db` (created Dec 11 2026; `api_batches` and `translation_requests` empty by design under `backend: normal`; final `chunks`/`documents`/`dataset_metrics` counts in the run outcome below) |
 | Corpus | Copied from `/mnt/c/paper/french` into `pdfs/<Domain>/<Subfield>/` inside the instance (HAL tree: 9 top dirs, 175 level-2 dirs, **7,327 PDFs, 13 GB**); `input_root: ./pdfs` |
 | `.env` vars | `POSTGRES_URL`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2` |
 | Code | branch `feat/french-support` (Round-1 fixes + Round-2 PASS; docs and the `normal.extra_body` fix through `9bae0a9`), installed by copying changed files into the instance; **not on `main` yet** |
@@ -741,15 +743,65 @@ generated; the mapping JSON carries the subfield).
   running. Do not use `SIGUSR1` — without `faulthandler` it just kills the
   process.
 
-### Before the first (paid) run
+### Run outcome, shutdown and metrics rebuild (2026-12-19 +0330)
+
+- **Run finished.** From the first paid call (Dec 17, 22:24) to the last
+  productive cycle the instance translated the whole approved corpus:
+  `chunks` **186,125 `DONE`**, **3,755 `FAILED`** (all `attempts=4`, terminal),
+  **89,442 `PENDING`** of which only **56 are `approved`** (Mathematics,
+  attempts 1–2 — they were in flight when the daemon stopped and will end
+  `FAILED` if it is started again). `documents` **6,974 `COMPLETED`**,
+  **6 `ACTIVE`**, **347 `QUARANTINED`** (ingestion rejects: 170 `no_text_layer`,
+  147 non-French, 30 duplicate SHA).
+- **CSV artifacts:** `final_translations.csv` **186,125** rows,
+  `preprocessed_translations.csv` **165,138** rows (**88.7 %** accepted by the
+  clean pass). Both equal the live counts — the postprocess export never missed
+  a chunk.
+- **Failure profile:** 3,436 Mathematics, 107 Earth/Env, 68 Computer Science,
+  55 Life Sciences, 42 Physics, 16 Materials, 13 Mechanical, 13 Chemical, 4
+  Interdisciplinary, 1 Electrical. Mathematics is the only domain with a
+  meaningful rate (9.9 %); everything else is <1 %. Reason is overwhelmingly
+  `provider_output_invalid` — the model emits the fail marker on formula-dense
+  or OCR-mangled chunks. Not a config problem; recovering them needs a different
+  extractor or model.
+- **Daemons stopped** with `kill -TERM <pid>` after confirming ownership via
+  `readlink /proc/<pid>/cwd`: fr pid **3054989** (up 1 d 21 h), `zh_books` pid
+  **3127287** (up 1 d 20 h). Both exited cleanly; no `SUBMITTING` orphans were
+  left behind, so a future start has nothing to recover.
+- **`dataset_metrics` was double counted** before the rebuild: `exported`
+  summed to **372,250** and `clean` to **330,276**, exactly 2× the CSV row
+  counts (only `exported`/Mathematics 31,261 escaped the doubling). Fixed with
+  `./.venv/bin/python rebuild_dataset_metrics.py` (dry run) followed by
+  `--apply`; the script validates both CSV headers first, replaces both
+  datasets atomically, and writes a `__all__` row per dataset. After the rebuild:
+
+  | dataset | `__all__` row | sum of domain rows | CSV rows |
+  |---|---|---|---|
+  | `exported` | 186,125 | 186,125 | 186,125 |
+  | `clean` | 165,138 | 165,138 | 165,138 |
+
+  12 metric rows per dataset (11 domains + `__all__`). The domain caps are
+  computed from `dataset=clean`, so the corrected (smaller) numbers only relax
+  them — no domain becomes newly blocked.
+- **Restart notes:** a restarted daemon picks up the 56 approved `PENDING`
+  chunks and fails them; re-run `rebuild_dataset_metrics.py --apply` after any
+  further translation, because normal-mode cycles update the aggregate
+  incrementally (that is what produced the doubling above).
+
+### Before restarting the daemon
 
 1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
 2. The branch is deployed through `9bae0a9` by copying the changed files into the
-   instance (code + `config.yaml.pre-*` backups above). A full
+   instance (code + `config.yaml.pre-*` backups above) — the instance now also
+   has the docs commits, but only code/config matter for running. A full
    `./deploy.sh --clean --dir .../fr_papers_pipeline` would overwrite the live
    `config.yaml` — only use it with that in mind.
-3. Start the daemon in the background; the first cycle submits batches (cost).
-   A canary (a few documents, then `--poll-only`) is the cheap path.
+3. Start the daemon in the background (`setsid nohup ./.venv/bin/python main.py
+   >> logs/service.log 2>&1 < /dev/null &` after `cd` into the instance). It
+   fails the 56 leftovers, finds no other approved work and idles at
+   `Next poll in 600s`.
+4. Run `rebuild_dataset_metrics.py --apply` after the new cycle settles — the
+   aggregate is updated incrementally by the daemon.
 
 ---
 
@@ -800,6 +852,23 @@ generated; the mapping JSON carries the subfield).
   and `target_tex_invented` for the same two chunks), while `none` took 28.8 s
   and `low` 137.8 s — the rejections come from the chunks, not from the
   setting.
+  
+  **Final state (Dec 19 2026, daemon stopped 21:46 +0330, `kill -TERM` on pid
+  3127287):** `DONE` **13,253** · `FAILED` **1,317** (all `attempts=4`) ·
+  `PENDING` 14,639 with **0 approved** — the run is complete and nothing is
+  queued. `documents` **37 `COMPLETED`** · **2 `QUARANTINED`**.
+  `final_translations.csv` 13,253 rows, `preprocessed_translations.csv` 12,524
+  rows (94.5 %). The 1,317 failures are math-protection rejects
+  (`target_tex_invented` 4,266 log lines, `placeholder_reordered` 882, plus
+  `placeholder_missing`/`unknown`/`duplicate`); re-running 8 of them with
+  reasoning **on** gave **0/8 valid** (all `target_tex_invented`), the same
+  outcome as with `none` — corpus/validator rejects, not the setting.
+  `dataset_metrics` was rebuilt on the same day with
+  `./.venv/bin/python rebuild_dataset_metrics.py --apply` (it carried the same
+  doubling bug as the French instance): `exported` `__all__` = 13,253 and
+  `clean` `__all__` = 12,524, 1 domain (`general`) + `__all__` per dataset.
+  Note the CSV domain column is the literal `general` here, not a real
+  classification.
 
 ## 7. Refreshing This Snapshot
 
