@@ -941,7 +941,9 @@ class PdfIngesterWorker:
             **metrics,
             "chunks": len(chunks),
             "chunks_at_cap": sum(1 for chunk in chunks if len(chunk) >= self.max_chars),
-            "repeated_headers": len(
+            # Survival check: a running head that still repeats across chunks is
+            # the residue the export filters will see.
+            "repeated_headers_in_chunks": len(
                 pp.repeated_header_lines(chunks, cfg=self.normalize_cfg)
             ),
         }

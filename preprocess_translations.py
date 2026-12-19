@@ -358,7 +358,11 @@ FURNITURE_AFFILIATION_RE = re.compile(
 )
 FURNITURE_POSTAL_RE = re.compile(r"\b\d{6}\b\s*$")
 FURNITURE_PAGE_RE = re.compile(
-    r"^\s*(?:\d{1,4}|[-–—─]\s*\d{1,4}\s*[-–—─]|[（(]\s*\d{1,4}\s*[)）])\s*$"
+    r"^\s*(?:\d{1,4}|[-–—─]\s*\d{1,4}\s*[-–—─]|[（(]\s*\d{1,4}\s*[)）]"
+    # Chinese journals print the footer as prose around the number ("第 12 页",
+    # "第12页 共30页"), which the numeric forms above do not see.
+    r"|第\s*\d{1,4}\s*[页頁](?:\s*[/／,，、]?\s*(?:共\s*)?\d{1,4}\s*[页頁])?"
+    r")\s*$"
 )
 _FURNITURE_FOOTER_BODY = (
     r"(?:"
@@ -554,6 +558,7 @@ _REFLOW_HEADING_START = re.compile(
     r"^\s*(?:"
     r"第\s*[一二三四五六七八九十百\d]+\s*[章节節篇部讲講]"  # 第2章
     r"|\d+(?:\.\d+)+"                                     # 3.1 / 4.2.1
+    r"|#{1,6}\s"                                          # markdown heading
     r")"
 )
 # A caption label starts a block that must stay on its own line, and the audit
@@ -952,6 +957,100 @@ def _paragraph_count(text: str) -> int:
 _NORMALIZE_MAX_PASSES = 4
 
 
+def _carries_a_literal(line: str) -> bool:
+    """Whether a furniture line also holds something that must survive verbatim.
+
+    A running head can carry a DOI or a URL and an affiliation line can carry a
+    department address written as a link. Ingestion promises every TeX span and
+    URL stays byte-identical, so a line that holds one is kept: the classifier
+    still counts it, the export filter still decides about the row, but the
+    literal is not deleted here.
+    """
+    text = line or ""
+    return "$" in text or bool(_INLINE_URL_RE.search(text))
+
+
+def _drop_furniture_lines(text: str, repeated: frozenset[str]) -> tuple[str, Counter]:
+    """Remove the page's own furniture lines, keeping its content and shape.
+
+    `furniture_line_kind` is the export cleaner's classifier, so ingestion and
+    export agree on what a running head, a page number, a masthead line or an
+    affiliation line is. `edge` marks the unit's first and last non-empty line,
+    which is where a page number lives; a bare number in the middle is a table
+    or equation value and stays. The classifier is the *only* rule here: content
+    blocks, tables, captions and references are still left to the gate.
+
+    Blank lines are kept, so reflow still sees the paragraph and page
+    boundaries. A unit that loses all of its lines becomes empty.
+    """
+    lines = (text or "").splitlines()
+    non_empty = [index for index, line in enumerate(lines) if line.strip()]
+    edges = {non_empty[0], non_empty[-1]} if non_empty else set()
+    kept: list[str] = []
+    dropped: Counter = Counter()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            kept.append("")
+            continue
+        kind = furniture_line_kind(stripped, repeated, edge=index in edges)
+        if kind is None or _carries_a_literal(stripped):
+            kept.append(line)
+        else:
+            dropped[kind] += 1
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip("\n")
+    return out, dropped
+
+
+def _clean_document_fragments(
+    fragments: list[str], cfg: dict
+) -> tuple[list[str], Counter, int, frozenset[str]]:
+    """Reflow and drop furniture until the pages stop changing.
+
+    The two steps have to be iterated together, not run once each. Reflow decides
+    per block whether the block is a table by counting its short lines, and
+    dropping a furniture line changes that count: a trailing rule or a printed
+    page number that gets removed turns a block with four lines into a block with
+    three, and the next reflow can legitimately join what the first one kept.
+    Running drop-then-stop would leave a document that changes again on the next
+    `normalize_document_text` call, which is exactly the fixpoint the export
+    cleaner depends on (`tests/test_normalize_document_text.py::test_idempotent_on_one_hundred_documents`).
+
+    Dropping also changes what `edge` means: once the page number above a table
+    is gone, the table's first cell line is the unit edge, and a bare number
+    there is furniture by the classifier's own definition.
+
+    The whole rule is the existing `filters.furniture_dominated` switch: an
+    instance with that filter off keeps its furniture at ingestion too.
+    """
+    drop = is_enabled(cfg, "filters.furniture_dominated")
+    current = list(fragments)
+    dropped: Counter = Counter()
+    chars_removed = 0
+    repeated: frozenset[str] = frozenset()
+    for _ in range(_NORMALIZE_MAX_PASSES):
+        normalized = [_normalize_document_fragment(fragment, cfg) for fragment in current]
+        if drop:
+            repeated = repeated_header_lines(normalized, cfg=cfg)
+            cleaned = []
+            round_dropped: Counter = Counter()
+            for fragment in normalized:
+                text, kinds = _drop_furniture_lines(fragment, repeated)
+                cleaned.append(text)
+                round_dropped.update(kinds)
+        else:
+            cleaned = normalized
+            round_dropped = Counter()
+        if cleaned == current:
+            break
+        chars_removed += sum(
+            len(before) - len(after) for before, after in zip(normalized, cleaned)
+        )
+        dropped.update(round_dropped)
+        current = cleaned
+    return current, dropped, chars_removed, repeated
+
+
 def _normalize_document_fragment(text: str, cfg: dict) -> str:
     """Normalize one page, keeping every TeX span and URL byte-identical.
 
@@ -996,8 +1095,13 @@ def normalize_document_text(
     on after normalization; it is normalized as one document and loses its page
     offsets rather than getting mis-sliced offsets.
 
-    No rule here drops anything: this joins and measures. Whole-chunk decisions
-    stay in the gate.
+    Two jobs, in this order: join the extractor's hard-wrapped lines, then drop
+    the page's furniture — running heads, printed page numbers, masthead and
+    author/affiliation lines — using the export cleaner's own classifier. What
+    is *not* dropped here is content: tables, captions, reference entries and
+    body text are all left for the gate and the export filters to judge, and a
+    furniture line that carries a TeX span or a URL is kept so literals survive
+    byte-identically.
     """
     raw = "" if text is None else str(text)
     starts = tuple(int(value) for value in (page_starts or ()))
@@ -1010,7 +1114,9 @@ def normalize_document_text(
             raw[start : starts[index + 1] if index + 1 < len(starts) else len(raw)]
             for index, start in enumerate(starts)
         ]
-        fragments = [_normalize_document_fragment(page, cfg) for page in pages]
+        fragments, dropped, dropped_chars, repeated = _clean_document_fragments(
+            pages, cfg
+        )
         normalized = page_joiner.join(fragments)
         out_starts = tuple(
             accumulate(
@@ -1020,13 +1126,12 @@ def normalize_document_text(
         )[:-1]
         paragraphs = sum(_paragraph_count(fragment) for fragment in fragments)
         paragraphs_per_page = paragraphs / len(fragments) if fragments else 0.0
-        repeated = repeated_header_lines(fragments, cfg=cfg)
     else:
-        normalized = _normalize_document_fragment(raw, cfg)
+        merged, dropped, dropped_chars, repeated = _clean_document_fragments([raw], cfg)
+        normalized = merged[0]
         out_starts = ()
         paragraphs = _paragraph_count(normalized)
         paragraphs_per_page = None
-        repeated = ()
 
     metrics = {
         "raw_chars": len(raw),
@@ -1038,6 +1143,9 @@ def normalize_document_text(
             round(paragraphs_per_page, 3) if paragraphs_per_page is not None else None
         ),
         "repeated_headers_pages": len(repeated),
+        "furniture_lines_removed": sum(dropped.values()),
+        "furniture_chars_removed": dropped_chars,
+        "furniture_kinds": dict(sorted(dropped.items())),
     }
     return NormalizedText(
         text=normalized,

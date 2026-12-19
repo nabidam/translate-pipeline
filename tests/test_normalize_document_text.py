@@ -108,8 +108,10 @@ def test_structural_breaks_are_preserved():
     assert "• 第一条列表项" in lines
     assert "图3 实验结果对比" in lines
     assert "| 列一 | 列二 |" in lines
-    assert "———" in lines
-    assert "第 12 页" in lines
+    # A rule line and a printed page number are page furniture: the export
+    # classifier removes them at ingestion too (roadmap phase 1, extended scope).
+    assert "———" not in lines
+    assert "第 12 页" not in lines
 
 
 def test_table_block_with_one_cell_per_line_is_not_joined():
