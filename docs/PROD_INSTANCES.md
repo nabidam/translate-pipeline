@@ -576,6 +576,24 @@ ingest Chinese papers and translate them to Persian.
 3. Start the daemon in the background; the first cycle submits batches
    (cost). A canary (a few documents, then `--poll-only`) is the cheap path.
 
+### Scratch canary instance — `zh_papers_canary_pipeline` (Dec 20 2026)
+
+A sibling of `zh_papers_pipeline` on the same host, created to measure phase 1
+of the quality roadmap (`source.normalize` at ingestion). Not a production
+instance: no daemon, no translation calls, its own database.
+
+| Item | Value |
+|---|---|
+| Path | `/mnt/g/Translator/projects/abaspour_test/zh_papers_canary_pipeline` |
+| Database | `zh_papers_canary_db` (dropped and recreated per run) |
+| Code | branch `feat/zh-papers-ingest-normalization` at `d99126e`, deployed with `./deploy.sh --dir ...` |
+| Corpus | `pdfs_canary/`, 10 symlinks into the live `pdfs/` tree |
+| Config differences | `source.input_root: ./pdfs_canary`, `source.normalize.enabled: true`, `source.normalize.metrics_log: logs/normalize_metrics.jsonl` |
+| Report | [CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md](CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md) |
+
+Drop the instance's database or the whole directory when the phase is signed
+off; nothing else references it.
+
 ---
 
 ## 5. Instance 4 — `fr_papers_pipeline` (French papers, fr→fa)

@@ -195,6 +195,17 @@ canary DB, drop and re-ingest. No schema change.
 **Handoff.** The function, the flag, the canary report with the before/after
 table, the idempotency proof.
 
+**Status (2026-12-20).** Implemented and canaried on ten prod papers —
+[CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md](CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md).
+Exposure on the same chunks fell 2.842 → 1.945 (raw → normalized); the gate is
+unchanged (0.614 → 0.613) and the harness-clean arm reproduces the frozen
+baseline (0.872). The two criteria phrased "against the harness's cleaned
+numbers" cannot be met in this phase: that reference arm drops running heads,
+tables, captions and references, and work item 8 forbids dropping here. The
+sentence-punctuation trigger fires, but `_split_paragraph_zh` already prefers
+sentence boundaries; the residue is non-prose blocks and single sentences longer
+than the cap — a splitter change for all pipelines, not part of this phase.
+
 ## 4. Phase 2 — Narrow `source_gate` rules
 
 **Goal.** Reject the chunk-local defects before the translation call, using the

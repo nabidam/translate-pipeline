@@ -48,6 +48,10 @@ operations topics.
   the order for narrowing `source_gate`, normalizing at ingestion, adding an
   OCR risk mode, merging, and rolling cleaners onto instances, with the
   measurement protocol each phase must meet.
+- [Ingestion normalization canary (Dec 20, 2026)](CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md):
+  phase 1 measured on ten prod papers — three-arm exposure, gate neutrality,
+  chunk shape, idempotency and literal invariance on 150 real PDFs, and what the
+  phase can and cannot reach without dropping text.
 
 ## Design records
 
