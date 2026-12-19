@@ -8,7 +8,7 @@ import statistics
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from datetime import datetime
 from itertools import chain
@@ -316,6 +316,12 @@ INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
 PUNCT_ONLY_RE = re.compile(r"^[\W_]+$", re.UNICODE)
 REPEATED_CHAR_RE_TEMPLATE = r"([^\s])\1{{{min_run},}}"
 TABLE_SEPARATORS_RE = re.compile(r"(\|.*\|)|(\t{2,})|(\s{3,}\S+\s{3,})")
+# `||x||` norms and `|y|` absolute values are math, not table markup, and both
+# satisfy `TABLE_SEPARATORS_RE`. A real table cell has whitespace around its
+# bar, so a bar pair that encloses no space is dropped before counting: without
+# this, prose about normed spaces tripped the 50% share rule once the reflow put
+# several norms on one line (4 rows of the zh_papers export).
+TABLE_MATH_BARS_RE = re.compile(r"\|\|[^|\n]{1,80}\|\||\|[^|\s\n]{1,24}\|")
 # Match actual HTML/XML tags only. The earlier broad ``<[^>]+>`` pattern
 # treated mathematical comparisons such as ``< 8 ... <111>`` as one tag, and
 # the TeX branch rejected otherwise useful academic equations.
@@ -323,6 +329,50 @@ MARKUP_RE = re.compile(
     r"</?[A-Za-z][A-Za-z0-9:_-]*(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s<>]+))?)*\s*/?>"
 )
 PERSON_NAME_RE = re.compile(r"^[A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]+){0,2}$")
+# --- page furniture and metadata lines (issues 4, 5, 6) -------------------
+# A chunk from a journal PDF carries the running head, the printed page number,
+# the DOI/ISSN/ISBN block and the author's biography. None of that is document
+# content, and most of it repeats on every page of the same document. The lines
+# are recognised and measured, never cut: `en` and `fa` are wrapped
+# independently, so removing a line from one field and not from the other would
+# desynchronise a translation pair. What is rejected instead is a row whose
+# source is mostly furniture with almost nothing else left.
+FURNITURE_METADATA_RE = re.compile(
+    r"(?<![A-Za-z])(?:DOI|ISSN|ISBN|Accepted|Received|Published|Copyright)(?![A-Za-z])"
+    r"|©|版权所有|版權所有|All rights reserved"
+    r"|中图分类号|中圖分類號|文章编号|文章編號|文献标识码|文献标志码|引用格式"
+    r"|第\s*\d+\s*[卷期]|收稿日期|修回日期",
+    re.IGNORECASE,
+)
+FURNITURE_AUTHOR_START_RE = re.compile(
+    r"^(?:作者简介|作者簡介|通讯作者|通訊作者|作者单位|作者單位|"
+    r"Corresponding author|About the author|نویسندهٔ مسئول|نویسنده مسئول)"
+)
+FURNITURE_CONTACT_RE = re.compile(
+    r"[\w.+-]+@[\w-]+\.[\w.-]+|\b\d{4}-\d{4}-\d{4}-\d{3}[\dXx]\b"
+)
+FURNITURE_AFFILIATION_RE = re.compile(
+    r"大学|大學|学院|學院|研究所|研究院|重點實驗室|重点实验室|公司|集團|集团|"
+    r"University|College|Institute|دانشگاه|پژوهشگاه"
+)
+FURNITURE_POSTAL_RE = re.compile(r"\b\d{6}\b\s*$")
+FURNITURE_PAGE_RE = re.compile(
+    r"^\s*(?:\d{1,4}|[-–—─]\s*\d{1,4}\s*[-–—─]|[（(]\s*\d{1,4}\s*[)）])\s*$"
+)
+_FURNITURE_FOOTER_BODY = (
+    r"(?:"
+    r"[（(]\s*\d{1,4}\s*[)）]\s*\d{1,4}"
+    r"|\d{1,4}\s*[（(]\s*\d{1,4}\s*[)）]"
+    r"|[―—–─]\s*\d{1,4}\s*[―—–─]"
+    r")"
+)
+FURNITURE_FOOTER_RE = re.compile(r"^\s*" + _FURNITURE_FOOTER_BODY + r"\s*$")
+FURNITURE_RULE_RE = re.compile(r"^(?=.*[-–—─=_.·*~])[\s\-–—─=_.·*~]{2,}$")
+# A running head is short, carries a number or a Latin word, and does not end a
+# sentence. `1. 引言` and `2 研究方法` are headings even when a document repeats
+# them, so numbered lines are not header candidates.
+FURNITURE_HEADING_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.、．]?\s|第[一二三四五六七八九十百\d]+[章节節篇部])")
+
 # Delimited TeX is safe to protect and compare verbatim. Do not infer TeX from
 # noisy PDF-extracted symbols: malformed notation is handled by the existing
 # language/repetition rules instead of being silently rewritten.
@@ -336,17 +386,16 @@ MATH_SPAN_RE = re.compile(
 
 PERSIAN_CHAR_MAP = str.maketrans(
     {
+        # Arabic letter variants folded onto the Persian letter. These are the
+        # same letter in Persian, so the fold costs nothing.
         "ي": "ی",
         "ى": "ی",
-        "ئ": "ی",
         "ك": "ک",
         "ة": "ه",
         "ۀ": "ه",
-        "ؤ": "و",
-        "إ": "ا",
-        "أ": "ا",
-        "آ": "آ",
         "ٱ": "ا",
+        "آ": "آ",
+        # Arabic-Indic digits -> Persian digits.
         "٠": "۰",
         "١": "۱",
         "٢": "۲",
@@ -358,6 +407,41 @@ PERSIAN_CHAR_MAP = str.maketrans(
         "٨": "۸",
         "٩": "۹",
     }
+)
+# The four letters that carry a hamza seat — ئ (yeh), ؤ (waw), أ (alef),
+# إ (alef) — must never appear in the map above. Folding them onto a seatless
+# letter (`ئ→ی`, `ؤ→و`, `أ→ا`, `إ→ا`) destroys Persian orthography rather than
+# normalizing it: مسئله/مسائل/مسئول/مسئولیت/تأثیر/تأمین/مؤثر/مؤلفه all lose a
+# phonemic character, and nothing downstream can know which seat it was. That
+# fold was live for the whole zh_papers export, where 53.5% of the Persian rows
+# carry the damaged spelling; see docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md §5.
+#
+# Text that was folded before this fix is repaired by `repair_persian_hamza`
+# below, which is a word-list job by necessity: ئ, ؤ and أ all collapsed into
+# three different letters, so a character-level reverse map does not exist.
+PERSIAN_HAMZA_REPAIRS: tuple[tuple[str, str], ...] = (
+    # The eight forms reported by the reviewer, longest stem first so that
+    # مسیولیت is never handled by the shorter مسیول rule.
+    ("مسیولیت", "مسئولیت"),
+    ("مسیول", "مسئول"),
+    ("مسیله", "مسئله"),
+    ("مسایل", "مسائل"),
+    ("تاثیر", "تأثیر"),
+    ("تامین", "تأمین"),
+    ("موثر", "مؤثر"),
+    ("مولفه", "مؤلفه"),
+)
+# Same defect, same cause, but not in the reported table: these seatless forms
+# are also accepted spellings in Persian, so a corpus-wide rewrite needs an
+# explicit decision before it is applied.
+PERSIAN_HAMZA_REPAIRS_OPTIONAL: tuple[tuple[str, str], ...] = (
+    ("موسسه", "مؤسسه"),
+    ("مومنان", "مؤمنان"),
+    ("مومن", "مؤمن"),
+    ("مامور", "مأمور"),
+    ("مولف", "مؤلف"),
+    ("جزیی", "جزئی"),
+    ("رییس", "رئیس"),
 )
 
 INVISIBLE_CHARS = {
@@ -431,6 +515,362 @@ def normalize_text(text, cfg):
     return text
 
 
+# --------------------------------------------------------------------------
+# Paragraph reflow: undo the PDF's hard wrapping
+# --------------------------------------------------------------------------
+#
+# A PDF column is ~35 Chinese characters wide, so the extractor emits a line
+# break every 35 characters whether or not the sentence ended there. Those
+# breaks are layout, not text: 20,559 rows of the zh_papers export carry them
+# inside sentences (issue 3 in docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md), and
+# they also make hundreds of chunks look truncated. Joining them back is
+# lossless, which is why the fix is a reflow and not a filter.
+#
+# The other half of the job is *not* joining. A break is meaningful after a
+# heading, a list item, a caption, a page number, a rule, a formula and a line
+# of page furniture, and inside a table, where the extractor emits one cell per
+# line. Every one of those is a rule below.
+_REFLOW_SENTENCE_END = "。！？!?．.…；;：:”\"»›」』）)】》〉"
+# A rule line may be spaced out ("─ ─"), which is how this export draws a page
+# break. Without the spaces in the class, that line was treated as prose and
+# joined to the sentence above it, which then looked truncated.
+_REFLOW_RULE_LINE = re.compile(r"^(?=.*[-–—─=_.·*~])[\s\-–—─=_.·*~]{2,}$")
+_REFLOW_PAGE_LINE = re.compile(
+    r"^\s*(?:[（(]?\s*\d{1,4}\s*[)）]?|[-–—]\s*\d{1,4}\s*[-–—]"
+    r"|第\s*\d{1,4}\s*[页頁]|(?:Page|p\.)\s*\d{1,4})\s*$"
+)
+_REFLOW_LIST_START = re.compile(
+    r"^\s*(?:"
+    r"[•·▪◦‣∙*]\s"                      # bullets
+    r"|\d{1,3}[.)、．]\s?"               # 1.  2)  3、
+    r"|[（(]\d{1,3}[)）]"                # (1)
+    r"|[①-⑳]"                          # circled numbers
+    r"|[一二三四五六七八九十]{1,3}[、.．]"   # 一、 二.
+    r"|[۰-۹]{1,3}[.)、]"                # Persian numbering
+    r")"
+)
+_REFLOW_HEADING_START = re.compile(
+    r"^\s*(?:"
+    r"第\s*[一二三四五六七八九十百\d]+\s*[章节節篇部讲講]"  # 第2章
+    r"|\d+(?:\.\d+)+"                                     # 3.1 / 4.2.1
+    r")"
+)
+# A caption label starts a block that must stay on its own line, and the audit
+# reports captions as their own issue.
+_REFLOW_CAPTION_START = re.compile(
+    r"^\s*(?:表|图|図|附表|附图|Table|Tab\.?|Figure|Fig\.?|Chart|"
+    r"جدول|شكل|شکل|نمودار)\s*[۰-۹\d一二三四五六七八九十]",
+    re.IGNORECASE,
+)
+_REFLOW_FURNITURE = re.compile(
+    r"(?:ISSN|ISBN|DOI|©|Copyright|版权所有|版權所有|收稿日期|修回日期|录用日期"
+    r"|中图分类号|中圖分類號|文章编号|文章編號|文献标识|文獻標識|引用格式"
+    r"|第\s*\d+\s*[卷期]|[Vv]ol(?:ume)?\.?\s*\d+|No\.?\s*\d+\s*,?\s*20\d{2}"
+    r"|20\d{2}\s*年\s*第\s*\d+\s*[卷期])"
+)
+# A page footer is short and mostly digits ("( 681 ) 139", "1197"); an author
+# affiliation ends with a six-digit Chinese postal code. Both are furniture: the
+# chunk stops there, so the line is not joined to the prose above it.
+_REFLOW_FOOTER_LINE = re.compile(
+    r"^[\s\d()\[\]{}.,؛،\-–—/]{3,40}$|\d{6}\s*$|\S+@\S+\.[A-Za-z]{2,}"
+)
+_REFLOW_MATHISH = re.compile(r"^[\s\d$\\{}^_=+\-*/<>|,;:.[\]()'′″%°±×÷<>≤≥≈∑∏∫√∞±]+$")
+# `می` / `نمی` are the only Persian particles that a PDF line break splits off a
+# word, and they are always written with a ZWNJ, so the join has to restore it.
+_REFLOW_ZWNJ_PARTICLE = re.compile(r"(?:^|\s)(نمی|می)$")
+_NO_SPACE_SCRIPT = re.compile(
+    "[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af"
+    "\u0e00-\u0e7f\uff00-\uffef]"
+)
+
+
+def _reflow_is_structural(line: str) -> bool:
+    """True when a line break *before* this line carries meaning."""
+    if not line:
+        return True
+    if _REFLOW_RULE_LINE.match(line) or _REFLOW_PAGE_LINE.match(line):
+        return True
+    if len(line) <= 120 and _REFLOW_FOOTER_LINE.search(line):
+        return True
+    if _REFLOW_LIST_START.match(line) or _REFLOW_HEADING_START.match(line):
+        return True
+    if _REFLOW_CAPTION_START.match(line) or _REFLOW_MATHISH.match(line):
+        return True
+    if line.startswith(("#", "|")):
+        return True
+    # A short line that starts with a section number ("5 结语", "3 结论") is a
+    # heading even when it carries no punctuation.
+    if len(line) <= 20 and re.match(r"^\d{1,3}\s", line):
+        return True
+    # A `$` inside a prose gap is an unpaired delimiter that the math pass could
+    # not classify. Joining lines moves those delimiters relative to each other
+    # and can pair them into new spans, which `math_metadata` then reports as a
+    # changed span (24 rows of the export). Lines that carry one are left alone.
+    if "$" in line:
+        return True
+    # Table markup: joining a line that carries `|` or a tab hands the marker to
+    # the merged line and silently changes what `reject_table_like` counts.
+    if "|" in line or "\t" in line:
+        return True
+    # Long prose that merely mentions a volume number is not furniture; real
+    # furniture lines are short.
+    return bool(len(line) <= 80 and _REFLOW_FURNITURE.search(line))
+
+
+def _reflow_join(prev: str, nxt: str, dehyphenate: bool) -> str:
+    """Glue `nxt` onto `prev` with the separator the writing system needs."""
+    if _REFLOW_ZWNJ_PARTICLE.search(prev):
+        return prev + "\u200c" + nxt
+    tail = prev[-1]
+    if dehyphenate and tail == "-" and nxt[:1].islower():
+        # Latin/Russian end-of-line hyphenation: the hyphen belongs to the
+        # layout, not to the word.
+        return prev[:-1] + nxt
+    if tail == "\u200c":
+        return prev + nxt
+    if tail in "—–/" or _NO_SPACE_SCRIPT.search(tail) or _NO_SPACE_SCRIPT.search(nxt[0]):
+        return prev + nxt
+    return prev + " " + nxt
+
+
+def _reflow_continues(prev: str, nxt: str, min_chars: int) -> bool:
+    """Decide whether the break between two lines is a layout artifact."""
+    if not prev or not nxt:
+        return False
+    if _reflow_is_structural(prev) or _reflow_is_structural(nxt):
+        return False
+    if prev[-1] in _REFLOW_SENTENCE_END:
+        return False
+    # A word split off its particle or a hyphen is always a layout break, even
+    # when the fragment is far shorter than a normal line.
+    if _REFLOW_ZWNJ_PARTICLE.search(prev):
+        return True
+    if prev[-1] == "-" or prev[-1] == "\u200c":
+        return True
+    return len(prev) >= min_chars
+
+
+def _reflow_block(
+    lines: list[str],
+    min_chars: int,
+    dehyphenate: bool,
+    table_ratio: float,
+    min_table_lines: int,
+) -> str:
+    """Join one blank-line-delimited block back into paragraphs.
+
+    A break that is *not* a wrap (heading, list item, caption, cell) keeps the
+    single newline it had; only a whole blank-line-separated block becomes a
+    paragraph boundary. Inventing extra blank lines would be a bigger change to
+    the text than the one being fixed.
+    """
+    short = sum(1 for line in lines if len(line) < min_chars)
+    if len(lines) >= min_table_lines and short / len(lines) > table_ratio:
+        # Cell-per-line table: joining would run the columns together, so the
+        # block is left exactly as extracted.
+        return "\n".join(lines)
+    paragraphs = [lines[0]]
+    for nxt in lines[1:]:
+        prev = paragraphs[-1]
+        if _reflow_continues(prev, nxt, min_chars):
+            paragraphs[-1] = _reflow_join(prev, nxt, dehyphenate)
+        else:
+            paragraphs.append(nxt)
+    return "\n".join(paragraphs)
+
+
+def reflow_line_breaks(text: str, cfg: dict) -> str:
+    """Undo PDF hard wrapping: one paragraph per real paragraph.
+
+    Idempotent, and a no-op on text without line breaks. Blank lines are the
+    paragraph separators the extractor does preserve, so they are kept as-is.
+    """
+    if not text or "\n" not in text:
+        return text
+    if not is_enabled(cfg, "normalization.reflow"):
+        return text
+    min_chars = int(cfg_get(cfg, "normalization.reflow.min_line_chars", 12))
+    dehyphenate = bool(cfg_get(cfg, "normalization.reflow.dehyphenate", True))
+    table_ratio = float(cfg_get(cfg, "normalization.reflow.table_block_short_ratio", 0.4))
+    min_table_lines = int(cfg_get(cfg, "normalization.reflow.table_block_min_lines", 4))
+    # The caller may hand over a gap that starts or ends at a math span or a
+    # URL, and normalize_text keeps those edges unsqueezed on purpose. The
+    # surrounding whitespace is reattached verbatim: absorbing it into the first
+    # or last line would move text next to a literal and change which `$...$`
+    # pairs the math pass sees.
+    match = re.match(r"^(\s*)(.*?)(\s*)$", text, re.DOTALL)
+    if not match:
+        return text
+    head, body, tail_ws = match.groups()
+    if not body:
+        return text
+    blocks = re.split(r"\n\s*\n", body)
+    out: list[str] = []
+    for block in blocks:
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        out.append(
+            _reflow_block(lines, min_chars, dehyphenate, table_ratio, min_table_lines)
+        )
+    return head + "\n\n".join(out) + tail_ws
+
+
+# A Persian *letter* (plus the ZWNJ, which joins two parts of one word). Arabic
+# punctuation such as `،` and `؛` lives in the same Unicode block as the letters,
+# so a `\u0600-\u06FF` class would swallow it and `مسیله،` would look like a
+# word that continues after the stem. `[^\W\d_]` is "letter, no digit, no
+# underscore", which is the right test here.
+_PERSIAN_LETTER = r"(?:[^\W\d_]|\u200c)"
+# A repair stem may only be followed by an inflection or a compound head that
+# keeps the same word. Without this, prefix matching invents damage: `مومن` is a
+# prefix of `مومنتوم` ("momentum"), so a bare prefix rule would "repair" every
+# mention of momentum, and `مامور` is a prefix of `مامورو`. The list is drawn
+# from the continuations the damaged corpora actually carry; single-letter
+# clitics are deliberately absent (`ت` and `م` would let `مومنتوم` through).
+_HAMZA_CONTINUATIONS: tuple[str, ...] = (
+    # plural / possessive / comparative clitics
+    "ها",
+    "های",
+    "هایی",
+    "هایم",
+    "هایت",
+    "هایش",
+    "مان",
+    "تان",
+    "شان",
+    "ان",
+    "ات",
+    "اتی",
+    "ی",
+    "ای",
+    "ش",
+    "تر",
+    "تری",
+    "ترین",
+    "ند",
+    "اند",
+    # compound heads these stems actually take
+    "گذار",
+    "گذاری",
+    "گذارترین",
+    "پذیری",
+    "پذیر",
+    "کننده",
+    "کنندگان",
+    "کنندگانی",
+    "کنندگی",
+    "خواهی",
+    "محور",
+    "محوری",
+    "دار",
+    "نگر",
+    "نگری",
+    "سازی",
+    "ساز",
+    "بودگی",
+    "بودن",
+    "نشده",
+    "آگاهی",
+    "جمهور",
+    "جمهوری",
+    "شده",
+    "مند",
+    "مندی",
+    "آور",
+    "دهنده",
+)
+_HAMZA_CONTINUATION_RE = (
+    "(?:"
+    + "|".join(re.escape(token) for token in sorted(_HAMZA_CONTINUATIONS, key=len, reverse=True))
+    + ")"
+)
+
+
+def _hamza_repair_pattern(repairs: tuple[tuple[str, str], ...]) -> re.Pattern[str]:
+    """One left-to-right alternation over the repair stems, longest first.
+
+    Longest first matters: `مسیولیت` must win over `مسیول`, otherwise the short
+    stem would match and leave `یت` behind as a separate word. A stem matches
+    only at a word start and only when what follows is the end of the word or a
+    known continuation, which is what keeps `مومنتوم` out.
+    """
+    stems = "|".join(
+        re.escape(wrong) for wrong, _ in sorted(repairs, key=lambda item: -len(item[0]))
+    )
+    return re.compile(
+        rf"(?<!{_PERSIAN_LETTER})(?:{stems})"
+        rf"(?=\u200c?{_HAMZA_CONTINUATION_RE}|(?!{_PERSIAN_LETTER}))"
+    )
+
+
+_HAMZA_REPAIR_PATTERN = _hamza_repair_pattern(PERSIAN_HAMZA_REPAIRS)
+_HAMZA_REPAIR_PATTERN_OPTIONAL = _hamza_repair_pattern(
+    PERSIAN_HAMZA_REPAIRS + PERSIAN_HAMZA_REPAIRS_OPTIONAL
+)
+
+
+def _hamza_repair_table(include_optional: bool) -> dict[str, str]:
+    table = dict(PERSIAN_HAMZA_REPAIRS)
+    if include_optional:
+        table.update(PERSIAN_HAMZA_REPAIRS_OPTIONAL)
+    return table
+
+
+def find_persian_hamza_omissions(
+    text: str, include_optional: bool = True
+) -> list[tuple[str, str, str]]:
+    """Every seatless Persian spelling in `text`, as `(word, wrong, right)`.
+
+    The single matcher both callers share: `repair_persian_hamza` rewrites these
+    occurrences, and the quality audit reports them. Matching is on the word
+    prefix with a left boundary that excludes Persian letters *and* the
+    zero-width non-joiner, so `تک‌جزیی` is one word and its `جزیی` tail is not a
+    standalone form. Longest stem first means `مسیولیت` wins over `مسیول`.
+    """
+    if not text:
+        return []
+    pattern = _HAMZA_REPAIR_PATTERN_OPTIONAL if include_optional else _HAMZA_REPAIR_PATTERN
+    table = _hamza_repair_table(include_optional)
+    suffix_re = re.compile(rf"{_PERSIAN_LETTER}*")
+    found: list[tuple[str, str, str]] = []
+    for match in pattern.finditer(text):
+        wrong = match.group(0)
+        suffix = suffix_re.match(text, match.end()).group(0)
+        found.append((wrong + suffix, wrong, table[wrong]))
+    return found
+
+
+def repair_persian_hamza(
+    text: str, include_optional: bool = False
+) -> tuple[str, list[tuple[str, str]]]:
+    """Restore hamza seats that the old `PERSIAN_CHAR_MAP` folded away.
+
+    Matching is on the word prefix, so inflections come along with the stem:
+    `مسیولیت‌ها` and `تاثیرگذار` are repaired by their `مسیولیت` / `تاثیر`
+    entries. Only a seatless spelling is ever rewritten; a correctly spelled
+    `مسئله` cannot match.
+
+    Returns the repaired text plus one `(wrong, right)` pair per replacement, in
+    text order, so a caller can report exactly what it changed.
+    """
+    if not text:
+        return text, []
+    pattern = (
+        _HAMZA_REPAIR_PATTERN_OPTIONAL if include_optional else _HAMZA_REPAIR_PATTERN
+    )
+    table = _hamza_repair_table(include_optional)
+    applied: list[tuple[str, str]] = []
+
+    def replace(match: re.Match[str]) -> str:
+        wrong = match.group(0)
+        right = table[wrong]
+        applied.append((wrong, right))
+        return right
+
+    return pattern.sub(replace, text), applied
+
+
 def _pair_literals(text: str, *, include_urls: bool) -> Iterator[re.Match[str]]:
     # Scan URLs only between equations: '$' can occur in both kinds of literal.
     end = 0
@@ -444,7 +884,12 @@ def _pair_literals(text: str, *, include_urls: bool) -> Iterator[re.Match[str]]:
 
 
 def _normalize_pair_parts(text: str, cfg: dict, literals: Iterable[re.Match[str]]) -> list[str]:
-    """Return alternating normalized prose gaps and verbatim literals."""
+    """Return alternating normalized prose gaps and verbatim literals.
+
+    Reflow happens per prose gap, never across a literal: a math span or a URL
+    is copied byte-for-byte, and a multi-line equation must stay byte-identical
+    or `math_metadata` rejects the row as a changed span.
+    """
     parts: list[str] = []
     end = 0
     left = ""
@@ -453,7 +898,8 @@ def _normalize_pair_parts(text: str, cfg: dict, literals: Iterable[re.Match[str]
         # Mark the edges next to literals as nonblank during whitespace
         # normalization, so a space or newline next to TeX isn't trimmed away.
         gap = normalize_text(left + text[end:literal.start()] + "|", cfg)
-        parts.extend((url_boundary + gap[len(left):-1], literal.group()))
+        prose = reflow_line_breaks(gap[len(left):-1], cfg)
+        parts.extend((url_boundary + prose, literal.group()))
         end = literal.end()
         left = "|"
         url_boundary = ""
@@ -463,7 +909,7 @@ def _normalize_pair_parts(text: str, cfg: dict, literals: Iterable[re.Match[str]
             url_boundary = text[end]
             end += 1
     tail = normalize_text(left + text[end:], cfg)
-    parts.append(url_boundary + tail[len(left):])
+    parts.append(url_boundary + reflow_line_breaks(tail[len(left):], cfg))
     return parts
 
 
@@ -624,7 +1070,7 @@ def _url_literal_hides_excess_han(literal: str, cfg: dict) -> bool:
     return len(HAN_RE.findall(literal)) > max_span
 
 
-def canonicalize_row(row, cfg):
+def canonicalize_row(row, cfg, repeated_lines=frozenset()):
     row_id = (row.get("id") or "").strip()
     raw_en = row.get("en", "") or ""
     raw_fa = row.get("fa", "") or ""
@@ -640,6 +1086,9 @@ def canonicalize_row(row, cfg):
         "id": row_id, "en": "".join(en_parts), "fa": "".join(fa_parts),
         "domain": domain, "c0_count": c0_count,
     }
+    # Page furniture is measured on the assembled source field: a masthead line
+    # only counts once the reflow has decided where the lines are.
+    result["_furniture"] = furniture_stats(result["en"], repeated_lines)
     raw_math = math_metadata(raw_en, raw_fa)
     result.update(raw_math)
     if is_zh and HAN_RE.search(result["fa"]):
@@ -732,7 +1181,11 @@ def reject_artifacts(row, cfg):
     if cfg_get(cfg, "filters.artifact_filter.reject_table_like", True):
         lines = [line for line in en_text.splitlines() if line.strip()]
         if lines:
-            table_lines = sum(1 for line in lines if TABLE_SEPARATORS_RE.search(line))
+            table_lines = sum(
+                1
+                for line in lines
+                if TABLE_SEPARATORS_RE.search(TABLE_MATH_BARS_RE.sub(" ", line))
+            )
             if table_lines / len(lines) > 0.50:
                 return "table_like"
 
@@ -1462,6 +1915,321 @@ def _zh_target_has_residual_han(row, cfg):
     return False
 
 
+def furniture_key(line):
+    """Key that is identical for the raw export and the canonical row.
+
+    The repetition index is built from the raw export, the check runs on the
+    normalized field, so both sides must fold the same way or "the same line"
+    means two different things.
+    """
+    return normalize_for_hash(line)
+
+
+def furniture_line_kind(line, repeated=frozenset(), edge=False):
+    """Why this line is page furniture rather than content; None when it is content.
+
+    `edge` marks the first and last content line of the field. A bare number
+    only counts there: in the middle of a chunk it is a table or equation
+    value, which is a different defect (issue 8). A rule line counts anywhere,
+    because it is a page break wherever it falls.
+    """
+    text = (line or "").strip()
+    if not text:
+        return None
+    if FURNITURE_RULE_RE.match(text):
+        return "page"
+    if edge and (FURNITURE_PAGE_RE.match(text) or FURNITURE_FOOTER_RE.match(text)):
+        return "page"
+    if furniture_key(text) in repeated:
+        return "repeated"
+    if FURNITURE_AUTHOR_START_RE.match(text):
+        return "author"
+    # A contact line is furniture only while it *is* the contact line; a
+    # sentence that happens to quote an address is longer.
+    if FURNITURE_CONTACT_RE.search(text) and len(text) <= 100:
+        return "author"
+    if (
+        FURNITURE_POSTAL_RE.search(text)
+        and FURNITURE_AFFILIATION_RE.search(text)
+        and len(text) <= 80
+    ):
+        return "author"
+    # `本文第 3 期试验…。` is prose that mentions a volume, so a line ending a
+    # sentence is never metadata.
+    if (
+        FURNITURE_METADATA_RE.search(text)
+        and len(text) <= 120
+        and not text.endswith(("。", "！", "？"))
+    ):
+        return "metadata"
+    if (
+        FURNITURE_AFFILIATION_RE.search(text)
+        and len(text) <= 40
+        and not text.endswith("。")
+    ):
+        return "author"
+    return None
+
+
+def furniture_stats(text, repeated=frozenset()):
+    """How much of one field is page furniture, and what kind."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    total = sum(len(line) for line in lines)
+    if not total:
+        return {
+            "share": 0.0,
+            "furniture_chars": 0,
+            "content_chars": 0,
+            "content_lines": [],
+            "longest_content_line": 0,
+            "content_opens_a_sentence": False,
+            "kinds": {},
+            "examples": [],
+        }
+    kinds = Counter()
+    furniture_chars = 0
+    content_lines = []
+    examples = []
+    last = len(lines) - 1
+    for index, line in enumerate(lines):
+        kind = furniture_line_kind(line, repeated, edge=index in (0, last))
+        if kind is None:
+            content_lines.append(line)
+            continue
+        furniture_chars += len(line)
+        kinds[kind] += 1
+        if len(examples) < 3:
+            examples.append(f"{kind}: {line[:100]}")
+    return {
+        "share": furniture_chars / total,
+        "furniture_chars": furniture_chars,
+        "content_chars": total - furniture_chars,
+        "content_lines": content_lines,
+        "longest_content_line": max((len(line) for line in content_lines), default=0),
+        # A full stop is what separates prose from a label, a name or a title.
+        "content_opens_a_sentence": any(
+            line.endswith(("。", "！", "？", "؛")) for line in content_lines
+        ),
+        "kinds": dict(kinds),
+        "examples": examples,
+    }
+
+
+def build_repetition_index(input_path, cfg):
+    """Per document, the lines that repeat across its chunks.
+
+    A running head appears in most chunks of a document; a content line almost
+    never does, because the row-level dedup would already have removed it. Read
+    once from the raw export before the cleaning loop, keyed exactly the way
+    `furniture_stats` will key the canonical row.
+    """
+    if not is_enabled(cfg, "filters.furniture_dominated"):
+        return {}
+    min_share = float(
+        cfg_get(cfg, "filters.furniture_dominated.min_repeat_share", 0.10)
+    )
+    max_chars = int(cfg_get(cfg, "filters.furniture_dominated.header_max_chars", 80))
+    chunks = Counter()
+    line_counts = defaultdict(Counter)
+    with open(input_path, "r", newline="", encoding="utf-8-sig") as src:
+        reader = csv.DictReader(src)
+        mapping = normalize_fieldnames(reader.fieldnames)
+        en_col = mapping.get("en")
+        id_col = mapping.get("id")
+        if not en_col or not id_col:
+            return {}
+        for row in reader:
+            doc_key, _, _ = str(row.get(id_col) or "").partition(":")
+            chunks[doc_key] += 1
+            seen = set()
+            for line in (row.get(en_col) or "").splitlines():
+                text = line.strip()
+                if len(text) < 2 or len(text) > max_chars:
+                    continue
+                if text[-1] in "。！？!?." and len(text) > 30:
+                    continue
+                if not (re.search(r"[\dA-Za-z]", text) or len(text) >= 12):
+                    continue
+                if FURNITURE_HEADING_RE.match(text):
+                    continue
+                key = furniture_key(text)
+                if key in seen:
+                    continue
+                seen.add(key)
+                line_counts[doc_key][key] += 1
+    index = {}
+    for doc_key, counts in line_counts.items():
+        # A header appears in several chunks but need not reach all of them; its
+        # line may also land at a chunk tail. Two chunks is the floor.
+        chunk_count = chunks[doc_key]
+        floor = 2 if chunk_count < 5 else max(2, int(chunk_count * min_share))
+        repeated = frozenset(key for key, count in counts.items() if count >= floor)
+        if repeated:
+            index[doc_key] = repeated
+    return index
+
+
+def reject_furniture_dominated(row, cfg):
+    """Reject a chunk that is page furniture with nothing else left.
+
+    Measured against a judged sample, a bare share threshold is wrong: a title
+    page is mostly masthead, but the title and the author names are content and
+    the pair is worth keeping. What is dropped is a chunk whose remaining lines
+    are all fragments — a name, a label, a table cell — i.e. no line long
+    enough to be a title and no line that ends a sentence.
+    """
+    if not is_enabled(cfg, "filters.furniture_dominated"):
+        return None
+    stats = row.get("_furniture")
+    if not stats:
+        return None
+    if stats["share"] < float(
+        cfg_get(cfg, "filters.furniture_dominated.max_share", 0.5)
+    ):
+        return None
+    if stats["content_chars"] > int(
+        cfg_get(cfg, "filters.furniture_dominated.max_content_chars", 600)
+    ):
+        return None
+    if stats["content_opens_a_sentence"]:
+        return None
+    if stats["longest_content_line"] > int(
+        cfg_get(cfg, "filters.furniture_dominated.max_content_line_chars", 20)
+    ):
+        return None
+    return "furniture_dominated"
+
+
+# --- caption records and fragments (issues 9 and 10) -----------------------
+# A caption opens with its number: 图4, 表 2, Fig. 3, Table 1. The `表` marker is
+# not in the audit's broader figure detector, which reports `表` mentions inside
+# prose; this rule is only about a chunk that is nothing else.
+CAPTION_LINE_RE = re.compile(
+    r"^\s*(?:图|圖|図|表|Fig(?:ure)?\.?|Table|Tab\.?)\s*[\d０-９]+", re.IGNORECASE
+)
+# The same sentence-end set the audit's two narrow detectors use; a caption or
+# a fragment that ends a Chinese sentence is prose, not a fragment.
+SOURCE_SENTENCE_END = ("。", "！", "？")
+
+
+def source_lines(text):
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+def reject_caption_only(row, cfg):
+    """The whole source is figure/table captions and nothing else.
+
+    Issue 9's flags are mostly a caption line inside a body chunk; cutting that
+    line out would leave a Persian sentence without its source, so only a chunk
+    that is caption and nothing else is rejected.
+    """
+    if not is_enabled(cfg, "filters.caption_only"):
+        return None
+    lines = source_lines(row.get("en"))
+    if not lines or not all(CAPTION_LINE_RE.match(line) for line in lines):
+        return None
+    if sum(len(line) for line in lines) > int(
+        cfg_get(cfg, "filters.caption_only.max_chars", 160)
+    ):
+        return None
+    if any(line.endswith(SOURCE_SENTENCE_END) for line in lines):
+        return None
+    return "caption_only"
+
+
+def reject_short_pair(row, cfg):
+    """The source is too thin to teach anything, measured in characters.
+
+    Issue 10's word floor never fires on Chinese, where a whole clause is one
+    whitespace token. A judged sample put the line at ten characters: below it
+    every sampled row was a label, a unit, a table header or a name, and at ten
+    and above the rows were phrases and clauses worth keeping.
+    """
+    if not is_enabled(cfg, "filters.short_pair"):
+        return None
+    text = row.get("en") or ""
+    compact = re.sub(r"\s+", "", text)
+    if len(compact) >= int(cfg_get(cfg, "filters.short_pair.min_source_chars", 10)):
+        return None
+    if any(
+        line.endswith(SOURCE_SENTENCE_END) for line in source_lines(text)
+    ):
+        return None
+    return "short_pair"
+
+
+# --- flattened tables (issue 8) --------------------------------------------
+# Mirrors `scripts/audit_translation_quality.py`: the rule that ships must be
+# the rule that was judged. A pipe/tab table that kept its columns is fine; a
+# grid inside a chunk that also has a sentence is fine. Only a source with no
+# prose line at all is dropped.
+TABLE_ONLY_CAPTION_RE = re.compile(
+    r"(?:^|[\s。；;])"
+    r"(?:图|圖|図|Fig(?:ure)?\.?|Table|Tab\.)\s*\d+(?:[.\-–]\d+)?",
+    re.IGNORECASE,
+)
+TABLE_ONLY_SECTION_RE = re.compile(r"^\s*\d+(?:\.\d+)+\s*[\u3400-\u9fff]")
+TABLE_ONLY_SUBFIGURE_RE = re.compile(r"^\s*\([a-z]\)\s*\S")
+TABLE_ONLY_ARROW_RE = re.compile(r"[→←]|->|<-")
+TABLE_ONLY_CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]{8,}")
+TABLE_ONLY_INNER_PUNCT_RE = re.compile(r"[，,、；;：:！？。]")
+# Same set as the audit's `TERMINAL_PUNCT`, so a line that ends a sentence is
+# never counted as a cell.
+TABLE_ONLY_TERMINAL_PUNCT = "。！？!?.;；:：…”\"'»›」』）)】》〉、,，"
+
+
+def _table_only_prose_line(line):
+    """True when a source line is prose, a caption or a heading.
+
+    The measured false positives were 10-37 char sentence fragments, figure
+    captions, numbered headings, subfigure labels and path-diagram labels, none
+    of which ended in terminal punctuation.
+    """
+    if (
+        TABLE_ONLY_CAPTION_RE.match(line)
+        or TABLE_ONLY_SECTION_RE.match(line)
+        or TABLE_ONLY_SUBFIGURE_RE.match(line)
+        or TABLE_ONLY_ARROW_RE.search(line)
+    ):
+        return True
+    if not TABLE_ONLY_CJK_RUN_RE.search(line):
+        return len(line) > 40
+    return len(line) >= 12 or bool(TABLE_ONLY_INNER_PUNCT_RE.search(line))
+
+
+def reject_table_only(row, cfg):
+    """The source is a flattened table and nothing else.
+
+    A table cell becomes its own tiny line after the PDF is flattened; a chunk
+    of only such lines teaches no translation. The cell test is the audit's:
+    at most 16 chars, at least 0.35 digits, not a caption, not sentence-final.
+    """
+    if not is_enabled(cfg, "filters.table_only"):
+        return None
+    lines = source_lines(row.get("en"))
+    if len(lines) < 3:
+        return None
+    if any(_table_only_prose_line(line) for line in lines):
+        return None
+    cells = [
+        line
+        for line in lines
+        if len(line) <= 16
+        and digit_ratio(line) >= 0.35
+        and not TABLE_ONLY_CAPTION_RE.match(line)
+        and not line.endswith(TABLE_ONLY_TERMINAL_PUNCT)
+    ]
+    floor = int(cfg_get(cfg, "filters.table_only.min_cell_lines", 5))
+    share_floor = float(cfg_get(cfg, "filters.table_only.min_cell_share", 0.55))
+    if len(cells) < floor or len(cells) / len(lines) < share_floor:
+        return None
+    if any(
+        len(line) > 40 or line.endswith(("。", "！", "？", "；")) for line in lines
+    ):
+        return None
+    return "table_only"
+
+
 def reject_language(row, cfg):
     if not is_enabled(cfg, "filters.language_validation"):
         return None
@@ -1706,7 +2474,13 @@ def reject_pair_consistency(row, cfg):
 FILTERS = (
     reject_required,
     reject_artifacts,
+    # After `reject_references`: a reference list that happens to be wrapped in
+    # masthead lines is better reported by the more specific rule.
     reject_references,
+    reject_furniture_dominated,
+    reject_caption_only,
+    reject_short_pair,
+    reject_table_only,
     reject_language,
     reject_foreign_language,
     reject_length,
@@ -1894,6 +2668,8 @@ def preprocess(input_path, cfg):
         "normalized_pairs": set(),
     }
 
+    repetition_index = build_repetition_index(input_path, cfg)
+
     progress_enabled = is_enabled(cfg, "logging.progress")
     progress = make_progress(cfg) if progress_enabled else None
 
@@ -1933,7 +2709,10 @@ def preprocess(input_path, cfg):
                         canonical: raw_row.get(source, "")
                         for canonical, source in mapping.items()
                     }
-                    row = canonicalize_row(projected, cfg)
+                    doc_key, _, _ = str(projected.get("id") or "").partition(":")
+                    row = canonicalize_row(
+                        projected, cfg, repetition_index.get(doc_key, frozenset())
+                    )
 
                     reason = None
                     for filter_fn in FILTERS:

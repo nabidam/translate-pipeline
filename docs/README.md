@@ -51,6 +51,21 @@ Code review and readiness reports are historical snapshots. Their findings may
 have been addressed by later changes; check the current source and git history
 before treating a finding as still applicable.
 
+- [Data quality review, `zh_papers` cleaned translations (Dec 16, 2026)](QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md):
+  the 13 reported dataset defects with per-issue counts over the 26,428-row
+  export, their root causes (including `PERSIAN_CHAR_MAP` for the lost Persian
+  hamza), why each one survives the gate and approval stages, the measured
+  false-positive rate of every detector, and the regenerations of the served
+  file that followed (hamza map, paragraph reflow, and the page-furniture,
+  caption, thin-source and table-only drops), plus the source-side rules that
+  were measured and deliberately not shipped.
+  Tooling:
+  [`scripts/audit_translation_quality.py`](../scripts/audit_translation_quality.py)
+  reproduces the counts and can run an LLM judge over candidate rows;
+  [`scripts/measure_detector_precision.py`](../scripts/measure_detector_precision.py)
+  samples each detector's flags and reports precision with confidence intervals;
+  [`scripts/repair_persian_hamza.py`](../scripts/repair_persian_hamza.py) plans a
+  hamza repair for a file whose raw source is gone.
 - [French support review, round 2 (Dec 11, 2026)](CODE_REVIEW_FRENCH_SUPPORT_2026-12-11_ROUND_2.md):
   PASS — all Round-1 findings verified fixed, no blocking finding.
 - [French support review (Dec 11, 2026)](CODE_REVIEW_FRENCH_SUPPORT_2026-12-11.md):
