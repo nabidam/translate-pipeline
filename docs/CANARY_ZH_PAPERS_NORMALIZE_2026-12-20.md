@@ -116,7 +116,8 @@ pipelines, so it is a separate decision, not part of this phase.
 ## Idempotency and literal invariance on real documents
 
 150 PDFs sampled from the 2841 in the prod corpus (seed 20261220), extracted with
-the `plain` backend and normalized twice each:
+the `plain` backend and normalized twice each, checked with
+`scripts/check_normalize_idempotency.py` (run on the canary instance):
 
 * `normalize(normalize(x)) == normalize(x)` — **150/150**;
 * TeX spans byte-identical — 78 spans in 2 documents, all identical;
