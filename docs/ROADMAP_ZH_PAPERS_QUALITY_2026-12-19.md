@@ -1,0 +1,415 @@
+# Roadmap: zh_papers quality follow-ups
+
+**Date:** 2026-12-19
+**Status:** planning. Nothing here is implemented yet.
+**Audience:** the agents who will write the plans and the tasks.
+**Inputs (read these first):**
+
+- `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` — the 13 findings and their measured detector precision
+- `docs/EXPERIMENT_OCR_VS_DIGITAL_2026-12-19.md` — 3-document arm comparison
+- `docs/EXPERIMENT_OCR_VS_DIGITAL_30DOCS_2026-12-19.md` — 30-document arm comparison
+
+## 0. Recommended order
+
+| # | Phase | Task it serves | Size |
+|---|---|---|---|
+| 0 | Merge the baseline, freeze the measurement, inventory instances | task 3 (merge) | S |
+| 1 | Normalization at ingestion | task 2 prerequisite, task 3 cleaner | M |
+| 2 | Narrow `source_gate` rules | task 1 | L |
+| 3 | OCR `risk` mode in shadow, then a ship/reject decision | task 2 | M |
+| 4 | Instance rollout: cleaners, canary, backfill | task 3 | M |
+| 5 | Close-out: docs, merge, tag | task 3 | S |
+
+**Why this order.**
+
+1. **Merge first.** `feat/zh-papers-quality-audit` is 21 commits ahead of `main`
+   and `main` is 0 commits ahead, so it is a clean fast-forward today. Every
+   phase below touches `preprocess_translations.yaml`, `config.yaml` or
+   `pdf_ingester.py`, which the branch already changes. Branching new work off
+   the unmerged branch turns each phase into a three-way merge later; merging
+   now costs one command.
+2. **Normalization before gate rules.** Every gate rule is measured on chunk
+   text, and chunk text is about to change: reflow joins lines, which changes
+   chunk boundaries and therefore every row rate the gate produces. Rules tuned
+   before reflow would be tuned to the line-break artifact, not the defect. The
+   audit already shows this trap — `intra_word_linebreak` scores 0.44 and
+   `truncated_sentence` 0.60 as "detectors", and both are reformatting problems.
+3. **Gate before the OCR mode.** The 30-document run says OCR only wins on raw
+   text: after the same cleaner, OCR is lower on 18/30 documents (p = 0.36) and
+   the difference reverses once the reporting-only `too_long_multi_topic`
+   detector is excluded. Normalization plus gate rules may remove the need for
+   an OCR mode entirely. Shipping the OCR mode first risks paying ~11.5 s/page
+   for a benefit the cleaner erases.
+4. **Instance rollout last**, because it is the only irreversible step and it
+   needs the outputs of 1–3 to decide what to apply where.
+
+A single big-bang merge at the end (all of 0–3 at once) is the alternative. It
+is worse: 21 + three feature commits is a review surface nobody will review
+properly, and it makes a rollback ambiguous.
+
+## 1. The constraint that shapes every phase: the 13 issues do not live in one stage
+
+"Add narrow rules to `source_gate` to prevent the 13 issues" cannot be done
+literally. The 13 findings span four stages, and the audit's own precision
+measurement says three of them must not become filters at all. Phase 2 is
+therefore scoped to the subset that a source-side, chunk-local gate can actually
+prevent.
+
+| Issue | Measured detector precision | Can `source_gate` prevent it? | Where it belongs |
+|---|---|---|---|
+| `publication_metadata` | 1.00 | Yes, chunk-local (masthead, ISSN, volume, date, DOI block) | **Phase 2** |
+| `author_info` | 0.96 | Yes, chunk-local (affiliation block, emails); `affiliation_like` already exists | **Phase 2** |
+| `running_header_footer` | 0.94 | Only with document context (a line repeats across chunks); `source_gate_reason` is a pure per-chunk function | **Phase 1** (repeated-line detection at ingestion), Phase 2 may add a chunk-only veto |
+| `too_short` | 0.74 | Yes, but only the narrow shape: `short_pair` at ≥10 source chars measured 1.00 | **Phase 2** (move the existing export rule to the gate) |
+| `figure_table_caption` | 0.36 broad | Only the narrow shape: caption-and-nothing-else measured 1.00 | **Phase 2** (move `caption_only` to the gate) |
+| `broken_table` | 0.46 broad | Only the narrow shape: `table_only` measured 1.00 (11/11) | **Phase 2** (move `table_only` to the gate) |
+| `reference_list` | 0.33 | Not on this evidence. The gate's `reject_references` is a different, density-based rule; it must be measured on its own flags, not on the detector's | **Phase 2**, measurement only |
+| `truncated_sentence` | 0.60 | No. Dropping mid-sentence chunks deletes content | **Phase 1** (sentence-aware splitting after reflow) |
+| `intra_word_linebreak` | 0.44 | No | **Phase 1** (reflow) |
+| `too_long_multi_topic` | 0.10 | No, and it must not be filtered | nothing; Phase 1 reduces it indirectly |
+| `wrong_source_language` | 0.04 | No — it is mostly a foreign masthead inside Chinese prose, which is issue 4 | **Phase 1** (furniture), not a filter |
+| `ocr_corruption` | 0.38, no narrow band | Not for digital text. OCR text is already covered by `ocr_quality_gate` | nothing new; reporting-only |
+| `persian_hamza_omission` | 0 after the fix | No: target side | already fixed at export |
+
+Consequences for the plan writers:
+
+- Phase 2 delivers **at most six** rules, not thirteen. Write that down in the
+  task descriptions so nobody "completes" the list by shipping the 0.10 and 0.04
+  detectors.
+- Two of the thirteen (`intra_word_linebreak`, `truncated_sentence`) are fixed by
+  text handling, and one (`running_header_footer`) by document context. They are
+  the bulk of the raw exposure (0.961 and 0.534 on the 30-doc sample), so Phase 1
+  is where the measurable win is.
+- The narrow ids already shipped at export (`furniture_dominated`,
+  `caption_only`, `short_pair`, `table_only`) move *earlier* in Phase 2. Same
+  predicates, new call site, so the judged samples transfer — but they must be
+  re-measured on chunk text, because a chunk is not a row.
+
+## 2. Phase 0 — Merge the baseline, freeze the measurement, inventory instances
+
+**Goal.** One `main` that contains the audit, the fixes, and both experiment
+reports; a documented measurement interface; a read-only inventory of every
+instance the rollout will touch.
+
+**Work.**
+
+1. `git switch main && git merge --ff-only feat/zh-papers-quality-audit && git push`.
+   If the fast-forward is refused, stop and report — it means `main` moved.
+2. Run the suite the way the audit did:
+   `.venv-local/bin/python -m pytest -q --ignore=tests/test_catalog_export.py`
+   (that file has pre-existing duckdb failures; do not fix them here).
+3. Freeze the reference numbers in the roadmap:
+   - 30-doc digital clean exposure **1.095**, OCR **0.985**;
+   - 30-doc raw digital **3.608**, OCR **2.528**;
+   - served zh_papers file: 24,044 rows, sha `6b333b7c…ded4`.
+   These are the "before" column of every later phase.
+4. Document the two measurement commands as the only accepted interface:
+   - arm comparison: `scripts/audit_ocr_vs_digital_issues.py --run-dir … --per-doc`
+   - served-file audit: `scripts/audit_translation_quality.py …` (same flags as
+     `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` §2)
+5. **Inventory instances, read-only.** For each instance directory under
+   `/mnt/g/Translator/projects/abaspour_test/*_pipeline`: source language, whether
+   `source.ocr` is enabled and in which mode, whether it has its own
+   `preprocess_translations.yaml`/`config.yaml` (a repo change does not reach a
+   copied config), served CSV path, row count, sha, document count, newest
+   backup. Deliverable: `docs/INSTANCES_2026-12-19.md`.
+   This is a real gotcha for task 3: apply == copy the config *and* the code to
+   the instance, then regenerate; a repo-only change is a no-op on a running
+   instance.
+
+**Acceptance.** `main` contains `b3725f0`'s tree; suite green modulo the known
+file; inventory committed; reference numbers recorded.
+
+**Rollback.** None needed (merge only). Tag `zh-quality-baseline` on the merge
+commit so later phases can diff against it.
+
+**Handoff.** The merge SHA, the inventory doc, the frozen numbers.
+
+## 3. Phase 1 — Normalization at ingestion
+
+**Goal.** The text the chunker, gate and translator see is the text the served
+CSV gets today. Today it is not: `canonicalize_row` reflows at **export** time
+(`preprocess_translations.py:1073`), long after chunking, gating and translation.
+So the splitter cuts 4,000-character chunks out of line-wrapped text, the gate
+judges line-wrapped text, and the translator translates line-wrapped text. The
+cleaner fixes the artefact only after all of that has happened.
+
+This is the largest measured lever: the same cleaner takes digital's 13-issue
+exposure from 3.608 to 1.095 (−70%).
+
+**Depends on.** Phase 0.
+
+**Work.**
+
+1. Add a reusable document normalizer in `preprocess_translations.py`, e.g.
+   `normalize_document_text(text, cfg, page_starts=None) -> NormalizedText`
+   (text, metrics, repeated-headers list), composed of the existing
+   `reflow_line_breaks` (`:682`) and `furniture_stats`/`furniture_line_kind`
+   (`:1974`). Do not write new rules; the point is one implementation.
+2. Add the repeated-line helper so document context is available at ingestion
+   (a header repeats in ≥ `min_repeat_share` of a document's chunks). The audit's
+   `build_doc_contexts` is the reference behaviour; make it a shared helper, not
+   a copy.
+3. Wire it into `pdf_ingester._ingest_one` after the thin-text/OCR decision and
+   before the language check and the split (`pdf_ingester.py:718`
+   `source_document_language_reason`, `:742` the `ocr_used` / markdown /
+   `_split_with_sections` branch), on **both** arms, behind
+   `source.normalize.enabled: false` (default off in the repo; enabled per
+   instance only after the canary).
+4. Keep `canonicalize_row`'s reflow call. Prove idempotency:
+   `normalize(normalize(x)) == normalize(x)` on 100 documents. Double reflow must
+   be a no-op, or export will alter ingestion output again.
+5. Protect literals: every TeX span and URL byte-identical before/after. Reuse
+   `_normalize_pair_parts`' discipline; run the existing `math_metadata` checks.
+6. Re-check cap cuts after reflow. `truncated_sentence` precision is 0.60 as a
+   detector precisely because it measures cut chunks; the fix is the splitter,
+   not a drop. If, on the 30-doc set, fewer than 95% of chunks end at sentence
+   punctuation after normalization, make `_split_paragraph_zh` prefer sentence
+   boundaries before the character cap.
+7. Record per-document metrics to a sidecar log (raw chars, normalized chars,
+   paragraphs/page, chunks, chunks at cap, repeated headers). Phase 3's trigger
+   reads these; do not recompute them later.
+8. Dropping is still not allowed at this stage. Normalization joins and measures.
+   Whole-chunk decisions stay in the gate (Phase 2).
+
+**Acceptance.**
+
+- Re-ingest a 10-document canary (new rel_paths or a scratch DB) and run the
+  13-issue audit on the produced chunks: each issue's exposure is within ±0.05
+  of the harness's cleaned numbers for the same documents.
+- Idempotency test passes; math/URL invariance test passes.
+- Gate pass rate on the canary is not below the 30-doc baseline by more than
+  0.02 (baseline 0.869).
+- No new quarantine reasons; document count unchanged.
+- Unit tests for: heading/list/caption breaks preserved, table blocks preserved,
+  page-boundary handling, double-run idempotency.
+
+**Cost warning for the plan.** Re-ingest changes chunk text, so `source_hash`
+changes and existing translations are **not reused**. Phase 1 therefore ships
+for **new documents only** by default. Backfilling existing documents is a
+Phase 4 decision with an explicit re-translation budget.
+
+**Rollback.** Config flag off + re-ingest is additive for new documents. For a
+canary DB, drop and re-ingest. No schema change.
+
+**Handoff.** The function, the flag, the canary report with the before/after
+table, the idempotency proof.
+
+## 4. Phase 2 — Narrow `source_gate` rules
+
+**Goal.** Reject the chunk-local defects before the translation call, using the
+same predicates the export pass already trusts, and stop paying for translation
+of text that will be dropped later.
+
+**Depends on.** Phase 1 for measurement (rules are measured on normalized text).
+
+**Where the gate runs.** `worker_approver.py:316` calls
+`source_gate_reason(en_text, gate_config, …)` per chunk before approval and
+translation; `pdf_ingester.py:335` uses the same function as a block gate for
+markdown packing. The gate is a **pure function with no document context**
+(`source_gate.py:292`). Keep it that way: anything needing document context
+(repeated headers) belongs to Phase 1.
+
+**Rules to add, one commit each, one measurable change each.**
+
+| Rule | Shape | Prior evidence | Notes |
+|---|---|---|---|
+| `publication_metadata` | masthead block: journal name + ISSN/DOI/volume/date lines dominate the chunk | 1.00 | The safest of the set; still requires its own judged sample on chunk text |
+| `author_info` | affiliation block: ≥2 affiliation keywords or ≥N emails and few prose words | 0.96 | `affiliation_like` already covers part; measure the gap before adding |
+| `caption_only` | already built at export (`filters.caption_only`) | 1.00 narrow | Move the predicate to the gate; no new threshold |
+| `short_pair` | already built (`filters.short_pair.min_source_chars: 10`) | 1.00 narrow | Move to the gate; keep the 10-character floor |
+| `table_only` | already built (`filters.table_only`) | 1.00 (11/11) | Move to the gate; keep the prose veto |
+| `furniture_dominated` | already built (`filters.furniture_dominated`) | 1.00 with `max_content_line_chars: 0` | Only the "no content line at all" band; the share-based bands were rejected |
+| `reference_list` | measurement only, no new rule | 0.33 detector | Sample the gate's actual `reject_references` flags; if precision ≥0.9, leave it alone and record that; if not, report, do not tighten |
+
+Do **not** add rules for `too_long_multi_topic`, `wrong_source_language`,
+`intra_word_linebreak`, `truncated_sentence`, `ocr_corruption`. The first two
+were measured and rejected (0.10, 0.04); the next two are Phase 1 text handling;
+the last has no narrow band.
+
+**Measurement protocol (non-negotiable).**
+
+- 50 judged flags per rule, drawn from the gate's own rejects, round-robin
+  between source-side shapes, fixed seed.
+- Judge with the same harness `scripts/measure_detector_precision.py` uses. Do
+  **not** reuse the detector precision numbers as gate precision: the detector
+  and the gate fire on different objects.
+- Ship only at precision ≥ 0.90 with Wilson lower bound ≥ 0.80.
+- Record every band that was measured and rejected in a "measured and not
+  shipped" section, as `docs/QUALITY_REVIEW…` §13 already does.
+- Whole-row rejection only. `en` and `fa` are wrapped independently; never strip
+  a line from one field.
+- Report the character share each rule removes. A rule that removes more than
+  2% of the corpus needs a second review.
+
+**Acceptance.** Six rules live (or five plus a documented "reference stays as
+is"); each with its own commit and judged sample; 30-doc gate pass rate ≥ 0.85;
+clean exposure on the 30-doc set ≤ 0.85 (from 1.095, measurement to be confirmed
+after Phase 1). A gate that drops a judged translation-ready chunk in ≥5% of its
+drops is not shipped.
+
+**Rollback.** Each rule is its own config block with `enabled`, so rollback is a
+config edit. No data migration.
+
+**Handoff.** A table: rule, config key, flags, precision, CI, chars removed,
+commit.
+
+## 5. Phase 3 — OCR `risk` mode, shadow first, and a real decision gate
+
+**Goal.** Add the second ingestion mode without assuming it is worth shipping.
+The 30-document result is the design constraint: OCR wins on raw text by a wide
+margin and stops winning after the cleaner, so a per-document trigger is only
+justified if it finds documents where **cleaned digital** still fails.
+
+**Depends on.** Phase 1 (the trigger needs normalized structure metrics) and
+Phase 2 (better to compare a gated digital arm than a pre-gate one).
+
+**Current behaviour, for reference.** `source.ocr.enabled` is consulted only when
+the text layer is thin (`min_chars_per_page`, `pdf_ingester.py:667`). That is
+implicitly `mode: thin_text`. `OcrError` on a thin document quarantines it,
+because there is no digital text to fall back to.
+
+**Work.**
+
+1. Config schema (defaults preserve today's behaviour):
+   ```yaml
+   source:
+     ocr:
+       enabled: true
+       mode: thin_text        # off | thin_text | risk | all
+       shadow: true           # risk: run OCR, record both arms, keep digital
+       risk:
+         max_paragraphs_per_page: 1.0
+         max_single_char_line_share: 0.15
+         chunks_at_cap_share: 0.0
+       max_candidates_per_run: 50
+   ```
+2. Compute the trigger on **normalized digital** text (Phase 1 metrics), before
+   chunking. Document-level selection only; never mix arms inside a document.
+3. `shadow: true` must not change the corpus: run OCR, store both arms, keep
+   digital, write a comparison record.
+4. Fallback semantics differ by mode. `thin_text` keeps today's fail-closed
+   quarantine. `risk` must fall back to digital on OCR failure or a failed
+   quality gate — a document that has usable digital text must never be
+   quarantined because the OCR service is down.
+5. Reuse the sha256 OCR cache and `ocr_quality_gate` as they are. If the gate
+   rejects the OCR arm on a candidate, that is a vote for digital, not a
+   quarantine.
+
+**Shadow evaluation, 100 documents** sampled across the trigger range (not 30;
+selection needs a range, not a mean):
+
+- paired cleaned exposure, digital vs OCR, per document;
+- gate pass, judge sample of 20 chunks per arm;
+- OCR time and gate time per document.
+
+**Decision gate — the plan must allow "do not ship".**
+
+Ship `mode: risk` only if, at a threshold that selects **≤15%** of the corpus:
+
+- precision of "OCR is better by >0.2 exposure" is ≥ 0.70, and
+- the documents with the worst cleaned digital exposure are selected (recall
+  ≥ 0.80 on the top decile), and
+- the added OCR time stays within the agreed budget.
+
+If no band separates, keep `thin_text` as the default, ship the shadow
+instrument, and record the negative result. That outcome is consistent with the
+30-document evidence and is not a failure.
+
+**Acceptance.** Shadow mode merges with the flag off; the evaluation report
+exists whether or not `risk` ships; `mode: risk` has tests for selection,
+fallback-to-digital, cache reuse, and the quality-gate-rejects case.
+
+**Rollback.** `mode: thin_text` + `shadow: false`. No data migration.
+
+**Handoff.** The shadow report (`docs/EXPERIMENT_OCR_RISK_MODE_*.md`) and the
+decision, with numbers.
+
+## 6. Phase 4 — Instance rollout
+
+**Goal.** Apply what Phases 1–3 produced, one instance at a time, with a tested
+rollback.
+
+**Depends on.** All of the above, and the Phase 0 inventory.
+
+**Three different "cleaners" — do not conflate them.**
+
+| Cleaner | What it is | Cost to apply | Scope |
+|---|---|---|---|
+| C1 export row cleaner | `canonicalize_row` + `filters.*` (already on `main`) | Cheap: regenerate the served CSV, no re-translation | Every instance |
+| C2 ingestion normalizer | Phase 1, `source.normalize.enabled` | Re-ingest + re-translate for existing docs | New documents only, unless a budget is approved |
+| C3 gate rules | Phase 2, `source_gate` config | Applies to pending chunks; existing approved rows are unaffected | New/pending chunks; a corpus-wide re-approval is a separate decision |
+
+**Per-instance procedure (repeat verbatim).**
+
+1. Read the instance's own `config.yaml` and `preprocess_translations.yaml`;
+   confirm they are current (the inventory lists copied configs).
+2. Backup into `backup/<UTC>_pre_<change>/`: database dump, `translate_chunks/`,
+   `translate_batches/`, the served CSV, and both configs. Follow the existing
+   pattern (`backup/2026-12-17T123129Z_pre_table_only/`).
+3. Canary first: a non-primary instance, or a scratch copy of the served file.
+4. C1 dry run: regenerate to a temp path, compare row count, byte size, sha,
+   char totals, and the 13-issue table against the current file. Nothing is
+   swapped until the diff is understood.
+5. Swap C1 (one `cp`), verify the served file's row count and sha, verify the
+   pipeline still reads it.
+6. Enable C2 for new documents. Do not re-ingest the existing corpus in this
+   phase. If a backfill is approved later, it is a separate change with a
+   per-instance translation budget and its own backup.
+7. Enable C3 rules one at a time (they are separate config blocks); watch the
+   reject log for a day.
+8. Run `scripts/check_ingestion_health.py` and the served-file audit; compare to
+   the Phase 0 baseline.
+
+**Rollback drill (do it once, on the canary).** Restore the backup to a scratch
+directory, diff against the live served file, confirm the restore is exact, then
+delete the scratch copy. Record the elapsed time.
+
+**Acceptance.** Canary instance matches the baseline row count; the 13-issue
+table improves on the dimensions each change targets and does not regress by
+more than 0.02 elsewhere; rollback proven; health check green; production
+instance untouched until the canary report is reviewed.
+
+**Handoff.** A per-instance table: backup path, before/after shas, row counts,
+13-issue deltas, config diffs, rollback time.
+
+## 7. Phase 5 — Close-out
+
+- Update `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` with what shipped and what
+  was measured and rejected.
+- Merge each phase's branch to `main` as it finishes (recommended), or merge the
+  final branch with a stacked-PR description if the user prefers one merge.
+- Tag the rollout commit; record the instance state in `docs/INSTANCES_2026-12-19.md`.
+- Write the "what we would do next" list from the shadow-mode negative results.
+
+## 8. Rules that apply to every phase
+
+These come from how the earlier work was reviewed; they are not style
+preferences.
+
+1. **One rule, one attributable change.** No batched drop rules. A reviewer must
+   be able to revert one rule without touching another.
+2. **Measure before shipping.** Every drop rule has a judged sample of its own
+   flags, a precision, a Wilson interval, and a documented rejected band.
+3. **Never line-strip.** `en` and `fa` are wrapped independently; removing a line
+   from one desynchronises the pair. Whole-row (or whole-chunk) rejection only.
+4. **Back up before any write to an instance.** Export DB, chunk cache, batches,
+   served file into a timestamped backup directory inside the instance.
+5. **Byte-identical regeneration.** A cleaner change must reproduce the same
+   output twice; record the sha.
+6. **Do not touch uncommitted user work.** The working tree may carry `config.yaml`,
+   `normal_translator.py`, `tests/test_normal_translator.py` changes that are not
+   part of this roadmap.
+7. **Measure on normalized text** once Phase 1 lands. Any gate number measured
+   before it is obsolete.
+
+## 9. Decisions needed before Phase 1 starts
+
+1. Which instances are in scope for task 3, and which is the canary?
+2. Is there a re-translation budget for backfilling existing documents, or is
+   C2 new-documents-only?
+3. May Phase 3 conclude "do not ship `risk` mode"? (Recommended: yes — the
+   30-document evidence makes that a plausible, honest outcome.)
+4. Judge budget for the Phase 2 samples: 50 per rule × ~6 rules, plus the
+   Phase 3 shadow sample. If the budget is lower, cut the sample size and widen
+   the interval rather than skipping the sample.
