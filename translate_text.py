@@ -259,6 +259,41 @@ def split_markdown_into_chunks(md, max_chars, block_gate=None, source_language=N
     return chunks
 
 
+# A cut inside one sentence can still land on a clause break. Sentence-final
+# marks are included for the case where the segmenter failed and the "sentence"
+# really contains several.
+_CLAUSE_BREAKS = "，,、；;：:。！？.!?"
+
+
+def _slice_at_boundary(text, start, max_chars):
+    """Where to cut an over-long sentence that has no sentence boundary.
+
+    Cutting at ``start + max_chars`` splits words ("... invite them t" / "o an
+    in-person ..."), which costs the translator the phrase. Prefer instead the
+    last clause punctuation close to the cap, then the last space, and only then
+    the hard cap. The floor keeps the cut from producing a very short chunk, so a
+    clause boundary in the first 60% of the window is ignored.
+    """
+    limit = start + max_chars
+    if limit >= len(text):
+        return len(text)
+    floor = start + max(1, int(max_chars * 0.6))
+    clause_cut = space_cut = -1
+    for index, char in enumerate(text[start:limit]):
+        position = start + index
+        if position + 1 < floor:
+            continue
+        if char in _CLAUSE_BREAKS:
+            clause_cut = position + 1  # keep the punctuation on this chunk
+        elif char == " ":
+            space_cut = position + 1  # the next chunk starts at a word
+    if clause_cut > start:
+        return clause_cut
+    if space_cut > start:
+        return space_cut
+    return limit
+
+
 def _split_paragraph(paragraph, max_chars, source_language=None):
     """Split an oversized paragraph on sentence boundaries (pysbd), greedily
     packing whole sentences into chunks up to ``max_chars``. A single sentence
@@ -308,8 +343,13 @@ def _split_paragraph(paragraph, max_chars, source_language=None):
             if current:
                 chunks.append(current)
                 current = ""
-            for i in range(0, len(sentence), max_chars):
-                chunks.append(sentence[i:i + max_chars])
+            offset = 0
+            while offset < len(sentence):
+                cut = _slice_at_boundary(sentence, offset, max_chars)
+                piece = sentence[offset:cut].strip(" \t\r\n")
+                if piece:
+                    chunks.append(piece)
+                offset = cut
             continue
 
         if not current:
@@ -389,8 +429,9 @@ def _split_paragraph_zh(paragraph, max_chars):
             chunks.append(paragraph[start:accepted_end])
             start = accepted_end
         while end - start > max_chars:
-            chunks.append(paragraph[start:start + max_chars])
-            start += max_chars
+            cut = _slice_at_boundary(paragraph, start, max_chars)
+            chunks.append(paragraph[start:cut])
+            start = cut
         accepted_end = end
     if accepted_end > start:
         chunks.append(paragraph[start:accepted_end])
