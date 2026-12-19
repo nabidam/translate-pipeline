@@ -53,6 +53,12 @@ evaluated first.
 | 15 | `non_english_language` | `filters.foreign_language_filter`: `enabled`, `min_words`, `min_confidence`, `languages` | The source is confidently another language. | For at least 5 words, lingua compares the configured languages. Reject non-English at confidence 0.65 or above. English must be in the list. If lingua is unavailable or the list is invalid, this rule is skipped and a warning is logged. |
 | 16 | `repeated_character_run` | `filters.repetition_filter`: `enabled`, `max_repeated_char_run` | A character repeats many times. | Reject a run of the same character at least 8 characters long. |
 | 17 | `ngram_repetition` | `filters.repetition_filter`: `enabled`, `ngram_size`, `min_tokens_for_ngram_check`, `max_ngram_repetition_ratio` | The same phrase repeats too much. | With at least 12 tokens, reject when repeated 4-word sequences exceed 0.35 of all 4-word sequences. |
+| 18 | `furniture_dominated` | `filters.furniture_dominated`: `enabled`, `max_share`, `max_content_chars`, `max_content_line_chars` | The chunk is page furniture with no content line left. | Reject when furniture lines are at least `max_share` of the characters, the remaining content is under `max_content_chars`, it opens no sentence, and no content line is longer than `max_content_line_chars` (0 at the default, so only a chunk with no content line at all). The gate has no document context, so it cannot see a line repeat across chunks; that only makes it stricter than postprocess. |
+| 19 | `caption_only` | `filters.caption_only`: `enabled`, `max_chars` | The chunk is only figure or table captions. | Reject when every line opens with a caption marker (`图4`, `表 2`, `Fig. 3`, `Table 1`), the source is at most `max_chars`, and no line ends a sentence. |
+| 20 | `short_pair` | `filters.short_pair`: `enabled`, `min_source_chars` | The source is too thin to teach a translation. | Reject when the source has fewer than `min_source_chars` non-space characters and no line ends a sentence. Characters, not words: one Chinese clause is one whitespace token. |
+| 21 | `table_only` | `filters.table_only`: `enabled`, `min_cell_lines`, `min_cell_share` | The source is a flattened table and nothing else. | Reject when at most-16-character, digit-heavy lines that are not captions and not sentence-final reach `min_cell_lines` and `min_cell_share`, no line reads as prose, caption, heading, subfigure or path label, and no line is long or sentence-final. |
+| 22 | `publication_metadata` | `filters.publication_metadata`: `enabled`, `max_chars`, `min_metadata_lines`, `min_metadata_share`, `max_content_line_chars` | The chunk is a publication masthead. | Reject when the source is at most `max_chars`, at least `min_metadata_lines` DOI/ISSN/ISBN/copyright/date/volume lines hold at least `min_metadata_share` of the characters, no author or affiliation line is present, and no other line ends a sentence or exceeds `max_content_line_chars` (a title keeps the chunk). |
+| 23 | `author_info` | `filters.author_info`: `enabled`, `max_chars`, `min_author_lines`, `min_author_share` | The chunk is an author block. | Reject when the source is at most `max_chars`, at least `min_author_lines` author lines hold at least `min_author_share` of the characters, and at least one of them is author-specific (a contact, a correspondence or biography marker, or an affiliation carrying a postal code). No sentence veto: Chinese biographies end sentences. |
 
 ## `preprocess_translations.yaml` configuration
 
@@ -91,6 +97,16 @@ missing fields and failure markers; Persian-script signal; language swaps; lengt
 limits; short numeric, punctuation, name, and low-letter cases; duplicate prose
 lines; changed parsed math spans; pair length mismatch; source copied to target;
 and deduplication.
+
+Rules 18–23 are the export cleaner's own predicates, called from the gate as
+well. They run last, so a chunk they reject had already passed every rule above
+— the chunk that used to be approved, translated and dropped after the call was
+paid for. The two stages read the same config block, so one `enabled` switch
+turns a rule off in both places and they cannot disagree about a shape. The
+`furniture_dominated` band is the exception: postprocess also knows which lines
+repeat across the document, the gate is a pure per-chunk function by design, so
+at the gate the rule sees less and can only reject a subset of what export
+rejects.
 
 ## Safe tuning
 
