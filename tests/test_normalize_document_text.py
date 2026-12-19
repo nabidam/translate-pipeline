@@ -57,6 +57,31 @@ def test_double_normalization_is_a_no_op():
     assert normalize(once.text).text == once.text
 
 
+def test_fixpoint_survives_a_literal_created_by_width_folding():
+    # The real document that broke idempotency: a table-like block keeps its
+    # line breaks because most lines are short, and it contains a URL written
+    # with a full-width colon. Folding the colon makes the URL a literal, which
+    # splits the block; the prose prefix is then no longer table-like and gets
+    # joined. One pass is not a fixpoint, so the normalizer has to run to one.
+    prose = [
+        "是在中国国家高新技术研究和发展项目“十一五”",
+        "和“十二五”863 计划及“十三五”国家重点研发",
+        "计划的支持下，经十余年努力研发而生成的多种",
+        "高级陆表特征参数的卫星数据产品。作为首套具",
+        "有中国自主知识产权的全球陆表卫星产品，研发",
+    ]
+    url_line = "局的AVHRR 长期数据记录（LTDR） （https：//ltdr."
+    short = ["12.5", "3.2", "1.1", "4.7", "8.9", "2.3"]
+    text = "\n".join(prose + [url_line] + short)
+
+    once = normalize(text).text
+    assert once == normalize(once).text
+    assert "计划的支持下,经十余年努力研发而生成的多种高级陆表特征参数" in once
+    # The table-like tail keeps its cell-per-line shape.
+    assert "\n12.5\n3.2\n1.1\n4.7\n8.9\n2.3" in once
+    assert "https://ltdr." in once
+
+
 def test_structural_breaks_are_preserved():
     text = (
         "正文第一段足够长,应该被连接成一行\n"

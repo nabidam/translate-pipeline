@@ -947,6 +947,11 @@ def _paragraph_count(text: str) -> int:
     return sum(1 for block in re.split(r"\n\s*\n", text or "") if block.strip())
 
 
+# Two passes are enough in practice (fold, then reflow on the folded literal
+# set); see `_normalize_document_fragment`.
+_NORMALIZE_MAX_PASSES = 4
+
+
 def _normalize_document_fragment(text: str, cfg: dict) -> str:
     """Normalize one page, keeping every TeX span and URL byte-identical.
 
@@ -954,9 +959,26 @@ def _normalize_document_fragment(text: str, cfg: dict) -> str:
     prose gaps are normalized and reflowed, literals are copied verbatim. Using
     it here means ingestion and export agree on what a literal is, and keeps a
     multi-line equation from being joined into prose.
+
+    Run to a fixpoint. `normalize_text` folds widths, so a literal that only
+    exists after folding (a URL written with a full-width colon) is not a
+    boundary on the first pass: the gap around it is reflowed as one block and
+    the page's short-line ratio decides whether the block is a table. Once the
+    fold has happened the URL *is* a boundary, the gap is smaller, and the same
+    block may then be joined. One page in the 150-document sample did exactly
+    that, so `normalize(normalize(x))` was not `normalize(x)`. The loop makes the
+    function return its own fixpoint, which is what the export cleaner needs to
+    stay a no-op. Folding and joining both converge in two passes; the bound is
+    a guard, not the expected path.
     """
-    literals = tuple(_pair_literals(text or "", include_urls=True))
-    return "".join(_normalize_pair_parts(text or "", cfg, literals))
+    previous = text or ""
+    for _ in range(_NORMALIZE_MAX_PASSES):
+        literals = tuple(_pair_literals(previous, include_urls=True))
+        current = "".join(_normalize_pair_parts(previous, cfg, literals))
+        if current == previous:
+            return current
+        previous = current
+    return previous
 
 
 def normalize_document_text(
