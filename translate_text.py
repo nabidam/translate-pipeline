@@ -407,9 +407,17 @@ def _split_paragraph_zh(paragraph, max_chars):
     """
     bounds = _zh_sentence_spans(paragraph)
     if not bounds:
-        return [
-            paragraph[i:i + max_chars] for i in range(0, len(paragraph), max_chars)
-        ]
+        # A Latin-only block can still arrive here (a mixed-language page, or a
+        # pipeline whose `source_language` is `zh`): there are no Chinese
+        # sentence spans to cut on, so fall back to the same clause/word-boundary
+        # slice the other paths use rather than cutting at exactly the cap.
+        pieces: list[str] = []
+        start = 0
+        while start < len(paragraph):
+            cut = _slice_at_boundary(paragraph, start, max_chars)
+            pieces.append(paragraph[start:cut])
+            start = cut
+        return pieces
 
     ends = [end for _start, end in bounds]
     if bounds[-1][1] < len(paragraph):

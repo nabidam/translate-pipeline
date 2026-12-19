@@ -63,3 +63,17 @@ def test_no_boundary_falls_back_to_a_word_break_then_the_cap():
     pieces = tt.split_into_chunks(unbroken, 100, "zh")
     assert "".join(pieces) == unbroken
     assert all(len(piece) <= 100 for piece in pieces)
+
+
+def test_zh_fallback_for_a_latin_block_also_cuts_at_a_word_boundary():
+    # A Latin-only paragraph routed to the Chinese splitter has no `。` spans, so
+    # it used to fall back to a slice at exactly the cap ("... invite them t" /
+    # "o an in-person ..."). It keeps the contiguous-slice guarantee and now cuts
+    # at a space.
+    paragraph = " ".join(["analysis"] * 40)
+    pieces = tt._split_paragraph_zh(paragraph, 100)
+    assert "".join(pieces) == paragraph
+    assert all(len(piece) <= 100 for piece in pieces)
+    # The cut lands on the space, which the contiguous-slice guarantee keeps on
+    # the chunk it belongs to.
+    assert all(piece.rstrip().endswith("analysis") for piece in pieces)
