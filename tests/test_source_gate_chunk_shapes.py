@@ -37,7 +37,7 @@ def hits(text, cfg=None):
 
 
 def test_every_shipped_reason_is_named():
-    for reason in ("caption_only",):
+    for reason in ("caption_only", "short_pair"):
         assert reason in GATE_REASONS, reason
 
 
@@ -59,3 +59,31 @@ def test_keeps_a_caption_next_to_body_text():
         "本文以某地铁车站深基坑工程为背景,分析了围护结构的变形规律。"
     )
     assert "caption_only" not in hits(text)
+
+
+# --------------------------------------------------------------- thin sources
+
+def test_rejects_a_bare_label_or_word():
+    for text in ("帐篷", "内容", "验证性因子分析", "PBS 缓冲液"):
+        assert "short_pair" in hits(text), text
+
+
+def test_rejects_a_table_header_row():
+    assert gate("出席人数\n迟到人数") == "short_pair"
+
+
+def test_keeps_a_row_at_the_character_floor():
+    # Ten characters is where the judged sample stopped agreeing that the row
+    # was a fragment.
+    assert "short_pair" not in hits("教学案例不是标准答案")
+
+
+def test_keeps_a_short_sentence():
+    assert "short_pair" not in hits("他不是好人。")
+
+
+def test_short_pair_floor_comes_from_the_config():
+    cfg = cfg_with({"short_pair": {"min_source_chars": 20}})
+    assert "short_pair" in hits("教学案例不是标准答案", cfg)
+    cfg = cfg_with({"short_pair": {"enabled": False}})
+    assert "short_pair" not in hits("教学案例不是标准答案", cfg)

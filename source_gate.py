@@ -72,6 +72,7 @@ GATE_REASONS = (
     "math_only",
     "extraction_exploded",
     "caption_only",
+    "short_pair",
 )
 
 # TOC / back-of-book index line: dotted leaders to a page number
@@ -548,6 +549,14 @@ def _gate_reasons(en, cfg, *, math_protection_enabled=False, section_reason=None
     # Caption records (issue 9): the whole source is figure/table captions.
     # A caption line inside a body chunk is not this and stays.
     reason = pp.reject_caption_only({"en": en}, cfg)
+    if reason:
+        yield reason
+
+    # Sources too thin to teach a translation (issue 10), measured in
+    # characters rather than words: a whole Chinese clause is one whitespace
+    # token, so the word floor never fires. Ten characters is the judged line;
+    # a line that ends a sentence is prose and stays.
+    reason = pp.reject_short_pair({"en": en}, cfg)
     if reason:
         yield reason
 
