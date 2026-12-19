@@ -36,6 +36,18 @@ operations topics.
   from Russian-language PDF ingestion.
 - [Russian E2E canary evaluation](RUSSIAN_E2E_CANARY_EVALUATION.md): results and
   interpretation of the Russian end-to-end canary.
+- [OCR versus digital extraction, 3 documents (Dec 19, 2026)](EXPERIMENT_OCR_VS_DIGITAL_2026-12-19.md):
+  method, the shared cleaner, the judged arm comparison, and the 13-finding
+  pass over both arms.
+- [OCR versus digital extraction, 30 documents (Dec 19, 2026)](EXPERIMENT_OCR_VS_DIGITAL_30DOCS_2026-12-19.md):
+  the larger run that supersedes the 3-document aggregate — OCR wins on raw
+  text (28/30) and stops winning after cleaning (18/30, p = 0.36), reversing
+  to digital once the reporting-only `too_long_multi_topic` detector is
+  excluded.
+- [Roadmap, `zh_papers` quality follow-ups (Dec 19, 2026)](ROADMAP_ZH_PAPERS_QUALITY_2026-12-19.md):
+  the order for narrowing `source_gate`, normalizing at ingestion, adding an
+  OCR risk mode, merging, and rolling cleaners onto instances, with the
+  measurement protocol each phase must meet.
 
 ## Design records
 
