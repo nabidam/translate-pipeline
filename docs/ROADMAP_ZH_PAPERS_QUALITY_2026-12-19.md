@@ -285,6 +285,47 @@ config edit. No data migration.
 **Handoff.** A table: rule, config key, flags, precision, CI, chars removed,
 commit.
 
+**Status (2026-12-20).** Implemented on `feat/zh-papers-ingest-normalization`;
+report and full tables in
+[GATE_RULES_ZH_PAPERS_2026-12-20.md](GATE_RULES_ZH_PAPERS_2026-12-20.md).
+Six rules live (`0a90385` generator, `aa77c9c` caption, `7af4dab` short,
+`bcfb719` table, `b5c7ac6` furniture, `ae8d639` masthead, `e005e62` author),
+each its own commit and config block; every one runs after the existing 17, so
+no existing reason changes attribution.
+
+| Rule | flags | chars removed | precision (Wilson 95%) |
+|---|---:|---:|---|
+| `furniture_dominated` | 547 | 0.023% | 0.960 (0.865–0.989) |
+| `caption_only` | 651 | 0.065% | 1.000 (0.929–1.000) |
+| `short_pair` | 1,109 | 0.017% | 1.000 (0.929–1.000) |
+| `table_only` | 86 | 0.023% | 1.000 (0.929–1.000) |
+| `publication_metadata` | 205 | 0.002% | 0.980 (0.895–0.996) |
+| `author_info` | 58 | 0.013% | 1.000 (0.929–1.000) |
+| `reference_like` | 83 | 0.330% | 1.000 (0.929–1.000) — no rule added |
+
+Acceptance, against 50,513 chunks pooled over the cleaned 30-document arm, the
+ingestion-shaped arms and both CSVs:
+
+* Gate pass on the cleaned digital arm 0.869 → **0.856**, above the 0.85 bar.
+  The cleaned OCR arm is 0.726 → 0.719 and was already below it (Phase 3).
+* No rule drops a judged translation-ready chunk in ≥5% of its drops: the worst
+  rule is `furniture_dominated` at 2/50.
+* Total character share 0.143%, so no rule needed a second review.
+* **Exposure is measured and unchanged**, not met: the rules delete the same
+  rows one stage earlier and remove 0.143% of the corpus, so the ratio moves by
+  less than its rounding (cleaned digital 0.886 → 0.895). Lowering it would
+  mean deleting translation-ready text. The 1.095 → 0.85 target belongs to the
+  normalization corpus and stayed Phase 1's number.
+
+Open, and deliberately not closed here:
+
+* The judged samples were scored **by hand** — no judge endpoint is reachable
+  from this host. The harness's `--judge` path is implemented and takes the same
+  prompt, so re-scoring is a rerun. Recorded as a protocol deviation in the
+  report.
+* `publication_metadata` and `author_info` are gate-only predicates, **not** in
+  `FILTERS`: adding them would change the served CSV, which is Phase 4.
+
 ## 5. Phase 3 — OCR `risk` mode, shadow first, and a real decision gate
 
 **Goal.** Add the second ingestion mode without assuming it is worth shipping.

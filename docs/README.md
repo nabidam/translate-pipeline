@@ -52,6 +52,12 @@ operations topics.
   phase 1 measured on ten prod papers — three-arm exposure before and after
   dropping page furniture, the two splitter fixes, idempotency and literal
   invariance on 150 real PDFs, and what the phase leaves to Phase 2.
+- [Narrow gate rules, phase 2 (Dec 20, 2026)](GATE_RULES_ZH_PAPERS_2026-12-20.md):
+  the six chunk shapes now rejected before translation, each with its own
+  config block, commit and judged sample — flags, character share, precision
+  with Wilson intervals, the gate pass on the cleaned 30-document arm, why
+  exposure does not move, and `reference_list` measured and left alone.
+  Tooling: [`scripts/measure_gate_rules.py`](../scripts/measure_gate_rules.py).
 
 ## Design records
 
