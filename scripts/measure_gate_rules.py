@@ -83,6 +83,15 @@ RULES: dict[str, str] = {
     "publication_metadata": "publication_metadata",
     "author_info": "author_info",
 }
+# Rules the phase measures and explicitly does not add. Measured with the same
+# protocol, reported in the same table, and never in the before/after pass rate
+# because there is no switch to flip: the rule already runs.
+MEASURE_ONLY: dict[str, str] = {
+    "reference_like": "reference_list",
+}
+# Every rule the report covers; `--measure-only` adds the second group.
+ACTIVE_RULES: dict[str, str] = dict(RULES)
+
 # Config blocks that switch each rule off, for the before/after pass rate.
 RULE_SWITCHES: dict[str, str] = {
     "furniture_dominated": "filters.furniture_dominated.enabled",
@@ -160,6 +169,32 @@ def load_run_dir(path: str, sizes: list[int], cfg: dict):
                     }
 
 
+def load_chunks_jsonl(path: str, cfg: dict):
+    """The experiment's cleaned chunks: the arm acceptance is stated against.
+
+    `ocr_vs_digital_chunks.py` writes one record per cleaned chunk with its
+    arm; loading it directly measures the chunks ingestion would have produced
+    after Phase 1, not a re-derivation of them.
+    """
+    with open(path, "r", encoding="utf-8") as handle:
+        for index, line in enumerate(handle):
+            line = line.strip()
+            if not line:
+                continue
+            record = json.loads(line)
+            text = record.get("text") or ""
+            if not text.strip():
+                continue
+            arm = record.get("arm") or "clean"
+            yield {
+                "corpus": f"chunks/{arm}",
+                "language": "zh",
+                "doc": str(record.get("doc") or ""),
+                "row": f"{record.get('doc') or ''}:{index}",
+                "text": text,
+            }
+
+
 def dedupe(items, seen: set[str]):
     for item in items:
         key = pp.stable_hash(item["text"])
@@ -182,7 +217,7 @@ def measure(items, cfgs: dict, before_cfgs: dict) -> tuple[dict, list[dict]]:
             "any_chars": 0,
             "corpora": collections.Counter(),
         }
-        for rule in RULES
+        for rule in ACTIVE_RULES
     }
     totals = {
         "chunks": 0,
@@ -281,6 +316,7 @@ def snapshot(cfg: dict, language: str) -> dict:
         "rules": {
             rule: bool(pp.is_enabled(cfg, RULE_SWITCHES[rule])) for rule in RULES
         },
+        "measure_only": sorted(MEASURE_ONLY),
     }
 
 
@@ -290,7 +326,9 @@ def snapshot(cfg: dict, language: str) -> dict:
 def sample(items: list[dict], per_rule: int, seed: int) -> list[dict]:
     """Fixed-seed sample of each rule's flags, round-robin across corpora."""
     rng = random.Random(seed)
-    buckets: dict[str, dict[str, list[dict]]] = {rule: collections.defaultdict(list) for rule in RULES}
+    buckets: dict[str, dict[str, list[dict]]] = {
+        rule: collections.defaultdict(list) for rule in ACTIVE_RULES
+    }
     for item in items:
         for rule in item["hits"]:
             if rule in buckets:
@@ -330,7 +368,7 @@ def sample(items: list[dict], per_rule: int, seed: int) -> list[dict]:
 def judge_question(rule: str) -> str:
     import measure_detector_precision as mdp
 
-    issue = RULES[rule]
+    issue = ACTIVE_RULES[rule]
     return mdp.ISSUE_QUESTIONS.get(issue, "Is the claim true?")
 
 
@@ -426,7 +464,7 @@ def precision_table(cases: list[dict], verdicts: dict[str, dict]) -> dict:
     import measure_detector_precision as mdp
 
     by_rule: dict[str, dict] = {}
-    for rule in RULES:
+    for rule in ACTIVE_RULES:
         rule_cases = [case for case in cases if case["rule"] == rule]
         labelled = [verdicts[case["key"]] for case in rule_cases if case["key"] in verdicts]
         confirmed = sum(1 for item in labelled if item["label"] == "true")
@@ -436,7 +474,11 @@ def precision_table(cases: list[dict], verdicts: dict[str, dict]) -> dict:
             "confirmed": confirmed,
             "precision": round(confirmed / len(labelled), 3) if labelled else None,
             "precision_ci95": [round(low, 3), round(high, 3)],
-            "ships": bool(labelled and confirmed / len(labelled) >= 0.90 and low >= 0.80),
+            "ships": (
+                None
+                if rule in MEASURE_ONLY
+                else bool(labelled and confirmed / len(labelled) >= 0.90 and low >= 0.80)
+            ),
             "false_positives": [
                 {
                     "key": item["key"],
@@ -513,7 +555,7 @@ def render_md(report: dict, precision: dict | None) -> str:
                 f"| `{rule}` | {stats['sampled']} | {stats['confirmed']} | "
                 f"{stats['precision']:.3f} | "
                 f"{stats['precision_ci95'][0]:.3f}-{stats['precision_ci95'][1]:.3f} | "
-                f"{'yes' if stats['ships'] else '**no**'} |"
+                f"{'measure only' if stats['ships'] is None else ('yes' if stats['ships'] else '**no**')} |"
             )
         lines.append("")
         for rule, stats in precision.items():
@@ -538,11 +580,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--csv", action="append", default=[])
     parser.add_argument("--csv-language", default="en")
     parser.add_argument("--run-dir", default=None)
+    parser.add_argument(
+        "--chunks",
+        default=None,
+        help="a chunks.jsonl from ocr_vs_digital_chunks.py (the cleaned arm)",
+    )
     parser.add_argument("--chunk-sizes", default="2000,4000")
     parser.add_argument("--out-dir", default="scripts/out/phase2_gate")
     parser.add_argument("--sample-per-rule", type=int, default=50)
     parser.add_argument("--seed", type=int, default=20261220)
     parser.add_argument("--verdicts", default=None, help="score verdicts produced elsewhere")
+    parser.add_argument(
+        "--measure-only",
+        default="",
+        help=(
+            "comma-separated rules to measure without shipping "
+            f"(available: {', '.join(MEASURE_ONLY) or 'none'})"
+        ),
+    )
     parser.add_argument("--judge", action="store_true", help="judge the sample with an LLM")
     parser.add_argument("--llm-config", default="config.yaml")
     parser.add_argument("--llm-section", default="local_deepseek")
@@ -554,9 +609,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global ACTIVE_RULES
     args = build_parser().parse_args(argv)
-    if not (args.served_csv or args.csv or args.run_dir):
-        raise SystemExit("give at least one corpus: --served-csv, --csv or --run-dir")
+    ACTIVE_RULES = dict(RULES)
+    for name in filter(None, (part.strip() for part in args.measure_only.split(","))):
+        if name not in MEASURE_ONLY:
+            raise SystemExit(f"unknown measure-only rule: {name}")
+        ACTIVE_RULES[name] = MEASURE_ONLY[name]
+    if not (args.served_csv or args.csv or args.run_dir or args.chunks):
+        raise SystemExit(
+            "give at least one corpus: --served-csv, --csv, --run-dir or --chunks"
+        )
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -568,6 +631,9 @@ def main(argv: list[str] | None = None) -> int:
         sizes = [int(part) for part in args.chunk_sizes.split(",") if part.strip()]
         items.extend(load_run_dir(args.run_dir, sizes, run_cfg))
         corpora.append(f"run-dir ({Path(args.run_dir).name}; raw+norm at {args.chunk_sizes})")
+    if args.chunks:
+        items.extend(load_chunks_jsonl(args.chunks, run_cfg))
+        corpora.append(f"chunks.jsonl ({Path(args.chunks).name})")
     for path in args.served_csv:
         items.extend(load_served_csv(path, args.served_language))
         corpora.append(f"{Path(path).name} ({args.served_language})")
@@ -610,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
     cases = sample(items, args.sample_per_rule, args.seed)
     samples_dir = out_dir / "samples"
     samples_dir.mkdir(parents=True, exist_ok=True)
-    for rule in RULES:
+    for rule in ACTIVE_RULES:
         with (samples_dir / f"{rule}.jsonl").open("w", encoding="utf-8") as handle:
             for case in cases:
                 if case["rule"] != rule:
