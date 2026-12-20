@@ -397,6 +397,26 @@ fallback-to-digital, cache reuse, and the quality-gate-rejects case.
 **Handoff.** The shadow report (`docs/EXPERIMENT_OCR_RISK_MODE_*.md`) and the
 decision, with numbers.
 
+**Status (2026-12-20).** Implemented on `feat/zh-papers-ingest-normalization`
+and evaluated — report and full tables in
+[EXPERIMENT_OCR_RISK_MODE_2026-12-20.md](EXPERIMENT_OCR_RISK_MODE_2026-12-20.md).
+`ocr_risk.py` holds the trigger; the ingester gains `source.ocr.mode`
+(`off|thin_text|risk|all`, default `thin_text`), `shadow`, `risk.*` and
+`max_candidates_per_run`, with risk/all falling back to digital on OCR failure,
+low text, arm-language failure, a failed quality gate or a spent budget.
+`thin_text` stays fail-closed. `scripts/evaluate_ocr_risk_mode.py` reuses the
+cached paired arms for the decision.
+
+**Decision: do not ship `risk`.** On the 30-document paired sample (100 were
+not available on this host; recorded as a protocol deviation), the configured
+band selects 43% of documents, precision on "OCR better by >0.2" is 0.38, and
+top-decile recall is 2/3. No isolated band meets all three thresholds: the
+single-character-line band at 0.10 is the only one under 15% with usable
+precision (0.75) and it catches none of the worst digital decile. The default
+stays `thin_text`; the shadow instrument ships with `shadow: false` and writes
+one comparison record per document. The 1,020-test suite (excluding the known
+`test_catalog_export.py` failures) is green.
+
 ## 6. Phase 4 — Instance rollout
 
 **Goal.** Apply what Phases 1–3 produced, one instance at a time, with a tested
