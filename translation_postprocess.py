@@ -139,6 +139,22 @@ class TranslationPostprocessor:
                 if row_id and row_id not in seen_ids:
                     seen_ids.add(row_id)
                     deduplicated_rows.append(row)
+            dropped = len(rows_to_append) - len(deduplicated_rows)
+            if dropped:
+                # A replay drops a handful. A re-ingested corpus that restarted
+                # its document ids drops hundreds, because every new row shares
+                # an id with a stale served row, and the row is then lost for
+                # good: the chunk is already DONE, so it is never re-exported.
+                # scripts/reset_pipeline.py --apply archives the CSV first.
+                logger.warning(
+                    "Append to %s dropped %d row(s) whose id already exists "
+                    "(received=%d, appended=%d). If the document ids were "
+                    "restarted, archive this CSV and re-export.",
+                    path,
+                    dropped,
+                    len(rows_to_append),
+                    len(deduplicated_rows),
+                )
             rows_to_append = deduplicated_rows
         if not rows_to_append:
             return []

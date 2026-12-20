@@ -335,6 +335,31 @@ def test_postprocessor_append_is_idempotent_per_chunk_id(tmp_path):
         assert [row["id"] for row in csv.DictReader(source)] == ["1:0", "2:0"]
 
 
+def test_postprocessor_warns_when_ids_are_dropped_as_already_present(tmp_path, caplog):
+    """A restarted corpus loses rows silently unless the drop is loud.
+
+    Measured on the zh_papers backfill: `received=500 | appended=82`, because
+    every new row shared its id with a row left over from the pre-reset corpus.
+    """
+    import logging
+
+    from translation_postprocess import RAW_FIELDS, TranslationPostprocessor
+
+    path = tmp_path / "translations.csv"
+    postprocessor = TranslationPostprocessor({"postprocess": {}})
+    stale = {"id": "1:0", "en": "old corpus", "fa": "قدیمی", "domain": "Physics"}
+    fresh = {"id": "2:0", "en": "new corpus", "fa": "جدید", "domain": "Physics"}
+    assert postprocessor._append_rows(str(path), [stale], RAW_FIELDS) == [stale]
+
+    with caplog.at_level(logging.WARNING, logger="translation_postprocess"):
+        assert postprocessor._append_rows(str(path), [stale], RAW_FIELDS) == []
+
+    assert any(
+        "dropped 1 row(s) whose id already exists" in record.message
+        for record in caplog.records
+    )
+
+
 def test_reapproval_dry_run_selects_only_chunks_passing_current_gate(tmp_path):
     from reapprove_rejected_chunks import find_candidates, reapprove
 

@@ -13,7 +13,15 @@ Refuses to run while any api_batch is in a live state -- truncating then would
 orphan work already paid for at the provider. Override only if you have
 confirmed at the provider that nothing is in flight.
 
-Read the exported CSVs out first if you want them; this does not touch them.
+The exported CSVs are ARCHIVED, not left in place. `final_translations.csv` and
+`preprocessed_translations.csv` are append-only and idempotent by row id
+(`translation_postprocess._append_rows` drops a row whose id already exists).
+Ids restart at 1 with the documents table, so a stale served row blocks the new
+corpus's row with the same id -- silently, since the drop is logged only as a
+smaller `appended=` count. The measured case: `received=500 | appended=82`.
+`--apply` therefore moves both files into
+`backup/<UTC>_pre_reset_outputs/` first; `--keep-outputs` opts out (only safe
+when the corpus keeps its ids).
 
 Usage:
     python scripts/reset_pipeline.py                       # dry run
@@ -24,7 +32,9 @@ Usage:
 import argparse
 import glob
 import os
+import shutil
 import sys
+from datetime import datetime, timezone
 
 import yaml
 from dotenv import load_dotenv
@@ -81,6 +91,44 @@ def cache_files(chunks_dir, doc_ids, domain):
     return sorted(glob.glob(os.path.join(chunks_dir, "doc_*.chunks.jsonl")))
 
 
+def output_csvs(translate_cfg):
+    """Return the append-only exported CSVs this instance serves.
+
+    Both are written by `translation_postprocess`, and both dedupe by row id.
+    """
+    post = translate_cfg.get("postprocess", {}) or {}
+    return [
+        post.get("export_path", "final_translations.csv"),
+        post.get("preprocessed_path", "preprocessed_translations.csv"),
+    ]
+
+
+def archive_outputs(paths, backup_root, stamp=None):
+    """Move the served CSVs aside so the re-ingested corpus can append cleanly.
+
+    A no-op for a path that is missing or empty. Returns `(moved, skipped)` where
+    `moved` is a list of `(source, destination)` pairs and `skipped` lists the
+    paths left alone. Never overwrites: the destination directory is per-run.
+    """
+    stamp = stamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+    destination_dir = os.path.join(backup_root, f"{stamp}_pre_reset_outputs")
+    moved, skipped = [], []
+    for path in paths:
+        if not path or not os.path.exists(path) or os.path.getsize(path) == 0:
+            skipped.append(path)
+            continue
+        os.makedirs(destination_dir, exist_ok=True)
+        destination = os.path.join(destination_dir, os.path.basename(path))
+        if os.path.exists(destination):
+            raise FileExistsError(
+                f"refusing to overwrite the archived output {destination}"
+            )
+        shutil.move(path, destination)
+        moved.append((path, destination))
+    return moved, skipped
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config.yaml")
@@ -100,6 +148,12 @@ def main():
         "--keep-batch-files",
         action="store_true",
         help="keep translate_batches/* on disk",
+    )
+    parser.add_argument(
+        "--keep-outputs",
+        action="store_true",
+        help="leave final/preprocessed CSVs in place (only safe when ids do not "
+        "restart, i.e. with --domain)",
     )
     args = parser.parse_args()
 
@@ -126,6 +180,8 @@ def main():
             glob.glob(os.path.join(batches_dir, "*"))
         )
         caches = cache_files(chunks_dir, stats["document_ids"], args.domain)
+        outputs = [] if (args.keep_outputs or args.domain) else output_csvs(translate_cfg)
+        printable_outputs = [] if args.keep_outputs else output_csvs(translate_cfg)
 
         print("\nwould delete:")
         print(f"  documents            {stats['documents']}")
@@ -135,6 +191,13 @@ def main():
             print(f"  translation_requests {stats['requests']}")
         print(f"  chunk cache files    {len(caches)}")
         print(f"  batch files          {len(batch_files)}")
+        if printable_outputs:
+            print("\nwould archive (stale ids would shadow the new corpus):")
+            for path in printable_outputs:
+                if os.path.exists(path) and os.path.getsize(path):
+                    print(f"  {path}  ({os.path.getsize(path):,} B)")
+                else:
+                    print(f"  {path}  (absent or empty, nothing to do)")
 
         if in_flight:
             print(f"\n!! {len(in_flight)} batch(es) still in flight:")
@@ -177,6 +240,14 @@ def main():
             )
             session.commit()
         print("database cleared")
+
+        if outputs:
+            moved, skipped = archive_outputs(outputs, "backup")
+            for source, destination in moved:
+                print(f"archived {source} -> {destination}")
+            for path in skipped:
+                if path:
+                    print(f"  no exported rows to archive at {path}")
 
     removed = 0
     for path in caches + batch_files:

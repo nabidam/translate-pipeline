@@ -148,7 +148,7 @@ def csv_stats(path: Path) -> dict[str, Any]:
     ids: set[str] = set()
     duplicate_ids = 0
     columns: list[str] = []
-    with path.open(encoding="utf-8", newline="") as handle:
+    with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         columns = list(reader.fieldnames or [])
         for row in reader:
@@ -173,7 +173,7 @@ def csv_stats(path: Path) -> dict[str, Any]:
 
 
 def csv_id_set(path: Path) -> set[str]:
-    with path.open(encoding="utf-8", newline="") as handle:
+    with path.open(encoding="utf-8-sig", newline="") as handle:
         return {row.get("id") or "" for row in csv.DictReader(handle)}
 
 
@@ -629,6 +629,11 @@ def build_parser() -> argparse.ArgumentParser:
     rollback.add_argument("--work-dir", type=Path, required=True)
     rollback.add_argument("--keep", action="store_true")
 
+    compare = sub.add_parser("compare", help="diff an existing candidate against the served file")
+    compare.add_argument("--baseline", type=Path, required=True)
+    compare.add_argument("--candidate", type=Path, required=True)
+    compare.add_argument("--out-dir", type=Path, required=True)
+
     checklist = sub.add_parser("checklist", help="print the C2/C3 config state")
     checklist.add_argument("--instance", type=Path, required=True)
     return parser
@@ -673,6 +678,15 @@ def main() -> int:
                                  keep=args.keep)
         print(json.dumps(result, indent=2))
         return 0 if result["exact"] else 1
+    if args.command == "compare":
+        out_dir = args.out_dir.resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        result = compare_csvs(args.baseline.resolve(), args.candidate.resolve())
+        (out_dir / "compare.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        (out_dir / "compare.md").write_text(comparison_markdown(result), encoding="utf-8")
+        print(comparison_markdown(result))
+        return 0
     if args.command == "checklist":
         print("\n".join(gate_checklist(args.instance.resolve())))
         return 0

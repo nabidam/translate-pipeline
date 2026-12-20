@@ -465,6 +465,39 @@ instance untouched until the canary report is reviewed.
 **Handoff.** A per-instance table: backup path, before/after shas, row counts,
 13-issue deltas, config diffs, rollback time.
 
+**Status (2026-12-20).** Rolled out on three instances —
+[ROLLOUT_ZH_PAPERS_2026-12-20.md](ROLLOUT_ZH_PAPERS_2026-12-20.md), with the
+Phase-0 inventory in [INSTANCES_2026-12-19.md](INSTANCES_2026-12-19.md).
+`fr_papers_pipeline`, `zh_papers_pipeline` and `zh_books_pipeline` run the
+deployed `57609b4` with C1 swapped, C2 on for new documents and C3 on; the other
+six instances are untouched because their language has no judged sample for the
+two new predicates.
+
+| | fr_papers | zh_papers | zh_books |
+|---|---|---:|---:|
+| rows before → after | 165,138 → 157,539 | 24,044 → 24,012 | 12,524 → 11,505 |
+| char delta | −0.63% | −0.027% | −0.90% |
+| rollback drill | exact, 2.45 s | exact, 0.57 s | exact, 0.16 s |
+| audit sum | 2.302 → 1.545 | 2.031 → 2.031 | 2.126 → 1.561 |
+
+The two gate-only predicates (`reject_publication_metadata`,
+`reject_author_info`) are now export filters too, which is what removes rows the
+gate never saw at translation time. fr's only bar regression is
+`truncated_sentence` +0.0185 (under 0.02; the detector now sees the real
+chunk-boundary sentence the footer used to hide). zh's C1 is flat by
+construction: its served file was already produced by the current chain, so the
+measurable win there is the C2 backfill.
+
+The approved backfill runs staged, `zh_papers` first: 2,841 documents re-ingested
+(408 quarantined, same set as before), 64,035 → 54,369 chunks, gate pass 45.0% →
+46.6%, and the approved chunks' source-side exposure drops
+`intra_word_linebreak` 0.3919 → 0.1809, `publication_metadata` 0.1951 → 0.0019,
+`running_header_footer` 0.3610 → 0.2556. Measured translation rate is
+≈ 59 chunks/min once `translate.normal.extra_body.reasoning_effort: none` was
+set (without it the reasoning model spent 114 s and 14,045 tokens per chunk);
+`zh_books` (~4 h) and `fr_papers` (~2 days) follow after this round is reviewed.
+
+
 ## 7. Phase 5 — Close-out
 
 - Update `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` with what shipped and what

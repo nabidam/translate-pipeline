@@ -19,7 +19,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 from models import APIBatch, Base, BatchStatus, Chunk, Document, DocumentStatus
-from reset_pipeline import cache_files, live_batches, summarize
+from reset_pipeline import (
+    archive_outputs,
+    cache_files,
+    live_batches,
+    output_csvs,
+    summarize,
+)
 
 
 @pytest.fixture
@@ -105,3 +111,52 @@ def test_cache_files_unscoped_lists_every_cache_file(tmp_path):
 def test_cache_files_skips_missing_files_when_scoped(tmp_path):
     (tmp_path / "doc_1.chunks.jsonl").write_text("{}", encoding="utf-8")
     assert len(cache_files(str(tmp_path), [1, 2, 3], domain="Physics")) == 1
+
+
+def test_output_csvs_uses_the_configured_paths():
+    cfg = {"postprocess": {"export_path": "raw.csv", "preprocessed_path": "served.csv"}}
+    assert output_csvs(cfg) == ["raw.csv", "served.csv"]
+
+
+def test_output_csvs_falls_back_to_the_pipeline_defaults():
+    assert output_csvs({}) == [
+        "final_translations.csv",
+        "preprocessed_translations.csv",
+    ]
+
+
+def test_archive_outputs_moves_non_empty_files(tmp_path):
+    served = tmp_path / "preprocessed_translations.csv"
+    served.write_text("id,en,fa\n1:0,x,y\n", encoding="utf-8")
+    moved, skipped = archive_outputs(
+        [str(served), str(tmp_path / "final_translations.csv")],
+        str(tmp_path / "backup"),
+        stamp="2026-12-20T120000Z",
+    )
+    assert [src for src, _ in moved] == [str(served)]
+    assert not served.exists()
+    destination = tmp_path / "backup/2026-12-20T120000Z_pre_reset_outputs"
+    assert (destination / "preprocessed_translations.csv").read_text(
+        encoding="utf-8"
+    ) == "id,en,fa\n1:0,x,y\n"
+    assert skipped == [str(tmp_path / "final_translations.csv")]
+
+
+def test_archive_outputs_leaves_an_empty_file_in_place(tmp_path):
+    empty = tmp_path / "preprocessed_translations.csv"
+    empty.write_bytes(b"")
+    moved, skipped = archive_outputs([str(empty)], str(tmp_path / "backup"))
+    assert moved == []
+    assert skipped == [str(empty)]
+    assert empty.exists()
+
+
+def test_archive_outputs_refuses_to_overwrite_an_archive(tmp_path):
+    served = tmp_path / "preprocessed_translations.csv"
+    served.write_text("id\n1:0\n", encoding="utf-8")
+    backup = tmp_path / "backup"
+    archive_outputs([str(served)], str(backup), stamp="2026-12-20T120000Z")
+    served.write_text("id\n1:0\n", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        archive_outputs([str(served)], str(backup), stamp="2026-12-20T120000Z")
+    assert served.exists()
