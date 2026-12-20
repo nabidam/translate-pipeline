@@ -497,6 +497,13 @@ The approved backfill runs staged, `zh_papers` first: 2,841 documents re-ingeste
 set (without it the reasoning model spent 114 s and 14,045 tokens per chunk);
 `zh_books` (~4 h) and `fr_papers` (~2 days) follow after this round is reviewed.
 
+One rollout-era bug was found and fixed before it could halve a corpus: the
+served CSVs are append-only and idempotent by chunk `id`, and the reset restarts
+document ids, so a pre-backfill served row shadowed the new row with the same id
+(`received=500 | appended=82`). `scripts/reset_pipeline.py --apply` now archives
+both output CSVs (`backup/<UTC>_pre_reset_outputs/`) and the dedup logs what it
+drops.
+
 
 ## 7. Phase 5 — Close-out
 

@@ -247,6 +247,47 @@ are per-chunk and the startup recovery releases stranded `SUBMITTING` rows back
 to `PENDING` (`db_manager` recovery; the log records
 `Recovered 500 orphaned SUBMITTING chunk(s) -> PENDING`).
 
+### The served CSVs had to be archived, not appended to
+
+This is the one real bug this rollout found, and it would have silently halved
+the corpus.
+
+`final_translations.csv` and `preprocessed_translations.csv` are append-only and
+idempotent by the chunk-derived `id`
+(`translation_postprocess._append_rows`). The reset restarts document ids at 1,
+so every new row shares its id with a row the pre-backfill corpus already
+published. The append treats that as a replay and drops the new row — and the
+chunk is already `DONE`, so it is never exported again.
+
+Observed on the first cycles:
+
+```
+Postprocess export summary | received=500 | appended=82
+Postprocess preprocess summary | input=500 | accepted=489 ... (116 rows written)
+```
+
+So 418 of 500 translations were thrown away, silently, and the served file still
+showed the pre-normalization text for those ids. Fix, in
+`9a6f5ff`:
+
+1. `scripts/reset_pipeline.py --apply` now moves both configured output CSVs into
+   `backup/<UTC>_pre_reset_outputs/` (it refuses to overwrite an existing
+   archive, and leaves an absent/empty file alone). `--keep-outputs` opts out.
+2. The dedup now logs a WARNING with `received`/`appended`/`dropped` and the
+   archive hint, so the next occurrence is visible in the log rather than
+   inferred from a small number.
+
+Repair on `zh_papers_pipeline`: the daemon was stopped, both CSVs were moved to
+`backup/2026-12-20T123528Z_stale_outputs_after_backfill_start/`, the 1,001
+already-translated chunks were returned to `PENDING` (whole chunk, `fa_text`
+cleared, 34 fully-terminal documents back to `ACTIVE`), and the daemon
+restarted. The next cycle wrote `received=500 | appended=500` and the served file
+now holds only backfilled rows: 502 final rows / 484 served rows after one cycle,
+no duplicate ids.
+
+The 1,001 discarded translations cost about 17 minutes of GPU. Finding this on
+the smallest instance, with a backup, is the reason for the staged order.
+
 ## 6. Deviations and risks
 
 1. **fr was live during its C1 swap.** Its daemon had been translating
@@ -264,13 +305,28 @@ to `PENDING` (`db_manager` recovery; the log records
    instance, not a new judged sample. No rule was added or retuned here.
 5. **`truncated_sentence` will not improve until translation finishes**, and it
    is the one detector Phase 1 said must not be filtered.
+6. **The served CSV is partial while the backfill runs.** The postprocessor
+   writes to a fixed path, so the published file grows from zero as translations
+   commit: for the hours the round lasts, downstream readers see fewer rows than
+   the pre-backfill file had. The full previous file is archived
+   (`backup/2026-12-20T123528Z_stale_outputs_after_backfill_start/`) and the
+   pre-backfill one is in the dedicated backup. Anyone who needs a stable
+   published file during a backfill should point
+   `translate.postprocess.preprocessed_path` at a staging path.
+7. **The C1 row/char table above describes the pre-backfill corpus.** Once the
+   backfill lands, the served file is no longer the C1 output of the old
+   `final_translations.csv`; §7 step 1 re-measures it.
 
 ## 7. Next
 
-1. Let the zh_papers translation finish; export, regenerate the served CSV and
-   re-run the served-file audit including the target-side issues.
-2. If that audit is clean, repeat the same sequence on `zh_books_pipeline`
-   (39 docs, 29,209 chunks, OCR thin-text path) and then `fr_papers_pipeline`
-   (279,322 chunks; the bulk of the time).
+1. Let the zh_papers translation finish (≈ 11 h at 84 chunks/min); the served CSV
+   rebuilds itself from the appends, so the remaining work is the audit, not an
+   export. Compare its served-file 13 issues (now including the target-side
+   `too_short` and `persian_hamza_omission`) against the pre-backfill table.
+2. If that audit is clean, repeat on `zh_books_pipeline` (39 docs, 24.8k chunks
+   after normalization, ≈ 4 h, OCR `thin_text` path) and then
+   `fr_papers_pipeline` (237k chunks, ≈ 2 days). Both must: deploy `9a6f5ff`,
+   archive the served CSVs (the reset now does it), stop the daemon first, and
+   take a `pre_backfill` backup.
 3. Update `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` with what shipped and
    what was measured and rejected (roadmap Phase 5).
