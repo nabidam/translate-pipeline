@@ -1,0 +1,134 @@
+# Backfill runbook — C2 over an existing corpus (2026-12-20)
+
+Companion to [`ROLLOUT_ZH_PAPERS_2026-12-20.md`](ROLLOUT_ZH_PAPERS_2026-12-20.md).
+The first round (`zh_papers_pipeline`) found three things that are now part of
+the procedure: the local gateway's expired instance key, the missing
+`reasoning_effort` on that instance, and the append-dedup corpus loss.
+
+Do these steps in order, on one instance at a time, with exactly one daemon
+running. Every command below runs from the instance directory on the prod host
+(`ssh -p 2257 hrms@hrms-wsl`), with `.venv/bin/python`.
+
+## 0. Preconditions
+
+```bash
+# one daemon or none; duplicates double-submit and split the batch window
+ps -eo pid,ppid,etime,args | grep 'main.py' | grep -v grep
+
+# nothing paid for in flight: the backfill discards pending work anyway
+docker exec scholarpipe-postgres psql -U pguser -d <db> -tAc \
+  "select status, count(*) from api_batches group by 1;"
+
+# deploy the current HEAD (protects config.yaml, overwrites
+# preprocess_translations.yaml, so diff it first)
+git log --oneline -1
+```
+
+`deploy.sh --clean --dir <instance>` ships `HEAD`. Diff the instance's
+`preprocess_translations.yaml` against the repo's before deploying if the
+instance carries local edits; `config.yaml` is protected but the other file is
+not.
+
+## 1. Back up
+
+```bash
+.venv/bin/python scripts/rollout_instance.py backup --instance . \
+    --label backfill --db-container scholarpipe-postgres
+```
+
+Writes `backup/<UTC>_pre_backfill/` with both CSVs, both configs, the chunk
+cache, the batch files and a `pg_dump`. **This is the only rollback for a
+backfill**: the reset is not reversible from the DB alone.
+
+## 2. Stop the daemon
+
+```bash
+kill -TERM <pid>        # confirm with ps before continuing
+```
+
+A clean stop lets the current cycle commit; a kill mid-cycle leaves rows in
+`SUBMITTING`, which the next start returns to `PENDING`
+(`Recovered N orphaned SUBMITTING chunk(s) -> PENDING`) but wastes those
+translations.
+
+## 3. Reset (archives the served CSVs itself)
+
+```bash
+.venv/bin/python scripts/reset_pipeline.py --config config.yaml          # dry run
+.venv/bin/python scripts/reset_pipeline.py --config config.yaml --apply
+```
+
+The dry run prints documents, chunks, batch files and the two output CSVs it
+would archive. `--apply` moves `final_translations.csv` and
+`preprocessed_translations.csv` into `backup/<UTC>_pre_reset_outputs/`.
+
+Do not skip the archive. Both files are append-only and idempotent by chunk
+`id`; the reset restarts document ids at 1, so a stale served row silently
+shadows the new row with the same id and the translation is lost (the chunk is
+already `DONE` and never exported again). Measured before the fix:
+`received=500 | appended=82`.
+
+## 4. Re-ingest and translate
+
+```bash
+setsid nohup .venv/bin/python main.py </dev/null >>logs/service.log 2>&1 &
+```
+
+First cycle verifies the whole chain. In `logs/quick_pipeline.log`:
+
+- `Ingested <pdf>: N pages -> M chunk(s)` — re-ingestion is running.
+- `Approval progress: ... rejected [N by source-gate, no LLM]` — C3 is gating
+  before spending.
+- `Postprocess export summary | received=N | appended=N` — **appended must
+  roughly equal received**. Any `Append ... dropped N row(s)` warning means the
+  CSV was not archived (step 3) or the daemon is still writing to a file the
+  instance no longer uses.
+- `Normal translation ... failed (AuthenticationError)` — the instance key is
+  dead; see §7.
+
+## 5. Measure, once
+
+```bash
+docker exec scholarpipe-postgres psql -U pguser -d <db> -tAc \
+  "select status, count(*) from chunks group by 1;"
+```
+
+Rate on the reference host: 500 chunks per cycle, 8 workers, ≈ 84 chunks/min
+(`deepseek-4.1-flash`, `reasoning_effort: none`). Per-instance estimates are in
+the rollout report.
+
+## 6. Audit when the translation finishes
+
+```bash
+.venv/bin/python scripts/audit_translation_quality.py \
+    preprocessed_translations.csv --out-dir /tmp/opencode/rollout/<inst>_final \
+    --config preprocess_translations.yaml --pipeline-config config.yaml \
+    --source-language <src>
+```
+
+Compare against the pre-backfill table. Target-side issues (`too_short`,
+`persian_hamza_omission`) are only meaningful on a fully translated corpus.
+
+## 7. Failure modes seen in round 1
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `401 Unauthorized` on every request | instance key expired; the gateway also renamed its model alias | replace the key in `.env` (stdin, never in a command line), fix `translate.llm.model` |
+| Same, only on some cycles | a second daemon from an older run still alive | `ps`, kill the older one, keep exactly one |
+| 114 s and 14k tokens per chunk | `translate.normal.extra_body.reasoning_effort` missing | add `reasoning_effort: none` |
+| `appended` far below `received` | served CSV not archived before the reset | stop, archive both CSVs, return `DONE` chunks to `PENDING`, restart |
+| Served CSV shrinking | expected while a backfill runs: it is append-driven and starts from zero | see the rollout report's risk 6 |
+
+## 8. Instance specifics
+
+- **`zh_books_pipeline`** — OCR is on in `thin_text` mode with a
+  `local_deepseek` quality-gate judge (`:33000`, `deepseek-4.1-flash`,
+  `max_tokens: 8192`). Two documents are QUARANTINED from before; they are
+  expected to quarantine again. Confirm `curl -s http://127.0.0.1:50005/health`
+  returns 200 before starting, or every thin-text document fails closed.
+- **`fr_papers_pipeline`** — the largest corpus (279,322 chunks before
+  normalization) and the only one that uses `translate.llm.base_url` through the
+  NewAPI gateway with a 51-character token. Its OCR is off; the run is
+  translation-bound (≈ 2 days). Run it last, and consider pointing
+  `translate.postprocess.preprocessed_path` at a staging file so the published
+  corpus is not partial for two days.
