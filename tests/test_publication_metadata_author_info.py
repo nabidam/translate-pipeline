@@ -130,6 +130,20 @@ def test_keeps_prose_that_mentions_an_institution():
     assert author_verdict(text) is None
 
 
+def test_both_rules_run_in_the_served_csv_pass():
+    """Phase 4: the gate-only predicates are also export filters.
+
+    Before this, a chunk translated before the gate rule existed still reached
+    the served CSV, so the export had to reject the same shape itself. They sit
+    after the four moved rules, keeping the attribution phase 2 measured.
+    """
+    names = [fn.__name__ for fn in pp.FILTERS]
+    assert "reject_publication_metadata" in names
+    assert "reject_author_info" in names
+    assert names.index("reject_table_only") < names.index("reject_publication_metadata")
+    assert names.index("reject_publication_metadata") < names.index("reject_language")
+
+
 def test_author_band_comes_from_the_config():
     cfg = yaml.safe_load(open("preprocess_translations.yaml", encoding="utf-8"))
     text = (

@@ -2952,6 +2952,13 @@ FILTERS = (
     reject_caption_only,
     reject_short_pair,
     reject_table_only,
+    # Phase 4 moved the gate-only masthead/author predicates into the served
+    # CSV pass: before this, `source_gate` stopped paying for their translation
+    # but the row still reached the export from older approved chunks. They run
+    # after the four moved rules so a masthead that is also furniture-dominant
+    # keeps its existing attribution.
+    reject_publication_metadata,
+    reject_author_info,
     reject_language,
     reject_foreign_language,
     reject_length,
