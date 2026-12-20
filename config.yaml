@@ -64,6 +64,31 @@ source:
   #   enabled: false
   #   base_url: http://127.0.0.1:50005
   #   timeout_seconds: 600   # per-stream-line gap bound, not whole-document
+  #   # Ingestion mode (roadmap phase 3):
+  #   #   off       never OCR, even when enabled is true
+  #   #   thin_text today's behaviour: OCR only a document whose embedded text
+  #   #             layer is under min_chars_per_page; fail-closed on OCR error
+  #   #   risk      thin_text + OCR for structurally broken digital documents
+  #   #             (the trigger below), falling back to digital on OCR or
+  #   #             quality-gate failure instead of quarantining
+  #   #   all       OCR every non-thin document, same fallback as risk
+  #   # Default thin_text, so adding this key changes no existing instance.
+  #   mode: thin_text
+  #   # Shadow is the instrument, not the switch: run the risk trigger and the
+  #   # OCR arm, write both arms to shadow_log, and keep the digital text in the
+  #   # corpus. Off by default. Only meaningful with mode: risk or all.
+  #   shadow: false
+  #   # shadow_log: logs/ocr_risk_shadow.jsonl
+  #   # Risk trigger, measured on the phase-1 normalized digital text before
+  #   # chunking. Any band firing selects the document. Defaults are the
+  #   # roadmap's first band; the evaluation decides whether they ship.
+  #   risk:
+  #     max_paragraphs_per_page: 1.0      # at or below => no paragraph shape
+  #     max_single_char_line_share: 0.15  # at or above => glyph-per-line layer
+  #     chunks_at_cap_share: 0.0          # above => splitter cutting at the cap
+  #   # Per-ingest-run cap on risk candidates, so a bad threshold cannot spend
+  #   # the OCR budget on a whole corpus in one run.
+  #   max_candidates_per_run: 50
   #   # cache_dir: ocr_cache  # OCR text is cached here by the PDF's sha256 so a
   #   #                       # re-ingest after a quality-gate quarantine does
   #   #                       # not pay the OCR pass again

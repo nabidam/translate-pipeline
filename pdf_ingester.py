@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -47,6 +48,7 @@ from chunk_cache import cache_path
 from extractors import extract as extract_document
 from ocr_client import OcrError, ocr_pdf
 from ocr_quality_gate import OcrQualityGate, resolve_gate_enabled
+import ocr_risk
 
 
 def _resolve_gate_store_dir(qg_cfg, chunks_dir):
@@ -130,13 +132,43 @@ class PdfIngesterWorker:
         # split path regardless of the configured backend. Disabled by
         # default: born-digital corpora pay no cost either way.
         ocr_cfg = dict(source_cfg.get("ocr", {}) or {})
-        self.ocr_enabled = bool(ocr_cfg.get("enabled", False))
+        # Ingestion mode (roadmap phase 3). `thin_text` is today's behaviour:
+        # OCR is consulted only when the embedded layer fails the
+        # min_chars_per_page check, and a thin document that OCR cannot recover
+        # is quarantined. `risk` additionally sends structurally broken digital
+        # documents to OCR, and falls back to the digital arm instead of
+        # quarantining when OCR or its quality gate fails. `all` sends every
+        # non-thin document. `off` disables OCR even if `enabled` is true.
+        self.ocr_mode = str(ocr_cfg.get("mode", "thin_text") or "thin_text").strip().lower()
+        if self.ocr_mode not in ("off", "thin_text", "risk", "all"):
+            raise ValueError(
+                "source.ocr.mode must be 'off', 'thin_text', 'risk' or 'all', "
+                f"got {self.ocr_mode!r}"
+            )
+        self.ocr_enabled = bool(ocr_cfg.get("enabled", False)) and (
+            self.ocr_mode != "off"
+        )
         self.ocr_base_url = str(ocr_cfg.get("base_url", "")).rstrip("/")
         self.ocr_timeout_seconds = float(ocr_cfg.get("timeout_seconds", 600.0))
         if self.ocr_enabled and not self.ocr_base_url:
             raise ValueError(
                 "source.ocr.enabled is true but source.ocr.base_url is empty"
             )
+        # Shadow mode is the instrument, not the switch: run the risk trigger
+        # and the OCR arm, record both arms, and keep the digital text in the
+        # corpus. Off by default; it never changes chunk rows.
+        self.ocr_shadow = bool(ocr_cfg.get("shadow", False))
+        self.ocr_risk = ocr_risk.RiskThresholds.from_config(ocr_cfg.get("risk"))
+        self.ocr_max_candidates_per_run = int(ocr_cfg.get("max_candidates_per_run", 50))
+        if self.ocr_max_candidates_per_run < 0:
+            raise ValueError("source.ocr.max_candidates_per_run must be >= 0")
+        self.ocr_shadow_log = str(
+            ocr_cfg.get("shadow_log")
+            or os.path.join(cfg.get("logs_dir", "logs"), "ocr_risk_shadow.jsonl")
+        )
+        # Per-ingest-run budget for risk candidates. Reset by ingest_new_pdfs so
+        # a restart cannot accumulate spend across runs.
+        self._ocr_candidates_used = 0
         # OCR text cache: OCR is expensive (~5s/page), so its output is stored
         # by the PDF's sha256. A re-ingest after a quality-gate quarantine then
         # retries only the gate, not the OCR pass. Delete a cache file to force
@@ -310,9 +342,11 @@ class PdfIngesterWorker:
         os.makedirs(self.chunks_dir, exist_ok=True)
         self._warned_unknown_dirs = set()
         ocr_state = (
-            f"{self.ocr_base_url} (per-line timeout {self.ocr_timeout_seconds:.0f}s)"
+            f"{self.ocr_base_url} mode={self.ocr_mode}"
+            + (" shadow" if self.ocr_shadow else "")
+            + f" (per-line timeout {self.ocr_timeout_seconds:.0f}s)"
             if self.ocr_enabled
-            else "disabled"
+            else f"disabled (mode={self.ocr_mode})"
         )
         gate_state = (
             f"quality_gate={self.ocr_gate.description} (min_clean_ratio="
@@ -495,6 +529,9 @@ class PdfIngesterWorker:
 
     def ingest_new_pdfs(self, executor=None) -> int:
         """Import every not-yet-seen PDF. Returns the number ingested."""
+        # Risk-mode budget is per run, not per worker lifetime: a restart or a
+        # long-lived scheduler entry must not accumulate OCR spend.
+        self._ocr_candidates_used = 0
         with self.db.get_session() as session:
             existing = {row[0] for row in session.query(Document.rel_path).all()}
 
@@ -578,6 +615,337 @@ class PdfIngesterWorker:
         except Exception as e:
             logger.warning(f"Could not write OCR cache {cache_file}: {e}")
         return text, pages
+
+    def _try_ocr(self, rel_path, abs_path, sha):
+        """Run/cache OCR and clean the result.
+
+        Returns ``(text, error)``. The error string is for the log and the
+        quarantine suffix only; the caller decides whether a failure is a
+        quarantine (thin_text) or a vote for the digital arm (risk).
+        """
+        t0 = time.monotonic()
+        try:
+            text, pages = self._ocr_extract(abs_path, sha)
+        except OcrError as e:
+            logger.warning(f"OCR failed for {rel_path}: {e}")
+            return None, str(e)
+        logger.info(
+            f"OCR finished for {rel_path}: {pages} pages in "
+            f"{time.monotonic() - t0:.0f}s"
+        )
+        return self._clean_extracted_text(text, rel_path), None
+
+    def _normalize_arm(
+        self, text, *, ocr, page_starts, block_starts, is_markdown
+    ):
+        """Phase-1 normalization for one arm.
+
+        OCR text is plain text and has no page offsets of its own, so it is
+        normalized as a single document (the exported offsets would describe
+        the digital page layout, not the OCR blocks). Returns
+        ``(text, page_starts, block_starts, metrics)``; metrics are None when
+        normalization is off.
+        """
+        if not self.normalize_enabled:
+            return (
+                text,
+                () if ocr else page_starts,
+                () if ocr else block_starts,
+                None,
+            )
+        normalized = pp.normalize_document_text(
+            text,
+            self.normalize_cfg,
+            page_starts=() if ocr else page_starts,
+            page_joiner="" if (not ocr and is_markdown) else "\n\n",
+        )
+        # Reflow rewrites the line structure the extractor's block offsets
+        # describe, so the old offsets no longer point at block starts. The
+        # abstract section detector treats a blank line as its first end
+        # boundary, which is the boundary reflow preserves.
+        return normalized.text, normalized.page_starts, (), dict(normalized.metrics)
+
+    def _split_plain(self, text, executor):
+        if not text.strip():
+            return []
+        return executor.submit(
+            split_into_chunks, text, self.max_chars, self.source_language
+        ).result()
+
+    def _split_arm(
+        self, text, executor, *, ocr, page_starts, block_starts, is_markdown
+    ):
+        """Split one arm's text. Never mixes the OCR and digital splitters."""
+        if ocr:
+            # The OCR quality gate may reorder or drop chunks, so OCR text
+            # always takes the plain (pysbd) path.
+            return self._split_plain(text, executor), []
+        if is_markdown:
+            return self._split_markdown(text, page_starts)
+        return self._split_with_sections(
+            text,
+            lambda value: self._split_plain(value, executor),
+            page_starts,
+            block_starts=block_starts,
+        )
+
+    def _split_or_quarantine(
+        self,
+        rel_path,
+        sha,
+        domain,
+        page_count,
+        subfield,
+        text,
+        executor,
+        *,
+        ocr,
+        page_starts,
+        block_starts,
+        is_markdown,
+    ):
+        """Split or quarantine the document; ``None`` means already handled."""
+        try:
+            return self._split_arm(
+                text,
+                executor,
+                ocr=ocr,
+                page_starts=page_starts,
+                block_starts=block_starts,
+                is_markdown=is_markdown,
+            )
+        except Exception as e:
+            if _is_executor_lifecycle_error(executor, e):
+                raise
+            self._quarantine(
+                rel_path, sha, domain, page_count, f"split_error: {e}",
+                subfield=subfield,
+            )
+            return None
+
+    def _language_reason(self, text):
+        return pp.source_document_language_reason(
+            text,
+            self.source_language,
+            min_doc_cyrillic_ratio=self.min_doc_cyrillic_ratio,
+            min_doc_han_ratio=self.min_doc_han_ratio,
+            max_doc_kana_share=self.max_doc_kana_share,
+            min_doc_latin_ratio=self.min_doc_latin_ratio,
+        )
+
+    def _gate_ocr_chunks(self, rel_path, sha, chunks):
+        """Run the OCR quality gate over one arm's chunks.
+
+        Returns ``(kept_chunks, failure_reason)``. ``failure_reason`` is None
+        when the arm survived; a string means the arm must not enter the corpus
+        (thin_text quarantines, risk falls back to the digital arm). The reason
+        strings are the legacy quarantine reasons, unchanged.
+        """
+        pre_gate_count = len(chunks)
+        kept, records, gate_error = self.ocr_gate.process_chunks(rel_path, sha, chunks)
+        if gate_error is not None:
+            return None, f"ocr_quality_gate_unavailable: {gate_error[:200]}"
+        rejected = [r for r in records if r["status"] == "rejected"]
+        if rejected:
+            logger.info(
+                f"OCR quality gate {rel_path} [{self.ocr_gate.mode}]: "
+                f"{len(rejected)}/{pre_gate_count} chunk(s) rejected "
+                f"(log {self.ocr_gate.reject_log}, "
+                f"store {self.ocr_gate.store_file(sha)})"
+            )
+        if (
+            self.ocr_gate_min_clean_ratio > 0
+            and pre_gate_count > 0
+            and len(kept) / pre_gate_count < self.ocr_gate_min_clean_ratio
+        ):
+            ratio = len(kept) / pre_gate_count
+            return (
+                None,
+                f"ocr_quality_gate (clean ratio {ratio:.2f} < "
+                f"{self.ocr_gate_min_clean_ratio:.2f})",
+            )
+        if not kept:
+            return None, "ocr_quality_gate_rejected_all"
+        return kept, None
+
+    def _gate_stats(self, chunks):
+        """Deterministic source-gate pass/reject counts for a shadow record."""
+        if self._block_gate is None:
+            return {}
+        reasons = Counter(self._block_gate(chunk) for chunk in chunks)
+        passed = reasons.pop(None, 0)
+        return {
+            "gate_pass": passed,
+            "gate_reject": sum(reasons.values()),
+            "gate_reasons": dict(reasons.most_common()),
+        }
+
+    def _prepare_risk_ocr(self, rel_path, sha, ocr_text, executor):
+        """Build the candidate OCR arm: normalize, check, split and gate it.
+
+        Returns ``(arm_info, failure_reason)``. ``arm_info`` is None when the
+        arm must not replace digital; no exception from OCR text handling is
+        allowed to quarantine a document that has usable digital text.
+        """
+        text, page_starts, block_starts, metrics = self._normalize_arm(
+            ocr_text,
+            ocr=True,
+            page_starts=(),
+            block_starts=(),
+            is_markdown=False,
+        )
+        language_reason = self._language_reason(text)
+        if language_reason:
+            return None, f"ocr_arm_language: {language_reason}"
+        try:
+            chunks, _ = self._split_arm(
+                text,
+                executor,
+                ocr=True,
+                page_starts=page_starts,
+                block_starts=block_starts,
+                is_markdown=False,
+            )
+        except Exception as e:
+            if _is_executor_lifecycle_error(executor, e):
+                raise
+            return None, f"ocr_arm_split_error: {e}"
+        if self.ocr_gate is not None:
+            kept, failure = self._gate_ocr_chunks(rel_path, sha, chunks)
+            if failure is not None:
+                return None, failure
+            chunks = kept
+        return (
+            {
+                "text": text,
+                "page_starts": page_starts,
+                "block_starts": block_starts,
+                "metrics": metrics,
+                "chunks": chunks,
+            },
+            None,
+        )
+
+    def _shadow_ocr_stats(self, rel_path, sha, ocr_text, executor):
+        """Measure the OCR arm for the shadow log without touching the corpus."""
+        stats: dict[str, Any] = {"status": "ok"}
+        try:
+            text, page_starts, block_starts, metrics = self._normalize_arm(
+                ocr_text,
+                ocr=True,
+                page_starts=(),
+                block_starts=(),
+                is_markdown=False,
+            )
+            stats["chars"] = len(text)
+            stats["normalized_metrics"] = metrics
+            chunks, _ = self._split_arm(
+                text,
+                executor,
+                ocr=True,
+                page_starts=page_starts,
+                block_starts=block_starts,
+                is_markdown=False,
+            )
+            stats["chunks"] = len(chunks)
+            stats.update(self._gate_stats(chunks))
+            if self.ocr_gate is not None:
+                kept, failure = self._gate_ocr_chunks(rel_path, sha, chunks)
+                stats["quality_gate"] = {
+                    "kept": None if kept is None else len(kept),
+                    "rejected": (
+                        None if kept is None else len(chunks) - len(kept)
+                    ),
+                    "failure": failure,
+                }
+                if failure is not None:
+                    stats["status"] = "quality_gate_failed"
+        except Exception as e:
+            if _is_executor_lifecycle_error(executor, e):
+                raise
+            stats["status"] = "error"
+            stats["error"] = str(e)
+        return stats
+
+    def _run_shadow(
+        self,
+        rel_path,
+        abs_path,
+        sha,
+        domain,
+        page_count,
+        digital_text,
+        digital_chunks,
+        decision,
+        selected,
+        executor,
+    ):
+        """Measure the OCR arm for a risk candidate and keep digital.
+
+        Writes one comparison record: trigger metrics, both arms' chunk counts
+        and deterministic gate pass rates, and the OCR quality gate's verdict.
+        Never raises into the corpus path: an OCR/gate/split failure is a
+        recorded status, because the digital arm is already safe.
+        """
+        arms: dict[str, dict] = {
+            "digital": {
+                "chars": len(digital_text),
+                "chunks": len(digital_chunks),
+                **self._gate_stats(digital_chunks),
+            }
+        }
+        record = {
+            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+            "rel_path": rel_path,
+            "sha256": sha,
+            "domain": domain,
+            "page_count": page_count,
+            "mode": self.ocr_mode,
+            "shadow": True,
+            "trigger": (
+                decision.as_record()
+                if decision is not None
+                else {"selected": selected, "reasons": [], "metrics": {}}
+            ),
+            "budget_exhausted": False,
+            "arms": arms,
+            "chosen": "digital",
+        }
+        if not selected:
+            self._write_shadow_record(record)
+            return record
+        if self._ocr_candidates_used >= self.ocr_max_candidates_per_run:
+            record["budget_exhausted"] = True
+            arms["ocr"] = {"status": "skipped_budget"}
+            self._write_shadow_record(record)
+            return record
+
+        self._ocr_candidates_used += 1
+        ocr_text, ocr_error = self._try_ocr(rel_path, abs_path, sha)
+        if ocr_text is None:
+            arms["ocr"] = {"status": "error", "error": ocr_error}
+        elif len(ocr_text.strip()) < self.min_chars_per_page * max(page_count, 1):
+            arms["ocr"] = {"status": "low_text", "raw_chars": len(ocr_text)}
+        else:
+            ocr_arm = {"status": "ok", "raw_chars": len(ocr_text)}
+            ocr_arm.update(
+                self._shadow_ocr_stats(rel_path, sha, ocr_text, executor)
+            )
+            arms["ocr"] = ocr_arm
+        self._write_shadow_record(record)
+        return record
+
+    def _write_shadow_record(self, record):
+        try:
+            directory = os.path.dirname(self.ocr_shadow_log)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(self.ocr_shadow_log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as e:
+            logger.warning(
+                f"Could not write OCR shadow record {self.ocr_shadow_log}: {e}"
+            )
 
     def _active_duplicate(self, sha):
         """Return an ACTIVE document with this content hash, or None.
@@ -707,23 +1075,14 @@ class PdfIngesterWorker:
         if thin_text:
             # Scanned / no text layer. With source.ocr enabled, try the OCR
             # service before quarantining. A 0-page PDF has nothing to
-            # render, so OCR is skipped for it.
+            # render, so OCR is skipped for it. This path stays fail-closed in
+            # every mode: a thin document has no usable digital arm to fall
+            # back to, so an OCR failure is a quarantine, not a vote.
             ocr_text = None
             ocr_error = None
             if self.ocr_enabled and page_count > 0:
-                t0 = time.monotonic()
-                try:
-                    ocr_text, ocr_pages = self._ocr_extract(abs_path, sha)
-                except OcrError as e:
-                    ocr_error = str(e)
-                    logger.warning(f"OCR failed for {rel_path}: {e}")
-                if ocr_text is not None:
-                    logger.info(
-                        f"OCR finished for {rel_path}: {ocr_pages} pages in "
-                        f"{time.monotonic() - t0:.0f}s"
-                    )
+                ocr_text, ocr_error = self._try_ocr(rel_path, abs_path, sha)
             if ocr_text is not None:
-                ocr_text = self._clean_extracted_text(ocr_text, rel_path)
                 ocr_len = len(ocr_text.strip())
                 if ocr_len >= self.min_chars_per_page * page_count:
                     logger.info(
@@ -752,122 +1111,184 @@ class PdfIngesterWorker:
 
         # Phase 1: the text every downstream stage sees is the text the export
         # cleaner used to produce only after chunking, gating and translation.
-        # Runs after the thin-text/OCR decision (both arms) and before the
-        # document language check and the split. Config off by default.
+        # Runs after the thin-text/OCR decision and before the document
+        # language check and the split. Config off by default.
         page_starts = result.page_starts
         block_starts = result.block_starts
         normalize_metrics: dict | None = None
-        if self.normalize_enabled:
-            normalized = pp.normalize_document_text(
-                full_text,
-                self.normalize_cfg,
-                page_starts=() if ocr_used else result.page_starts,
-                page_joiner=(
-                    "" if (not ocr_used and result.is_markdown) else "\n\n"
-                ),
-            )
-            full_text = normalized.text
-            page_starts = normalized.page_starts
-            # Reflow rewrites the line structure the extractor's block offsets
-            # describe, so the old offsets no longer point at block starts. The
-            # abstract section detector treats a blank line as its first end
-            # boundary, which is the boundary reflow preserves.
-            block_starts = ()
-            normalize_metrics = dict(normalized.metrics)
-
-        language_reason = pp.source_document_language_reason(
-            full_text,
-            self.source_language,
-            min_doc_cyrillic_ratio=self.min_doc_cyrillic_ratio,
-            min_doc_han_ratio=self.min_doc_han_ratio,
-            max_doc_kana_share=self.max_doc_kana_share,
-            min_doc_latin_ratio=self.min_doc_latin_ratio,
-        )
-        if language_reason:
-            self._quarantine(
-                rel_path,
-                sha,
-                domain,
-                page_count,
-                language_reason,
-                subfield=subfield,
-            )
-            return
-
-        def split_plain(text: str) -> list[str]:
-            if not text.strip():
-                return []
-            return executor.submit(
-                split_into_chunks, text, self.max_chars, self.source_language
-            ).result()
-
+        risk_decision = None
+        risk_record: dict | None = None
+        chunks: list[str] = []
         split_sections: list[tuple[int, int]] | None = None
-        try:
-            if ocr_used:
-                # The OCR quality gate may reorder or drop chunks.
-                chunks = split_plain(full_text)
-            elif result.is_markdown:
-                # Gate-aware packing runs in-thread: the block gate closes over the
-                # lingua detector (not picklable to the process pool). pysbd is only
-                # invoked for the rare oversized block.
-                chunks, split_sections = self._split_markdown(full_text, page_starts)
+
+        if thin_text:
+            full_text, page_starts, block_starts, normalize_metrics = (
+                self._normalize_arm(
+                    full_text,
+                    ocr=True,
+                    page_starts=page_starts,
+                    block_starts=block_starts,
+                    is_markdown=False,
+                )
+            )
+            language_reason = self._language_reason(full_text)
+            if language_reason:
+                self._quarantine(
+                    rel_path, sha, domain, page_count, language_reason,
+                    subfield=subfield,
+                )
+                return
+            split = self._split_or_quarantine(
+                rel_path, sha, domain, page_count, subfield, full_text, executor,
+                ocr=True, page_starts=page_starts, block_starts=block_starts,
+                is_markdown=False,
+            )
+            if split is None:
+                return
+            chunks, split_sections = split
+            if self.ocr_gate is not None:
+                # Legacy fail-closed: a thin document has no digital arm to
+                # fall back to, so a gate failure quarantines.
+                kept, failure = self._gate_ocr_chunks(rel_path, sha, chunks)
+                if failure is not None:
+                    self._quarantine(
+                        rel_path, sha, domain, page_count, failure,
+                        subfield=subfield,
+                    )
+                    return
+                chunks = kept
+        else:
+            # Digital arm normalization. The trigger reads this text, not the
+            # raw extraction: phase 1 is what removes the line-break artefact
+            # OCR used to compensate for.
+            full_text, page_starts, block_starts, normalize_metrics = (
+                self._normalize_arm(
+                    full_text,
+                    ocr=False,
+                    page_starts=page_starts,
+                    block_starts=block_starts,
+                    is_markdown=result.is_markdown,
+                )
+            )
+            digital_text, digital_page_starts, digital_block_starts = (
+                full_text, page_starts, block_starts
+            )
+            digital_metrics = normalize_metrics
+            language_reason = self._language_reason(full_text)
+            if language_reason:
+                self._quarantine(
+                    rel_path, sha, domain, page_count, language_reason,
+                    subfield=subfield,
+                )
+                return
+
+            use_risk = self.ocr_enabled and self.ocr_mode in ("risk", "all")
+            selected = False
+            if use_risk:
+                risk_decision = ocr_risk.decide(
+                    full_text,
+                    page_count,
+                    self.max_chars,
+                    self.ocr_risk,
+                    self.source_language,
+                )
+                selected = self.ocr_mode == "all" or risk_decision.selected
+
+            if use_risk and selected and not self.ocr_shadow:
+                # Try the OCR arm first: the whole document moves to it or
+                # stays digital, never a per-chunk mix.
+                risk_fallback_reason = None
+                if self._ocr_candidates_used >= self.ocr_max_candidates_per_run:
+                    risk_fallback_reason = "budget_exhausted"
+                else:
+                    self._ocr_candidates_used += 1
+                    ocr_text, ocr_error = self._try_ocr(rel_path, abs_path, sha)
+                    if ocr_text is None:
+                        risk_fallback_reason = (
+                            f"ocr_failed: {(ocr_error or '')[:200]}"
+                        )
+                    elif len(ocr_text.strip()) < self.min_chars_per_page * max(
+                        page_count, 1
+                    ):
+                        risk_fallback_reason = "ocr_low_text"
+                    else:
+                        arm_info, failure = self._prepare_risk_ocr(
+                            rel_path, sha, ocr_text, executor
+                        )
+                        if arm_info is None:
+                            risk_fallback_reason = failure or "ocr_arm_rejected"
+                        else:
+                            chunks = arm_info["chunks"]
+                            full_text = arm_info["text"]
+                            page_starts = arm_info["page_starts"]
+                            block_starts = arm_info["block_starts"]
+                            normalize_metrics = arm_info["metrics"]
+                            ocr_used = True
+                if chunks:
+                    risk_record = {
+                        "trigger": risk_decision.as_record(),
+                        "shadow": False,
+                        "chosen": "ocr",
+                    }
+                else:
+                    logger.info(
+                        f"OCR risk {rel_path}: staying digital "
+                        f"({risk_fallback_reason})"
+                    )
+                    full_text = digital_text
+                    page_starts = digital_page_starts
+                    block_starts = digital_block_starts
+                    normalize_metrics = digital_metrics
+                    ocr_used = False
+                    risk_record = {
+                        "trigger": risk_decision.as_record(),
+                        "shadow": False,
+                        "chosen": "digital",
+                        "fallback_reason": risk_fallback_reason,
+                    }
+                    split = self._split_or_quarantine(
+                        rel_path, sha, domain, page_count, subfield,
+                        full_text, executor,
+                        ocr=False, page_starts=page_starts,
+                        block_starts=block_starts,
+                        is_markdown=result.is_markdown,
+                    )
+                    if split is None:
+                        return
+                    chunks, split_sections = split
             else:
-                chunks, split_sections = self._split_with_sections(
-                    full_text, split_plain, page_starts, block_starts=block_starts,
+                # Digital corpus path: no trigger, mode thin_text, or shadow
+                # mode (which keeps this arm and measures the other).
+                split = self._split_or_quarantine(
+                    rel_path, sha, domain, page_count, subfield, full_text,
+                    executor,
+                    ocr=False, page_starts=page_starts,
+                    block_starts=block_starts,
+                    is_markdown=result.is_markdown,
                 )
-        except Exception as e:
-            if _is_executor_lifecycle_error(executor, e):
-                raise
-            self._quarantine(
-                rel_path, sha, domain, page_count, f"split_error: {e}",
-                subfield=subfield,
-            )
-            return
-        gate_active = ocr_used and self.ocr_gate is not None
-        if gate_active:
-            # LLM quality gate over the OCR'd chunks (OCR documents only:
-            # born-digital text has no OCR errors to judge). Clean chunks are
-            # kept, dirty ones dropped and recorded in the gate's reject log.
-            pre_gate_count = len(chunks)
-            kept, records, gate_error = self.ocr_gate.process_chunks(
-                rel_path, sha, chunks
-            )
-            if gate_error is not None:
-                # Fail-closed: no verdict, no unvetted text in the corpus.
-                # Re-ingesting the quarantine retries the gate cheaply because
-                # the OCR text itself is cached.
-                self._quarantine(
-                    rel_path, sha, domain, page_count,
-                    f"ocr_quality_gate_unavailable: {gate_error[:200]}",
-                    subfield=subfield,
-                )
-                return
-            rejected = [r for r in records if r["status"] == "rejected"]
-            if rejected:
-                logger.info(
-                    f"OCR quality gate {rel_path} [{self.ocr_gate.mode}]: "
-                    f"{len(rejected)}/{pre_gate_count} chunk(s) rejected "
-                    f"(log {self.ocr_gate.reject_log}, "
-                    f"store {self.ocr_gate.store_file(sha)})"
-                )
-            if (
-                self.ocr_gate_min_clean_ratio > 0
-                and pre_gate_count > 0
-                and len(kept) / pre_gate_count < self.ocr_gate_min_clean_ratio
-            ):
-                ratio = len(kept) / pre_gate_count
-                self._quarantine(
-                    rel_path, sha, domain, page_count,
-                    f"ocr_quality_gate (clean ratio {ratio:.2f} < "
-                    f"{self.ocr_gate_min_clean_ratio:.2f})",
-                    subfield=subfield,
-                )
-                return
-            chunks = kept
+                if split is None:
+                    return
+                chunks, split_sections = split
+                if use_risk and self.ocr_shadow:
+                    risk_record = self._run_shadow(
+                        rel_path,
+                        abs_path,
+                        sha,
+                        domain,
+                        page_count,
+                        digital_text,
+                        chunks,
+                        risk_decision,
+                        selected,
+                        executor,
+                    )
+                    # Shadow never changes the corpus.
+                    ocr_used = False
+
         if not chunks:
             self._quarantine(
                 rel_path, sha, domain, page_count,
-                "ocr_quality_gate_rejected_all" if gate_active else "no_chunks_after_split",
+                "no_chunks_after_split",
                 subfield=subfield,
             )
             return
@@ -916,7 +1337,8 @@ class PdfIngesterWorker:
 
         if normalize_metrics is not None:
             self._record_normalize_metrics(
-                rel_path, sha, domain, page_count, ocr_used, chunks, normalize_metrics
+                rel_path, sha, domain, page_count, ocr_used, chunks,
+                normalize_metrics, ocr_risk=risk_record,
             )
 
         logger.info(
@@ -924,12 +1346,14 @@ class PdfIngesterWorker:
         )
 
     def _record_normalize_metrics(
-        self, rel_path, sha, domain, page_count, ocr_used, chunks, metrics
+        self, rel_path, sha, domain, page_count, ocr_used, chunks, metrics,
+        *, ocr_risk=None,
     ):
         """Append the per-document normalization record to the sidecar log.
 
-        Phase 3's OCR trigger reads these metrics, so they are measured once
-        here instead of being recomputed later. A write failure never fails the
+        Phase 3's OCR trigger reads the same normalizer output, so the
+        decision and any fallback are recorded here instead of being
+        recomputed from chunk text later. A write failure never fails the
         ingest: the document is already committed, and the log is diagnostic.
         """
         record = {
@@ -948,6 +1372,8 @@ class PdfIngesterWorker:
                 pp.repeated_header_lines(chunks, cfg=self.normalize_cfg)
             ),
         }
+        if ocr_risk is not None:
+            record["ocr_risk"] = ocr_risk
         try:
             directory = os.path.dirname(self.normalize_metrics_log)
             if directory:
