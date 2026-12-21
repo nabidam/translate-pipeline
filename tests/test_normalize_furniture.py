@@ -186,3 +186,42 @@ def test_markdown_document_also_loses_its_furniture():
     assert "第 7 页" not in result.text
     assert "# 标题" in result.text
     assert result.page_starts == ()
+
+
+def test_classifier_caps_first_on_a_line_the_length_of_a_book(monkeypatch):
+    r"""A single OCR line can hold a whole book (zh_books 0028: 1,043,923 chars).
+
+    `furniture_line_kind` used to run `FURNITURE_CONTACT_RE.search(text)` before
+    the `len(text) <= 100` check. The pattern starts with `[\w.+-]+`, and `\w`
+    is Unicode, so on a Han line with no `@` the greedy run walks to the end and
+    backtracks one character at a time — quadratic, minutes for one line. Each
+    branch must test the cheap length cap first: a line over the cap is rejected
+    either way, so no pattern needs to see it.
+    """
+    seen: list[tuple[str, int]] = []
+
+    class Recorder:
+        def __init__(self, name):
+            self.name = name
+
+        def search(self, text):
+            seen.append((self.name, len(text)))
+            return None
+
+        def match(self, text):
+            seen.append((self.name, len(text)))
+            return None
+
+    for name in (
+        "FURNITURE_CONTACT_RE",
+        "FURNITURE_POSTAL_RE",
+        "FURNITURE_AFFILIATION_RE",
+        "FURNITURE_METADATA_RE",
+    ):
+        monkeypatch.setattr(pp, name, Recorder(name))
+
+    line = "水" * 200_000
+    assert pp.furniture_line_kind(line) is None
+    # 200k Han chars under the old order cost minutes; under the new one no
+    # capped pattern is consulted at all.
+    assert seen == []

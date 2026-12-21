@@ -2294,27 +2294,34 @@ def furniture_line_kind(line, repeated=frozenset(), edge=False):
         return "repeated"
     if FURNITURE_AUTHOR_START_RE.match(text):
         return "author"
+    # The length cap goes first in every branch below. It used to be second,
+    # which made the regex the gate: `FURNITURE_CONTACT_RE` starts with
+    # `[\w.+-]+`, and `\w` is Unicode, so on one line of OCR text with a
+    # million Han characters and no `@` the greedy run backtracks over the
+    # whole line — quadratic, minutes per line (zh_books 0028, 2026-12-21).
+    # Ordering the cheap test first cannot change the verdict: a longer line
+    # fails the cap either way.
     # A contact line is furniture only while it *is* the contact line; a
     # sentence that happens to quote an address is longer.
-    if FURNITURE_CONTACT_RE.search(text) and len(text) <= 100:
+    if len(text) <= 100 and FURNITURE_CONTACT_RE.search(text):
         return "author"
     if (
-        FURNITURE_POSTAL_RE.search(text)
+        len(text) <= 80
+        and FURNITURE_POSTAL_RE.search(text)
         and FURNITURE_AFFILIATION_RE.search(text)
-        and len(text) <= 80
     ):
         return "author"
     # `本文第 3 期试验…。` is prose that mentions a volume, so a line ending a
     # sentence is never metadata.
     if (
-        FURNITURE_METADATA_RE.search(text)
-        and len(text) <= 120
+        len(text) <= 120
+        and FURNITURE_METADATA_RE.search(text)
         and not text.endswith(("。", "！", "？"))
     ):
         return "metadata"
     if (
-        FURNITURE_AFFILIATION_RE.search(text)
-        and len(text) <= 40
+        len(text) <= 40
+        and FURNITURE_AFFILIATION_RE.search(text)
         and not text.endswith("。")
     ):
         return "author"
