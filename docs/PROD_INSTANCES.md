@@ -1086,20 +1086,20 @@ so a gate quarantine can be retried without re-OCR.
 
 Prepared 2026-12-21. Code was unpacked on 2026-12-20 16:22 (`main` @
 `cdc9274`); the config was written, the database initialized, and the corpus
-re-homed on 2026-12-21. **The corpus has not been ingested yet** (no documents,
-no chunks), the daemon has never been started, and no translation call has been
-made. It is the long-form French counterpart of `fr_papers_pipeline`.
+re-homed on 2026-12-21. The daemon started the same day at 19:12, ingested all
+43 books and is translating (state in §"First run" below). It is the long-form
+French counterpart of `fr_papers_pipeline`.
 
 | | |
 |---|---|
 | Path | `/mnt/g/Translator/projects/abaspour_test/fr_books_pipeline` |
-| Database | `fr_books_db` (created 2026-12-21 in the `scholarpipe-postgres` container; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics` — all 0 rows) |
+| Database | `fr_books_db` (created 2026-12-21 in the `scholarpipe-postgres` container; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics`) |
 | Corpus | `books/general/` — **43 French textbooks, 705 MB**; moved out of `books/` on 2026-12-21 so every PDF sits in the `general` domain dir. `books/download_report.xlsx` (the download manifest) stays at `books/` root and is ignored by the ingester |
 | Input root | `./books`; only directories named in `source.domain_dirs` are walked |
 | `.env` vars | `POSTGRES_URL` (= `fr_books_db`), `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2`, `LOCAL_DEEPSEEK_API_KEY` (copied from `zh_books_pipeline`; the 33000 gateway validates it) |
 | Code | `main` @ `cdc9274` (Dec 20 2026). md5-verified 2026-12-21 on `main.py`, `pdf_ingester.py`, `ocr_risk.py`, `preprocess_translations.py`, `source_gate.py`, `normal_translator.py`, `db_manager.py` |
 | Venv | `./.venv`, Python **3.13.18**, created 2026-12-21 with `uv sync` (`/mnt/e/wsl/.local/bin/uv`). The other instances run 3.14.5 (see the deploy note below) |
-| Config backups | `config.yaml.pre-fr-books.bak`, `.env.pre-fr-books.bak` (both the untouched `cdc9274` defaults, taken 2026-12-21) |
+| Config backups | `config.yaml.pre-fr-books.bak`, `.env.pre-fr-books.bak` (the untouched `cdc9274` defaults, 2026-12-21), `config.yaml.pre-mdf14.bak` (before the model rename, 2026-12-21 19:05) |
 
 ### Config highlights (live `config.yaml`, written 2026-12-21)
 
@@ -1115,11 +1115,19 @@ made. It is the long-form French counterpart of `fr_papers_pipeline`.
   `api_batches`/`translation_requests` stay empty by design and
   `documents`/`chunks` are the tables to monitor.
 - `translate.llm`: local gateway `http://127.0.0.1:33000/v1`,
-  `model: deepseek-4.1-flash`, `timeout: 300`, `max_retries: 3`,
-  `api_key_envs: [LOCAL_DEEPSEEK_API_KEY]`, `disabled_keys: []` — the same
-  translator as `zh_books_pipeline` / `fr_papers_pipeline`.
+  `model: mdf-14`, `timeout: 300`, `max_retries: 3`,
+  `api_key_envs: [LOCAL_DEEPSEEK_API_KEY]`, `disabled_keys: []`. **The model
+  was renamed on this gateway on 2026-12-21**: `/v1/models` now lists
+  `mdf-14` only, and the old `deepseek-4.1-flash` name answers
+  `404 model_not_found` (the completion body still reports the old string, an
+  alias cosmetic). The three older `normal` instances were left untouched that
+  day by request, so they fail every cycle until their configs are changed
+  too. The `local_deepseek` section (OCR judge, unused while OCR is off) was
+  pointed at the same gateway/model with `max_tokens: 8192` so enabling OCR
+  later does not hit the reasoning-budget trap (`deepseek-4.1-flash`-class
+  models eat the default 512-token verdict budget on reasoning).
 - `translate.normal`: `workers: 8`, `batch_size: 500`,
-  `extra_body: {reasoning_effort: none}` (required for `deepseek-4.1-flash`;
+  `extra_body: {reasoning_effort: none}` (required for this model family;
   without it every chunk burns hidden reasoning tokens and a 500-chunk cycle
   takes hours).
 - `include_domain_context: false` — every document is domain `general`, so a
@@ -1139,7 +1147,7 @@ made. It is the long-form French counterpart of `fr_papers_pipeline`.
 - approval: `llm.enabled: false`, `source_gate.enabled: true`;
   `math_protection.enabled: true`
 - `source.ocr` left **disabled** (decision 2026-12-21): the 50005 service was
-  up at the time, but the first ingest should show how many books actually lack
+  up at the time, but the first ingest had to show how many books actually lack
   a text layer before paying GPU time. Scans quarantine as `no_text_layer` and
   are recoverable with `scripts/reingest_no_text_layer.py` after OCR is enabled
   — the config shape to copy is `zh_books_pipeline`'s (`mode: thin_text`,
@@ -1156,24 +1164,49 @@ made. It is the long-form French counterpart of `fr_papers_pipeline`.
   `documents`, `chunks`, `api_batches`, `translation_requests`,
   `dataset_metrics` created, all 0 rows.
 - Gateway probe with the instance's `LOCAL_DEEPSEEK_API_KEY`:
-  `GET /v1/models` → 200, listing `deepseek-4.1-flash` (and
-  `Qwen-3.8-27B`); one chat completion → 200.
+  `GET /v1/models` → 200 (`deepseek-4.1-flash` and `Qwen-3.8-27B` at the time;
+  `mdf-14` only after the same-day rename); one chat completion → 200.
 - `load_config()` + `build_accounts()` on the instance venv: config parses,
   `input_root=./books`, 13 domain dirs, `normalize` on, `ocr` absent,
   `fr`→`fa`, `backend: normal`, 1 LLM account built. `translate_batches/`
   created. Nothing contacted OpenAI or wrote to the DB.
 
-### Before the first run
+### First run (2026-12-21, daemon started 19:12)
 
-1. Ingest + gate-evaluate (zero-cost, no translation; this is what fills the
-   DB): `./.venv/bin/python main.py --once --poll-only`. It also prints the
-   OCR-disabled quarantine count, which decides whether to enable `source.ocr`.
-2. Start the daemon when translation is wanted:
-   `setsid nohup ./.venv/bin/python main.py >> logs/daemon_fr_books.log 2>&1
-   < /dev/null &` from the instance dir. The 33000 gateway is shared with
-   `fr_papers_pipeline`, `zh_books_pipeline`, and `zh_papers_pipeline`, so a
-   concurrent run competes for the same GPU slots — check `pgrep -af main.py`
-   and `readlink /proc/<pid>/cwd` before starting anything.
+Daemon: `.venv/bin/python main.py` (pid 196392), started with
+`setsid nohup … >> logs/daemon_fr_books.log 2>&1 < /dev/null &` from the
+instance dir. Ingest ran inline in the first cycle (normalize is on):
+**43 PDFs → 39 ACTIVE + 4 QUARANTINED**, **42,666 chunks**, approval fully
+evaluated (27,222 approved / 15,444 source-gate rejects, 0 errors). At
+~19:40 the state was `DONE` 498 / `PENDING` 42,168 with only the approved set
+left to translate.
+
+First translation cycle: 500 locked, 498 `DONE`, ~11.5 min wall, i.e. ~43
+chunks/min at `workers: 8`; the whole 27k approved set is ~12 h of GPU time.
+Two operational facts:
+
+- The 4 quarantines are 3 genuine scans (`no_text_layer`: 0, 0 and 57 chars
+  over 228/350/395 pages) and 1 `foreign_language_document
+  (lingua=english conf=1.000)` on `0033_Mécanique des fluides appliquée.pdf`.
+  That file is **not the book**: it is a 3-page English *book review* from
+  J. Fluid Mech. 413 (2000) saved under the book's name. The quarantine is
+  correct; the source PDF needs re-downloading if that title is wanted.
+- `logs/daemon_fr_books.log` and `logs/quick_pipeline.log` carry the same
+  lines on this host (`/mnt/g` drvfs); treat `quick_pipeline.log` as
+  authoritative, as on `zh_books_pipeline`.
+
+A 2-hourly health check is scheduled in the operator's OpenCode session
+(daemon liveness + DB funnel + log errors + gateway model check); it restarts
+the daemon if it is dead and reports, but does not edit config.
+
+Restart / follow-up routine:
+
+1. `pgrep -af main.py` + `readlink /proc/<pid>/cwd` to prove ownership before
+   touching anything — the 33000 gateway is shared with `fr_papers_pipeline`,
+   `zh_books_pipeline`, and `zh_papers_pipeline`, and all four compete for the
+   same GPU slots.
+2. Start: `setsid nohup ./.venv/bin/python main.py >> logs/daemon_fr_books.log
+   2>&1 < /dev/null &` from the instance dir.
 3. After translation, run `./.venv/bin/python rebuild_dataset_metrics.py
    --apply` (normal-mode cycles update the aggregate incrementally, which is
    what produced the doubling on the French papers instance).
@@ -1259,12 +1292,13 @@ made. It is the long-form French counterpart of `fr_papers_pipeline`.
   Note the CSV domain column is the literal `general` here, not a real
   classification.
 - **`fr_books_pipeline`** (added 2026-12-21) is the sixth prod instance: `main`
-  @ `cdc9274`, DB `fr_books_db`, `books/general/` (43 French textbooks, 705 MB,
-  not yet ingested), `backend: normal` with `deepseek-4.1-flash` @33000 and the
-  same `reasoning_effort: none` extra body. It shares the 33000 gateway with the
-  other three `normal` instances, so run at most one of them at a time unless
-  the GPU has slots to spare. `include_domain_context` is off (everything is
-  domain `general`) and `source.ocr` is off pending the first ingest.
+  @ `cdc9274`, DB `fr_books_db`, `books/general/` (43 French textbooks, 705 MB),
+  `backend: normal` on the 33000 gateway. Its model was switched to `mdf-14` on
+  2026-12-21 when that gateway renamed `deepseek-4.1-flash` (old name → 404);
+  the other three `normal` instances still name the old model, so they fail
+  until updated. It shares the gateway with them, so all four compete for the
+  same GPU slots. `include_domain_context` is off (everything is domain
+  `general`) and `source.ocr` is off (3 of the 43 books are scans).
 
 ## 9. Refreshing This Snapshot
 
