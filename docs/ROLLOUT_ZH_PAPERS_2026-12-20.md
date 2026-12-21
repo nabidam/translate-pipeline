@@ -234,8 +234,13 @@ rather than left on a different model generation:
 - The daemon was restarted; it recovered 500 orphaned `SUBMITTING` chunks and
   the first cycle logs `model=mdf-14`.
 
-Cost: all three instances now share one gateway, so per-instance throughput
-drops while the aggregate stays roughly flat.
+Cost, measured over the following hours: the aggregate fell from ~61 to
+~51 chunks/min and `zh_papers` itself from ~45 to 4–8 chunks/min, holding one
+socket while its other seven workers sat in 300 s retries. The endpoint does
+not queue fairly: `zh_papers` produced 500 chunks per 68 min, `fr_papers`
+alternated 74 chunks/min cycles with 40-minute near-stalls. On 2026-12-22 the
+owner decided to **keep the gateway anyway** rather than revert, so the
+throughput cost is accepted and the ETA in the runbook stands on that basis.
 
 ### The reasoning model was burning 7x the tokens
 

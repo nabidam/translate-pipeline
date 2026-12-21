@@ -129,6 +129,12 @@ afterwards.
 Compare against the pre-backfill table. Target-side issues (`too_short`,
 `persian_hamza_omission`) are only meaningful on a fully translated corpus.
 
+Terminal failures are part of the delta, not a bug to chase. On 2026-12-22
+`zh_books` had 563 chunks at `attempts=4`, nearly all `target_tex_invented`
+(the model writes TeX the source never had) on the math and physics books, and
+the owner accepted the row loss instead of a requeue pass. Report the shortfall
+per instance against the pre-backfill row count and leave those rows out.
+
 ## 8. Failure modes seen in round 1
 
 | Symptom | Cause | Fix |
