@@ -201,6 +201,18 @@ both 51 chars), as does a real `deepseek-4.1-flash` completion. Those two need
 no credential or model edit; only the `reasoning_effort` note below applies to
 them (both already set it).
 
+### The gateway renamed the alias to `mdf-14` (2026-12-21)
+
+Later the same day the gateway stopped advertising `deepseek-4.1-flash`;
+`GET :33000/v1/models` now lists one id, `mdf-14`. A `model_not_found` 404
+reached the translation workers and, worse, the `zh_books` OCR judge, whose
+circuit breaker then quarantined the whole ingest queue as
+`ocr_quality_gate_unavailable` (8 document rows, deleted after the fix). Both
+`translate.llm.model` and the `local_deepseek` judge section on `fr_papers` and
+`zh_books` now say `mdf-14`; the daemons were restarted and the judge answers
+`{"clean": true}` again. `zh_papers` is unaffected: its endpoint is the vLLM
+server directly, and that server still serves `deepseek-4.1-flash`.
+
 ### The reasoning model was burning 7x the tokens
 
 `zh_papers_pipeline` alone lacked `translate.normal.extra_body`. Without it,

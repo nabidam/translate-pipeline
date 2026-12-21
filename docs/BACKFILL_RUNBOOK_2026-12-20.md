@@ -140,13 +140,15 @@ Compare against the pre-backfill table. Target-side issues (`too_short`,
 | 114 s and 14k tokens per chunk | `translate.normal.extra_body.reasoning_effort` missing | add `reasoning_effort: none` |
 | `appended` far below `received` | served CSV not archived before the reset | stop, archive both CSVs, return `DONE` chunks to `PENDING`, restart |
 | Served CSV shrinking | expected while a backfill runs: it is append-driven and starts from zero | see the rollout report's risk 6 |
+| One document ingests for tens of minutes at 100% CPU, no LLM sockets, translation frozen at the same time | `furniture_line_kind` ran `FURNITURE_CONTACT_RE` before the length cap; `[\w.+-]+@` backtracks over a million-char OCR line (zh_books 0028, fixed in `ca4c6da`) | deploy `HEAD`, restart one daemon. Diagnose with `py-spy record -- …` on a copy, or compare `awk '{print $14+$15}' /proc/<pid>/task/*/stat` twice: one `ingester` thread taking 100 ticks/s while every other thread takes 0 means a GIL-bound ingest, not a slow model |
 
 ## 9. Instance specifics
 
 - **`zh_books_pipeline`** — OCR is on in `thin_text` mode with a
-  `local_deepseek` quality-gate judge (`:33000`, `deepseek-4.1-flash`,
-  `max_tokens: 8192`). Two documents are QUARANTINED from before; they are
-  expected to quarantine again. Confirm `curl -s http://127.0.0.1:50005/health`
+  `local_deepseek` quality-gate judge (`:33000`, `mdf-14`,
+  `max_tokens: 8192`). The reset cleared `documents`, so every book is
+  re-discovered and re-gated from the OCR cache; the two no-text-layer books
+  quarantine again by design. Confirm `curl -s http://127.0.0.1:50005/health`
   returns 200 before starting, or every thin-text document fails closed.
 - **`fr_papers_pipeline`** — the largest corpus (279,322 chunks before
   normalization) and the only one that uses `translate.llm.base_url` through the
