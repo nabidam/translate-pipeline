@@ -1,13 +1,14 @@
 # Production Instances: hrms-wsl
 
 Reference document for the `quick_pipeline` instances on the production host
-(two Russian pipelines plus the Chinese papers, French papers, and Chinese
-books ones). This is the single source of truth for *where each instance
-lives and what state it is in*; the root [README](../README.md) describes how
-the pipeline itself works.
+(two Russian pipelines plus the Chinese papers, French papers, Chinese books,
+and French books ones). This is the single source of truth for *where each
+instance lives and what state it is in*; the root [README](../README.md)
+describes how the pipeline itself works.
 
 Each section carries its own verification date. §6 (`zh_books_pipeline`) was
-added 2026-12-13; the earlier state snapshots are kept as dated records.
+added 2026-12-13 and §7 (`fr_books_pipeline`) 2026-12-21; the earlier state
+snapshots are kept as dated records.
 
 **Last verified:** 2026-11-16 ~19:50 (host local time), via read-only SSH
 inspection + read-only PostgreSQL queries. Books state reflects the
@@ -32,7 +33,7 @@ operator choice after the Nov 16 run; papers after a brief operator start at
 | | |
 |---|---|
 | Hostname | `DESKTOP-8GG6M06` (WSL) |
-| Access | `ssh -p 2256 hrms@hrms-wsl` |
+| Access | `ssh -p 2257 hrms@hrms-wsl` (port `2256` is abandoned; see §5 operational notes) |
 | PostgreSQL | single local server, `localhost:5432`, user `pguser` — one database **per instance** |
 | Drop dir | `/mnt/g/Translator/projects/abaspour_test/` (scp target, keeps deploy archives) |
 | Deploy | `./deploy.sh` from this repo: `git archive HEAD` → scp → `tar -xzf` with `--strip-components=1` into the instance dir → md5-verify `main.py`. `config.yaml` is never clobbered. |
@@ -52,6 +53,7 @@ Code revisions pinned by md5-comparing remote files against git blobs:
 | zh_papers_pipeline | `feat/chinese-support` @ `fd29313` (Dec 1 2026) | deployed with `./deploy.sh`; that commit is merged into `main` (ancestor of `6247d2a`) |
 | fr_papers_pipeline | `feat/french-support` @ `3237333` (Dec 11 2026; Round-1 fixes, Round-2 PASS); branch merged into `main` 2026-12-19 (`279d49a`) | `main.py` md5-verified by `deploy.sh` |
 | zh_books_pipeline | `feat/zh-books-ingestion` @ `6001a9c` (Dec 15 2026; merged into `main` 2026-12-19 at `279d49a`) | deployed with `./deploy.sh --clean` (main.py md5-verified); adds the opt-in `source.repeated_glyph_cleanup` and the stale-`SUBMITTING` sweep, both now in `main` |
+| fr_books_pipeline | `main` @ `cdc9274` (Dec 20 2026, `git archive` tree extracted 16:22) | md5-verified on 2026-12-21 against `cdc9274` for `main.py`, `pdf_ingester.py`, `ocr_risk.py`, `preprocess_translations.py`, `source_gate.py`, `normal_translator.py`, `db_manager.py`; carries the phase-4 cleaners, `source.normalize`, `normal.extra_body`, and the `SUBMITTING` sweep |
 
 ---
 
@@ -1080,7 +1082,114 @@ so a gate quarantine can be retried without re-OCR.
 ---
 ---
 
-## 7. Cross-Instance Notes
+## 7. Instance 6 — `fr_books_pipeline` (French books, fr→fa)
+
+Prepared 2026-12-21. Code was unpacked on 2026-12-20 16:22 (`main` @
+`cdc9274`); the config was written, the database initialized, and the corpus
+re-homed on 2026-12-21. **The corpus has not been ingested yet** (no documents,
+no chunks), the daemon has never been started, and no translation call has been
+made. It is the long-form French counterpart of `fr_papers_pipeline`.
+
+| | |
+|---|---|
+| Path | `/mnt/g/Translator/projects/abaspour_test/fr_books_pipeline` |
+| Database | `fr_books_db` (created 2026-12-21 in the `scholarpipe-postgres` container; `documents`, `chunks`, `api_batches`, `translation_requests`, `dataset_metrics` — all 0 rows) |
+| Corpus | `books/general/` — **43 French textbooks, 705 MB**; moved out of `books/` on 2026-12-21 so every PDF sits in the `general` domain dir. `books/download_report.xlsx` (the download manifest) stays at `books/` root and is ignored by the ingester |
+| Input root | `./books`; only directories named in `source.domain_dirs` are walked |
+| `.env` vars | `POSTGRES_URL` (= `fr_books_db`), `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2`, `LOCAL_DEEPSEEK_API_KEY` (copied from `zh_books_pipeline`; the 33000 gateway validates it) |
+| Code | `main` @ `cdc9274` (Dec 20 2026). md5-verified 2026-12-21 on `main.py`, `pdf_ingester.py`, `ocr_risk.py`, `preprocess_translations.py`, `source_gate.py`, `normal_translator.py`, `db_manager.py` |
+| Venv | `./.venv`, Python **3.13.18**, created 2026-12-21 with `uv sync` (`/mnt/e/wsl/.local/bin/uv`). The other instances run 3.14.5 (see the deploy note below) |
+| Config backups | `config.yaml.pre-fr-books.bak`, `.env.pre-fr-books.bak` (both the untouched `cdc9274` defaults, taken 2026-12-21) |
+
+### Config highlights (live `config.yaml`, written 2026-12-21)
+
+- `source_language: fr`, `target_language: fa`
+- `input_root: ./books`; `domain_dirs` has **13 keys** — `general: "general"`
+  plus the twelve `domains.json` taxonomy dirs (same shape as
+  `zh_books_pipeline`). `general` is the deliberate uncapped exception: it is
+  not a `domains.json` domain, has no `domain_clean_limits` entry, and exported
+  rows carry the literal domain `general` (same as the Russian and Chinese
+  books instances). Future drops can be filed under the taxonomy dirs without
+  a config change.
+- `backend: normal` — synchronous per-chunk chat completions, so
+  `api_batches`/`translation_requests` stay empty by design and
+  `documents`/`chunks` are the tables to monitor.
+- `translate.llm`: local gateway `http://127.0.0.1:33000/v1`,
+  `model: deepseek-4.1-flash`, `timeout: 300`, `max_retries: 3`,
+  `api_key_envs: [LOCAL_DEEPSEEK_API_KEY]`, `disabled_keys: []` — the same
+  translator as `zh_books_pipeline` / `fr_papers_pipeline`.
+- `translate.normal`: `workers: 8`, `batch_size: 500`,
+  `extra_body: {reasoning_effort: none}` (required for `deepseek-4.1-flash`;
+  without it every chunk burns hidden reasoning tokens and a 500-chunk cycle
+  takes hours).
+- `include_domain_context: false` — every document is domain `general`, so a
+  per-request context field would carry no information. Turn it on only if the
+  corpus is later split into taxonomy dirs and a `book_catalog` subfield map
+  exists.
+- `max_chars: 4000` (Latin script, same as the French papers and Russian
+  books), `split_workers: 8`
+- `source.normalize.enabled: true` + `metrics_log: logs/normalize_metrics.jsonl`
+  (roadmap phase 1/4; enabled on a fresh corpus, which is the cheap moment —
+  no existing `source_hash`/translation to invalidate)
+- `extractor: plain` + `extraction_fallback` → `pymupdf4llm`
+  (`max_doc_explosion: 0.5`, quarantine when unresolved)
+- `source.min_doc_latin_ratio: 0.15` (repository default; the French document
+  gate then samples up to three windows with lingua, exactly as on
+  `fr_papers_pipeline`)
+- approval: `llm.enabled: false`, `source_gate.enabled: true`;
+  `math_protection.enabled: true`
+- `source.ocr` left **disabled** (decision 2026-12-21): the 50005 service was
+  up at the time, but the first ingest should show how many books actually lack
+  a text layer before paying GPU time. Scans quarantine as `no_text_layer` and
+  are recoverable with `scripts/reingest_no_text_layer.py` after OCR is enabled
+  — the config shape to copy is `zh_books_pipeline`'s (`mode: thin_text`,
+  `quality_gate.config: local_deepseek`, `min_clean_ratio: 0.2`,
+  `local_deepseek.max_tokens: 8192`).
+- `domain_clean_limits` inherited from the repo, but the only domain in use is
+  uncapped `general`, so no cap binds.
+
+### Validation performed (2026-12-21, no paid calls)
+
+- `uv sync` in the instance dir: dependencies installed into `./.venv`
+  (Python 3.13.18).
+- Database initialized through `db_manager.DBManager.init_db()`:
+  `documents`, `chunks`, `api_batches`, `translation_requests`,
+  `dataset_metrics` created, all 0 rows.
+- Gateway probe with the instance's `LOCAL_DEEPSEEK_API_KEY`:
+  `GET /v1/models` → 200, listing `deepseek-4.1-flash` (and
+  `Qwen-3.8-27B`); one chat completion → 200.
+- `load_config()` + `build_accounts()` on the instance venv: config parses,
+  `input_root=./books`, 13 domain dirs, `normalize` on, `ocr` absent,
+  `fr`→`fa`, `backend: normal`, 1 LLM account built. `translate_batches/`
+  created. Nothing contacted OpenAI or wrote to the DB.
+
+### Before the first run
+
+1. Ingest + gate-evaluate (zero-cost, no translation; this is what fills the
+   DB): `./.venv/bin/python main.py --once --poll-only`. It also prints the
+   OCR-disabled quarantine count, which decides whether to enable `source.ocr`.
+2. Start the daemon when translation is wanted:
+   `setsid nohup ./.venv/bin/python main.py >> logs/daemon_fr_books.log 2>&1
+   < /dev/null &` from the instance dir. The 33000 gateway is shared with
+   `fr_papers_pipeline`, `zh_books_pipeline`, and `zh_papers_pipeline`, so a
+   concurrent run competes for the same GPU slots — check `pgrep -af main.py`
+   and `readlink /proc/<pid>/cwd` before starting anything.
+3. After translation, run `./.venv/bin/python rebuild_dataset_metrics.py
+   --apply` (normal-mode cycles update the aggregate incrementally, which is
+   what produced the doubling on the French papers instance).
+
+### Deploy notes
+
+- `./deploy.sh` protects only `config.yaml`, so the live config and `.env`
+  survive a redeploy; `preprocess_translations.yaml` **is** overwritten (the
+  instance copy currently matches `main` HEAD, md5 `0d834b50…`).
+- The venv is 3.13.18 because `uv` no longer has a 3.14 toolchain installed on
+  the host; rebuild with `uv sync --python 3.14` if byte-for-byte parity with
+  the other instances matters.
+
+---
+
+## 8. Cross-Instance Notes
 
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
@@ -1149,18 +1258,25 @@ so a gate quarantine can be retried without re-OCR.
   `clean` `__all__` = 12,524, 1 domain (`general`) + `__all__` per dataset.
   Note the CSV domain column is the literal `general` here, not a real
   classification.
+- **`fr_books_pipeline`** (added 2026-12-21) is the sixth prod instance: `main`
+  @ `cdc9274`, DB `fr_books_db`, `books/general/` (43 French textbooks, 705 MB,
+  not yet ingested), `backend: normal` with `deepseek-4.1-flash` @33000 and the
+  same `reasoning_effort: none` extra body. It shares the 33000 gateway with the
+  other three `normal` instances, so run at most one of them at a time unless
+  the GPU has slots to spare. `include_domain_context` is off (everything is
+  domain `general`) and `source.ocr` is off pending the first ingest.
 
-## 8. Refreshing This Snapshot
+## 9. Refreshing This Snapshot
 
 Read-only checks (run from this repo):
 
 ```bash
 # which daemons, if any, are running
-ssh -p 2256 hrms@hrms-wsl 'ps -eo pid,rss,etime,args | grep -E "[m]ain.py"'
+ssh -p 2257 hrms@hrms-wsl 'ps -eo pid,rss,etime,args | grep -E "[m]ain.py"'
 
 # per-instance DB funnel (SELECTs only)
-ssh -p 2256 hrms@hrms-wsl 'bash -s' <<'REMOTE'
-for d in ru_papers_pipeline ru_books_pipeline zh_papers_pipeline fr_papers_pipeline zh_books_pipeline; do
+ssh -p 2257 hrms@hrms-wsl 'bash -s' <<'REMOTE'
+for d in ru_papers_pipeline ru_books_pipeline zh_papers_pipeline fr_papers_pipeline zh_books_pipeline fr_books_pipeline; do
   echo "== $d =="
   cd /mnt/g/Translator/projects/abaspour_test/$d
   .venv/bin/python - <<'PY'
