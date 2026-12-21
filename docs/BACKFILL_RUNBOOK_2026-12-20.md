@@ -151,7 +151,7 @@ Compare against the pre-backfill table. Target-side issues (`too_short`,
   quarantine again by design. Confirm `curl -s http://127.0.0.1:50005/health`
   returns 200 before starting, or every thin-text document fails closed.
 - **`fr_papers_pipeline`** — the largest corpus (279,322 chunks before
-  normalization) and the only one that uses `translate.llm.base_url` through the
-  NewAPI gateway with a 51-character token. Its OCR is off; the run is
-  translation-bound. Round 3 runs it with staging paths (§6), so the published
-  corpus keeps the audited C1 file until the round is promoted.
+  normalization). Its OCR is off; the run is translation-bound. Round 3 runs it
+  with staging paths (§6), so the published corpus keeps the audited C1 file
+  until the round is promoted. Since the `mdf-14` rename all three instances
+  share the `:33000` gateway with a 51-character token; none uses `:40004`.

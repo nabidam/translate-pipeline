@@ -210,8 +210,32 @@ circuit breaker then quarantined the whole ingest queue as
 `ocr_quality_gate_unavailable` (8 document rows, deleted after the fix). Both
 `translate.llm.model` and the `local_deepseek` judge section on `fr_papers` and
 `zh_books` now say `mdf-14`; the daemons were restarted and the judge answers
-`{"clean": true}` again. `zh_papers` is unaffected: its endpoint is the vLLM
-server directly, and that server still serves `deepseek-4.1-flash`.
+`{"clean": true}` again. `zh_papers` could not follow at first: it points
+`translate.llm.base_url` at the vLLM server directly, and that server still
+serves only `deepseek-4.1-flash`. It was moved to the gateway on request
+(§below), so all three instances now name `mdf-14`.
+
+### `zh_papers` moved to the gateway (`:33000`)
+
+The vLLM endpoint cannot be asked for `mdf-14`, so `zh_papers` was repointed
+rather than left on a different model generation:
+
+- `config.yaml`: `translate.llm.base_url` `http://127.0.0.1:40004/v1` →
+  `http://127.0.0.1:33000/v1`, `translate.llm.model` → `mdf-14`.
+- `.env`: its 64-character `OPENAI_API_KEY_1` (a vLLM token) answers 401 on the
+  gateway, so it was replaced with the 51-character gateway token that
+  `fr_papers` already uses. The old value is kept in
+  `backup/2026-12-21T163128Z_pre_gateway_repoint/.env` (mode 600, alongside the
+  pre-change `config.yaml`).
+- Verified with the instance's own account builder, not a bare curl: one
+  completion through `:33000` returns `this article examines soil moisture`
+  in Persian. The response body reports the upstream name
+  (`"model": "deepseek-4.1-flash"`); the gateway maps `mdf-14` to that server.
+- The daemon was restarted; it recovered 500 orphaned `SUBMITTING` chunks and
+  the first cycle logs `model=mdf-14`.
+
+Cost: all three instances now share one gateway, so per-instance throughput
+drops while the aggregate stays roughly flat.
 
 ### The reasoning model was burning 7x the tokens
 
