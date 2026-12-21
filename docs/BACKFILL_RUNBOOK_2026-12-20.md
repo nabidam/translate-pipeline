@@ -134,6 +134,8 @@ Compare against the pre-backfill table. Target-side issues (`too_short`,
 | Symptom | Cause | Fix |
 |---|---|---|
 | `401 Unauthorized` on every request | instance key expired; the gateway also renamed its model alias | replace the key in `.env` (stdin, never in a command line), fix `translate.llm.model` |
+| `model_not_found` / `Model <alias> is not configured` | the gateway renamed its alias again (2026-12-21: `deepseek-4.1-flash` → `mdf-14`) | `curl /v1/models` with that instance's key and put the returned id in `translate.llm.model` **and** the OCR judge section |
+| every document `ocr_quality_gate_unavailable: judge circuit open` | the judge 404ed on the stale alias, so the circuit breaker quarantined the queue | delete those document rows (`delete from documents where quarantine_reason like 'ocr_quality_gate_unavailable%'`); the ingester re-discovers them and re-runs the gate on the cached OCR text |
 | Same, only on some cycles | a second daemon from an older run still alive | `ps`, kill the older one, keep exactly one |
 | 114 s and 14k tokens per chunk | `translate.normal.extra_body.reasoning_effort` missing | add `reasoning_effort: none` |
 | `appended` far below `received` | served CSV not archived before the reset | stop, archive both CSVs, return `DONE` chunks to `PENDING`, restart |
