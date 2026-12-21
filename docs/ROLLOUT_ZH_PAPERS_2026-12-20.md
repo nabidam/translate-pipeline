@@ -288,8 +288,45 @@ no duplicate ids.
 The 1,001 discarded translations cost about 17 minutes of GPU. Finding this on
 the smallest instance, with a backup, is the reason for the staged order.
 
-## 6. Deviations and risks
+**Round 1 was interrupted once.** At 12:39 on 2026-12-21 the daemon exited on its
+own, mid-cycle, with no traceback: the last lines are an `api_retry` timeout and
+Python's `resource_tracker` shutdown warning. 17,551 of 25,352 chunks were
+`DONE` and the served file held 17,550 rows. The daemon was restarted, the
+startup recovery returned the 500 stranded `SUBMITTING` chunks to `PENDING`, and
+the round continued. Roughly 5 hours of wall-clock were lost; nothing was
+corrupted.
 
+## 6. Rounds 2 and 3 — parallel, with staging paths (2026-12-21)
+
+The operator approved running `zh_books_pipeline` and `fr_papers_pipeline`
+concurrently with `zh_papers_pipeline`, and staging the published CSVs for the
+long rounds. Both instances were deployed to `cdc9274` first, then backed up,
+then reset with the fixed tool.
+
+| | zh_books | fr_papers |
+|---|---|---|
+| Backup | `backup/2026-12-21T140102Z_pre_backfill` (DB 8.3 MB, 84 cache files, 102 batch files) | `backup/2026-12-21T135751Z_pre_backfill` (DB 105.8 MB, 6,980 cache files, 567 batch files) |
+| Reset | 39 documents, 29,209 chunks, 139 files removed | 7,327 documents, 279,322 chunks, 7,547 files removed |
+| Published CSV | untouched by the reset (staging is configured) | untouched by the reset (staging is configured) |
+| Staging output | `final_translations.backfill.csv`, `preprocessed_translations.backfill.csv` | same |
+| First export | `received=… | appended=…` with staging files created | `received=500 | appended=500` |
+
+`translate.postprocess.export_path` and `preprocessed_path` were repointed to the
+`.backfill.csv` names, which does two things: the append-only dedup cannot shadow
+the new corpus (the reset archives only the *configured* outputs), and the
+published file keeps the audited C1 content until the round is promoted.
+
+`scripts/rollout_instance.py promote` (commit `9cddece`) finishes a staged round:
+it refuses a missing/empty/duplicate-id staging CSV, copies the previous served
+files into `backup/<UTC>_pre_promote/`, replaces them atomically, and points the
+config back. Promote only after the audit and with the daemon stopped.
+
+Observed rates with three daemons on the one local endpoint: ≈ 30 chunks/min per
+instance (500 per 16-minute cycle) versus 84 alone. Aggregate throughput rises
+from 84 to ≈ 90 chunks/min, so parallelism buys wall-clock only if the round
+you care about is not the last one to finish.
+
+## 7. Deviations and risks
 1. **fr was live during its C1 swap.** Its daemon had been translating
    (89,393 pending chunks). The swap touches only the served CSV and the config;
    no chunk was read from it. The daemon has since stopped. Those pending
@@ -305,28 +342,31 @@ the smallest instance, with a backup, is the reason for the staged order.
    instance, not a new judged sample. No rule was added or retuned here.
 5. **`truncated_sentence` will not improve until translation finishes**, and it
    is the one detector Phase 1 said must not be filtered.
-6. **The served CSV is partial while the backfill runs.** The postprocessor
-   writes to a fixed path, so the published file grows from zero as translations
-   commit: for the hours the round lasts, downstream readers see fewer rows than
-   the pre-backfill file had. The full previous file is archived
-   (`backup/2026-12-20T123528Z_stale_outputs_after_backfill_start/`) and the
-   pre-backfill one is in the dedicated backup. Anyone who needs a stable
-   published file during a backfill should point
-   `translate.postprocess.preprocessed_path` at a staging path.
+6. **The zh_papers served CSV is partial while its backfill runs.** That round
+   started before staging existed: the postprocessor appends straight to the
+   published file, so it grows from zero and downstream readers see fewer rows
+   than the pre-backfill file had until the round ends. The full previous file is
+   archived
+   (`backup/2026-12-20T123528Z_stale_outputs_after_backfill_start/`), and the
+   pre-backfill one is in the dedicated backup. Rounds 2 and 3 avoid this with
+   staging paths (§6).
 7. **The C1 row/char table above describes the pre-backfill corpus.** Once the
    backfill lands, the served file is no longer the C1 output of the old
-   `final_translations.csv`; §7 step 1 re-measures it.
+   `final_translations.csv`; §8 step 1 re-measures it.
 
-## 7. Next
+## 8. Next
 
-1. Let the zh_papers translation finish (≈ 11 h at 84 chunks/min); the served CSV
-   rebuilds itself from the appends, so the remaining work is the audit, not an
-   export. Compare its served-file 13 issues (now including the target-side
-   `too_short` and `persian_hamza_omission`) against the pre-backfill table.
-2. If that audit is clean, repeat on `zh_books_pipeline` (39 docs, 24.8k chunks
-   after normalization, ≈ 4 h, OCR `thin_text` path) and then
-   `fr_papers_pipeline` (237k chunks, ≈ 2 days). Both must: deploy `9a6f5ff`,
-   archive the served CSVs (the reset now does it), stop the daemon first, and
-   take a `pre_backfill` backup.
-3. Update `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` with what shipped and
+1. zh_papers is translating (18,051 of 25,352 approved chunks `DONE` at 18:03 on
+   2026-12-21, ≈ 30 chunks/min shared with the other two). When it finishes, the
+   served CSV has rebuilt itself from the appends, so the remaining work is the
+   audit: run `scripts/audit_translation_quality.py` on it and compare the 13
+   issues, including the target-side `too_short` and `persian_hamza_omission`,
+   against the pre-backfill table in §5.
+2. zh_books and fr run in parallel (§6). zh_books is ingest-bound: the OCR
+   quality gate judges each chunk (1 document, 359 chunks in the first 30
+   minutes); fr re-ingested 873 of 7,327 documents in its first 45 minutes and
+   already translates the finished ones.
+3. Promote each staged round only after its audit
+   (`scripts/rollout_instance.py promote`, runbook §6).
+4. Update `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` with what shipped and
    what was measured and rejected (roadmap Phase 5).

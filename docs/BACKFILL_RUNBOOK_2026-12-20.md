@@ -84,7 +84,7 @@ First cycle verifies the whole chain. In `logs/quick_pipeline.log`:
   CSV was not archived (step 3) or the daemon is still writing to a file the
   instance no longer uses.
 - `Normal translation ... failed (AuthenticationError)` — the instance key is
-  dead; see §7.
+  dead; see §8.
 
 ## 5. Measure, once
 
@@ -94,10 +94,30 @@ docker exec scholarpipe-postgres psql -U pguser -d <db> -tAc \
 ```
 
 Rate on the reference host: 500 chunks per cycle, 8 workers, ≈ 84 chunks/min
+alone, ≈ 30 chunks/min per instance with three running in parallel
 (`deepseek-4.1-flash`, `reasoning_effort: none`). Per-instance estimates are in
 the rollout report.
 
-## 6. Audit when the translation finishes
+## 6. Promote the staged CSVs (staging path only)
+
+Rounds 2 and 3 write to `final_translations.backfill.csv` and
+`preprocessed_translations.backfill.csv` so the published corpus is not partial
+for the length of the round. Once the audit is clean:
+
+```bash
+kill -TERM <daemon>                     # never promote under a writing daemon
+git log --oneline -1                    # promote exists from 9cddece
+.venv/bin/python scripts/rollout_instance.py promote --instance .
+```
+
+`promote` refuses when the config still names the served files, when a staging
+CSV is missing or empty, or when it carries duplicate ids. It copies the previous
+served files into `backup/<UTC>_pre_promote/`, replaces them with `os.replace`,
+points the config back at `preprocessed_translations.csv` /
+`final_translations.csv`, and writes `<UTC>_promote.json`. Restart the daemon
+afterwards.
+
+## 7. Audit when the translation finishes
 
 ```bash
 .venv/bin/python scripts/audit_translation_quality.py \
@@ -109,7 +129,7 @@ the rollout report.
 Compare against the pre-backfill table. Target-side issues (`too_short`,
 `persian_hamza_omission`) are only meaningful on a fully translated corpus.
 
-## 7. Failure modes seen in round 1
+## 8. Failure modes seen in round 1
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -119,7 +139,7 @@ Compare against the pre-backfill table. Target-side issues (`too_short`,
 | `appended` far below `received` | served CSV not archived before the reset | stop, archive both CSVs, return `DONE` chunks to `PENDING`, restart |
 | Served CSV shrinking | expected while a backfill runs: it is append-driven and starts from zero | see the rollout report's risk 6 |
 
-## 8. Instance specifics
+## 9. Instance specifics
 
 - **`zh_books_pipeline`** — OCR is on in `thin_text` mode with a
   `local_deepseek` quality-gate judge (`:33000`, `deepseek-4.1-flash`,
@@ -129,6 +149,5 @@ Compare against the pre-backfill table. Target-side issues (`too_short`,
 - **`fr_papers_pipeline`** — the largest corpus (279,322 chunks before
   normalization) and the only one that uses `translate.llm.base_url` through the
   NewAPI gateway with a 51-character token. Its OCR is off; the run is
-  translation-bound (≈ 2 days). Run it last, and consider pointing
-  `translate.postprocess.preprocessed_path` at a staging file so the published
-  corpus is not partial for two days.
+  translation-bound. Round 3 runs it with staging paths (§6), so the published
+  corpus keeps the audited C1 file until the round is promoted.
