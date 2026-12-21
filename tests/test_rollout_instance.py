@@ -204,3 +204,82 @@ def test_inventory_flags_a_copied_preprocess_config(tmp_path):
     assert entry["preprocess_has_phase2_rules"] is False
     markdown = rollout.inventory_markdown([entry], root=tmp_path)
     assert "does not reach it" in markdown
+
+
+# ------------------------------------------------------- promote after backfill
+
+def make_staged_instance(tmp_path: Path) -> Path:
+    """An instance whose postprocess writes to staging names (backfill mode)."""
+    instance = make_instance(tmp_path)
+    (instance / "config.yaml").write_text(
+        "translate:\n"
+        "  postprocess:\n"
+        "    enabled: true\n"
+        "    export_path: final_translations.backfill.csv\n"
+        "    preprocessed_path: preprocessed_translations.backfill.csv\n",
+        encoding="utf-8",
+    )
+    write_csv(
+        instance / "final_translations.backfill.csv",
+        [("1:1", "正文" * 40, "متن" * 40, "Physics")],
+    )
+    write_csv(
+        instance / "preprocessed_translations.backfill.csv",
+        [("1:1", "正文" * 40, "متن" * 40, "Physics")],
+    )
+    return instance
+
+
+def test_promote_replaces_the_served_files_and_archives_the_old_ones(tmp_path):
+    instance = make_staged_instance(tmp_path)
+    old_served = (instance / "preprocessed_translations.csv").read_bytes()
+
+    record = rollout.promote_staging(instance)
+
+    assert not (instance / "preprocessed_translations.backfill.csv").exists()
+    assert (instance / "preprocessed_translations.csv").stat().st_size > 0
+    assert record["replaced"]["preprocessed_path"]["rows"] == 1
+    archived = Path(record["previous_served_archived"]["preprocessed_path"])
+    assert archived.read_bytes() == old_served
+    config = (instance / "config.yaml").read_text(encoding="utf-8")
+    assert "backfill.csv" not in config
+    assert "export_path: final_translations.csv" in config
+    assert (instance / "backup" / f"{record['promoted_at']}_promote.json").is_file()
+
+
+def test_promote_refuses_when_nothing_was_staged(tmp_path):
+    instance = make_instance(tmp_path)
+    try:
+        rollout.promote_staging(instance)
+    except SystemExit as exc:
+        assert "nothing was staged" in str(exc)
+    else:  # pragma: no cover - the refusal is the asserted behaviour
+        raise AssertionError("promote accepted an instance with no staging files")
+
+
+def test_promote_refuses_staging_with_duplicate_ids(tmp_path):
+    instance = make_staged_instance(tmp_path)
+    write_csv(
+        instance / "preprocessed_translations.backfill.csv",
+        [("1:1", "a", "ب", "Physics"), ("1:1", "a", "ب", "Physics")],
+    )
+    try:
+        rollout.promote_staging(instance)
+    except SystemExit as exc:
+        assert "duplicate id" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("promote accepted duplicate ids")
+
+
+def test_promote_leaves_everything_alone_when_a_staging_file_is_missing(tmp_path):
+    instance = make_staged_instance(tmp_path)
+    (instance / "preprocessed_translations.backfill.csv").unlink()
+    before = (instance / "final_translations.csv").read_bytes()
+    try:
+        rollout.promote_staging(instance)
+    except SystemExit as exc:
+        assert "staging CSV missing" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("promote accepted a missing staging file")
+    assert (instance / "final_translations.csv").read_bytes() == before
+    assert (instance / "final_translations.backfill.csv").exists()

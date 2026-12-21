@@ -541,6 +541,102 @@ def swap_served(instance: Path, candidate: Path, backup: Path) -> dict[str, Any]
     return record
 
 
+# -------------------------------------------------------------- promote staging
+
+PROMOTE_DEFAULTS = {
+    "export_path": "final_translations.csv",
+    "preprocessed_path": "preprocessed_translations.csv",
+}
+
+
+def postprocess_paths(instance: Path) -> dict[str, str]:
+    config = load_yaml(instance / "config.yaml")
+    translate = (config.get("translate") or {}) if isinstance(config, dict) else {}
+    post = (translate.get("postprocess") or {}) if isinstance(translate, dict) else {}
+    return {
+        name: str(post.get(name) or default)
+        for name, default in PROMOTE_DEFAULTS.items()
+    }
+
+
+def promote_staging(instance: Path, backup_root: Path | None = None) -> dict[str, Any]:
+    """Move a backfill's staging CSVs onto the served names, atomically.
+
+    Called after the round is audited. Refuses when the config still points at
+    the served names (nothing was staged), when a staging file is missing, empty
+    or has duplicate ids. The current served files are copied into
+    `backup/<UTC>_pre_promote/` first, then each staging file replaces its served
+    name with `os.replace`, then the config is pointed back at the served names.
+    """
+    paths = postprocess_paths(instance)
+    staged = {name: paths[name] for name in paths if paths[name] != PROMOTE_DEFAULTS[name]}
+    if not staged:
+        raise SystemExit(
+            "config points at the served CSV names; nothing was staged for a promote"
+        )
+    backup_root = backup_root or instance / "backup"
+    staging_stats = {}
+    for key, relative in staged.items():
+        path = instance / relative
+        if not path.is_file():
+            raise SystemExit(f"staging CSV missing: {path}")
+        stats = csv_stats(path)
+        if stats["rows"] == 0:
+            raise SystemExit(f"staging CSV is empty: {path}")
+        if stats["duplicate_ids"]:
+            raise SystemExit(
+                f"staging CSV has {stats['duplicate_ids']} duplicate id(s): {path}"
+            )
+        missing = [name for name in REQUIRED_COLUMNS if name not in stats["columns"]]
+        if missing:
+            raise SystemExit(f"staging CSV is missing required columns {missing}: {path}")
+        staging_stats[key] = {"path": str(path), **stats, "sha256": sha256_file(path)}
+
+    stamp = utc_stamp()
+    archived_dir = backup_root / f"{stamp}_pre_promote"
+    archived: dict[str, str] = {}
+    for key, relative in staged.items():
+        served = instance / PROMOTE_DEFAULTS[key]
+        if served.is_file() and served.stat().st_size:
+            archived_dir.mkdir(parents=True, exist_ok=True)
+            destination = archived_dir / served.name
+            shutil.copy2(served, destination)
+            archived[key] = str(destination)
+
+    replaced = {}
+    for key, relative in staged.items():
+        source = instance / relative
+        served = instance / PROMOTE_DEFAULTS[key]
+        os.replace(source, served)
+        replaced[key] = {
+            "served": str(served),
+            "rows": csv_stats(served)["rows"],
+            "sha256": sha256_file(served),
+        }
+
+    config_path = instance / "config.yaml"
+    text = config_path.read_text(encoding="utf-8")
+    for key, relative in staged.items():
+        if relative not in text:
+            raise SystemExit(
+                f"config.yaml no longer names {relative}; restore it before promoting"
+            )
+        text = text.replace(relative, PROMOTE_DEFAULTS[key])
+    config_path.write_text(text, encoding="utf-8")
+
+    record = {
+        "promoted_at": stamp,
+        "staged": staging_stats,
+        "replaced": replaced,
+        "previous_served_archived": archived,
+        "config": str(config_path),
+    }
+    (instance / "backup" / f"{stamp}_promote.json").write_text(
+        json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return record
+
+
 # -------------------------------------------------------------- rollback drill
 
 def rollback_verify(backup: Path, work_dir: Path, *, keep: bool = False) -> dict[str, Any]:
@@ -636,6 +732,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     checklist = sub.add_parser("checklist", help="print the C2/C3 config state")
     checklist.add_argument("--instance", type=Path, required=True)
+
+    promote = sub.add_parser(
+        "promote",
+        help="move a backfill's staging CSVs onto the served names",
+    )
+    promote.add_argument("--instance", type=Path, required=True)
+    promote.add_argument("--backup-root", type=Path, default=None,
+                         help="where to archive the current served CSVs (default: <instance>/backup)")
     return parser
 
 
@@ -689,6 +793,13 @@ def main() -> int:
         return 0
     if args.command == "checklist":
         print("\n".join(gate_checklist(args.instance.resolve())))
+        return 0
+    if args.command == "promote":
+        record = promote_staging(
+            args.instance.resolve(),
+            args.backup_root.resolve() if args.backup_root else None,
+        )
+        print(json.dumps(record, indent=2, ensure_ascii=False))
         return 0
     return 2
 
