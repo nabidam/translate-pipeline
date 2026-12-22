@@ -1310,6 +1310,14 @@ finished 23:01 and no further gate work is queued.
 
 ## 8. Cross-Instance Notes
 
+- **Retry policy is one layer since 2026-12-23 (`translate_accounts`).** The
+  OpenAI SDK no longer gets `llm.max_retries`; it defaults to `max_retries: 0`
+  and `with_api_retry` owns the policy, with `llm.sdk_max_retries` as the explicit
+  opt-in. Before this, one hung request on `fr_papers` could occupy
+  4 SDK attempts × 3 wrapper attempts × `timeout: 300` ≈ 60–80 min while the rest
+  of its 500-chunk batch sat finished but uncommitted. Any instance deployed
+  before this keeps the double retry; no config change is needed to pick the fix
+  up, but a restart is required, so `fr_papers` waits for its round to end.
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
   `.env`, `translate_chunks/` cache, `translate_batches/`, and CSVs.

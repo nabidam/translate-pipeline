@@ -19,6 +19,7 @@
 | 3 | OCR `risk` mode in shadow, then a ship/reject decision | task 2 | M |
 | 4 | Instance rollout: cleaners, canary, backfill | task 3 | M |
 | 5 | Close-out: docs, merge, tag | task 3 | S |
+| 6 | Translation-stage operability: one retry layer, per-chunk commit, math-span cap (§7d) | cross-corpus, found during `fr_books` | M |
 
 **Why this order.**
 
@@ -42,6 +43,12 @@
    for a benefit the cleaner erases.
 4. **Instance rollout last**, because it is the only irreversible step and it
    needs the outputs of 1–3 to decide what to apply where.
+
+**Why 6 is last, and independent.** Phases 0–5 were about what enters the
+corpus; Phase 6 is about what happens to it afterwards, and its three tasks were
+found by accident on `fr_books`, not designed up front. Nothing in 0–5 depends on
+it, and T1 is already in the tree, so it waits for whichever instance deploys
+next rather than blocking the `fr_papers` round.
 
 A single big-bang merge at the end (all of 0–3 at once) is the alternative. It
 is worse: 21 + three feature commits is a review surface nobody will review
@@ -623,24 +630,18 @@ Ordered by evidence, not by size:
    endpoint was reachable from the host. The harness path exists, so re-scoring
    is a rerun, and any future rule should start there rather than repeat the
    deviation.
-6. **Math-dense chunks and placeholder order.** Measured accidentally on
-   `fr_books`' OCR'd book (2026-12-22): 25 of 206 chunks died at attempt 4 with
-   `placeholder_reordered`, and the split is math density — median **74** `$`
-   delimiters in the failed chunks against 34 in the ones that passed, with the
-   identical failure on all four attempts. The math contract is right to reject;
-   the fix is upstream — cap protected spans per chunk (split at ingestion) or
-   re-order placeholders by first appearance before validating — and it is worth
-   doing because the loss is 12% of a math-heavy book (25 of 192 approved
-   chunks), against 2.4% on the lighter-typography book in the same round.
-7. **One hung request should not freeze a cycle.** `translate_accounts.py` passes
-   `max_retries: 3` into the OpenAI client, and `with_api_retry` applies its own
-   3 attempts on top, so a single 300 s timeout can become ~80 minutes before the
-   chunk is declared failed. Because `translate_many()` returns one list that is
-   written only after the last request returns, that hour is invisible in the DB
-   and the whole 500-chunk batch waits (observed 22:45→23:45 on 2026-12-22: 16 of
-   500 committed, 1 open socket, 15 idle workers). Two independent fixes: pass
-   `max_retries=0` to the SDK and let the wrapper own the policy, and persist each
-   result as it arrives instead of at the end of the batch.
+6. **Math-dense chunks and placeholder order → Phase 6 T3 (§7d).** Found on
+   `fr_books`' OCR'd books (2026-12-22): 25 of 192 approved chunks died at
+   attempt 4 with `placeholder_reordered` on the math-heavy book (12.1%) and 6 of
+   254 on the lighter one (2.4%). Failed chunks carry a median of **74** `$`
+   delimiters against 34 in the ones that passed, and the failure repeats
+   identically on all four attempts. Fix and acceptance numbers live in §7d.
+7. **One hung request must not freeze a cycle → Phase 6 T1 (shipped) + T2
+   (§7d).** `translate_accounts.py` also handed `max_retries: 3` to the OpenAI
+   SDK, on top of `with_api_retry`'s 3, and `translate_many()` commits only after
+   the last request returns: observed 22:45→23:45 on 2026-12-22 with 16 of 500
+   chunks committed, one open socket and 15 idle workers. T1 bounded the retry
+   count; T2 removes the batch-wide commit.
 
 ## 7c. Cross-cycle duplicates (found during the fr_books close-out)
 
@@ -675,6 +676,71 @@ A whole-file regeneration removes them and is deterministic (two passes on
    regeneration unnecessary. It is a code change to `TranslationPostprocessor`,
    not a config flag, and it needs its own test that a cross-cycle duplicate is
    rejected while a replayed cycle stays idempotent.
+
+## 7d. Phase 6 — Translation-stage operability (planned 2026-12-23)
+
+The only phase so far that starts from the *translation* stage instead of
+ingestion. It exists because two defects were found by accident during the
+`fr_books` OCR round (§7b items 6 and 7), and both cost real corpus content or
+real hours on every instance: one drops 12% of a math-heavy book, the other
+froze a 500-chunk cycle for an hour and is invisible in the DB while it happens.
+Neither is a quality-gate rule, so the "one rule, one attributable change" rule
+of §8 applies per task, not per phase.
+
+### T1 — one retry layer, bounded (SHIPPED 2026-12-23)
+
+`translate_accounts._make_client_for_env` passed `llm.max_retries` into the
+OpenAI SDK while `with_api_retry` also retried three times, so one hung request
+could occupy 4 SDK attempts × 3 wrapper attempts × `timeout: 300` ≈ 60–80 min.
+
+- Change: the SDK gets `max_retries: 0` by default; `with_api_retry` owns the
+  policy. `llm.sdk_max_retries` (default 0) puts the SDK layer back explicitly,
+  and a start-up line now says so when it is non-zero.
+- Acceptance: worst case for one chunk = `llm.max_retries` × `llm.timeout` +
+  backoff ≈ **905 s at 300 s / 3 tries** (was ≈ 3,600–4,800 s);
+  `tests/test_translate_accounts.py` pins all four properties (default off,
+  opt-in, clamp, wrapper attempt count); full suite **1,046 passed, 8 skipped**.
+- Rollout: repo-level, no config edit needed. It reaches an instance on its next
+  deploy, which for `fr_papers` means *after* its round — do not restart it to
+  pick this up.
+
+### T2 — commit each result, not the whole batch
+
+`NormalTranslator.translate_many()` returns one list and
+`_apply_translation_results` writes it, so a single hung request keeps up to 499
+finished translations in memory and out of the DB.
+
+- Change: an optional `on_result` callback invokes the commit path as each
+  future completes (bounded buffer: at most `workers` results uncommitted), with
+  the cross-chunk duplicate fan-out preserved.
+- Acceptance: with one request that never returns and 500 locked chunks, **≥95%
+  of the batch is `DONE` in the DB within one cycle interval** and STATS shows
+  progress every cycle; a test doubles the translator so one future hangs and
+  asserts the committed count, plus idempotency on a replayed cycle.
+- Risk to watch: the postprocess export and duplicate fan-out currently assume a
+  batch-wide view, so this is a real refactor of `_apply_translation_results`,
+  not a callback bolted on.
+
+### T3 — cap protected math spans per chunk
+
+Chunks with ~37 protected spans come back with placeholders reordered and are
+rejected at attempt 4; failed chunks carry a median of 74 `$` delimiters against
+34 in the ones that pass.
+
+- Change: cap protected spans (or total math characters) per chunk at ingestion
+  and split the remainder, so no chunk reaches the density where the contract
+  fails. Ingestion-only, so it applies to **new documents** — a re-split changes
+  ids and orphans translations.
+- Acceptance: `placeholder_reordered` ≤ **5%** of approved chunks on the two
+  recovered `fr_books` books (from 12.1% and 2.4%), with the source-gate reject
+  rate moving by **≤1 point** (a cap that only produces untranslatable
+  fragments is not a win); measured on a fresh ingest, not on a re-split.
+
+### Out of scope
+
+Cross-cycle duplicate cleaner design (§7c item 4), OCR `risk` mode (§7b item 4)
+and the foreign-header strip (§7b item 3) stay where they are. All three need a
+judged sample; T1–T3 do not.
 
 ## 8. Rules that apply to every phase
 

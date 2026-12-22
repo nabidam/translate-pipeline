@@ -58,11 +58,21 @@ def _make_client_for_env(llm_cfg, env):
     api_key = os.environ.get(env, "EMPTY")
     timeout_val = llm_cfg.get("timeout", 120)
 
+    # Retry policy belongs to `with_api_retry` alone. Handing the SDK its own
+    # `max_retries` multiplies with the wrapper's attempts, invisibly: measured
+    # on 2026-12-22 (fr_papers_pipeline), `timeout: 300` and `max_retries: 3` in
+    # both places turned a single hung request into ~80 minutes while the rest of
+    # its 500-chunk batch sat finished but uncommitted (4 SDK attempts × 3
+    # wrapper attempts × 300 s). One transparent layer keeps the worst case
+    # readable: `llm.max_retries` attempts, each bounded by `llm.timeout`. Set
+    # `sdk_max_retries` explicitly to put the SDK's own layer back.
+    sdk_retries = max(0, int(llm_cfg.get("sdk_max_retries", 0)))
+
     kwargs = {
         "base_url": llm_cfg["base_url"],
         "api_key": api_key,
         "timeout": timeout_val,
-        "max_retries": llm_cfg.get("max_retries", 2),
+        "max_retries": sdk_retries,
     }
     # Optional outbound proxy. `proxy` may be a literal URL or the name of an
     # env var holding one (proxy_env); the literal `proxy` wins if both are set.
@@ -76,6 +86,11 @@ def _make_client_for_env(llm_cfg, env):
     else:
         logger.info(f"OpenAI client ({env}) would connect direct. (without proxy)")
 
+    if sdk_retries:
+        logger.info(
+            f"OpenAI client ({env}) retries: sdk={sdk_retries} on top of "
+            "with_api_retry — worst case multiplies"
+        )
     return OpenAI(**kwargs)
 
 
