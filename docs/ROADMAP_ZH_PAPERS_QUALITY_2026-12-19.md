@@ -663,8 +663,10 @@ A whole-file regeneration removes them and is deterministic (two passes on
    ~900 duplicates and rising; promoting it as-is ships them. This is the one
    instance where the ordering cannot be fixed later without redoing the served
    file.
-2. **`zh_papers` (−79) and `zh_books` (−24):** cheap separate decisions, each a
-   backup + regeneration + swap on a closed corpus.
+2. **`zh_papers` (−79) and `zh_books` (−24): declined 2026-12-23.** Both keep
+   serving the files they have; the duplicates are known rows, not corruption,
+   and the served shas in `docs/INSTANCES_2026-12-19.md` stay valid. Re-open only
+   if a consumer complains about the duplicate rows.
 3. **Tooling is in place** (`7f4ec18`): `csv_stats(pairs=True)`, the duplicate
    line in `dry-run`'s comparison, and a `promote` warning. Do not re-derive the
    number by hand.

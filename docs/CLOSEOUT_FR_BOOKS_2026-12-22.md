@@ -242,8 +242,13 @@ Artifacts from this close-out on the pod host:
    of the Boxoft-watermarked geology scan, are in `docs/PROD_INSTANCES.md` §7
    ("OCR round"). The cost was one OCR pass (4,558 s of GPU) plus 8 gate workers
    on the 33000 gateway, which `fr_papers_pipeline` is also saturating.
-2. **Doc 17's language verdict** — re-check the lingua windows before accepting
-   a French fluid-mechanics book as English.
+2. **Doc 17 — rejected, no re-download (decision 2026-12-23).** The file saved as
+   `0033_Mécanique des fluides appliquée.pdf` is a 3-page English *book review*
+   from J. Fluid Mech. 413 (2000), not the book; the language quarantine is
+   correct and the instance stays at 43 documents. The `documentstatus` enum has
+   no `REJECTED` value (`ACTIVE`, `COMPLETED`, `QUARANTINED`), so `QUARANTINED` +
+   `foreign_language_document` is the terminal state — do not re-ingest it and do
+   not chase the title.
 3. **No duplicate work left in round 1.** The corpus was 39 books / 22,863 rows
    and every document terminal when this round closed. The OCR round brings it
    to **43 documents**: 41 COMPLETED (0012 and 0047 recovered, 415 chunks
@@ -253,5 +258,5 @@ Artifacts from this close-out on the pod host:
    already carries 905 duplicate pairs (2.14%) at 42,196 rows and grows with
    every cycle, so `dry-run` before `promote` — not `promote` alone — is what
    should produce its served file. The same regeneration would remove 79 rows
-   from `zh_papers` and 24 from `zh_books`; both are closed, cheap, and separate
-   decisions.
+   from `zh_papers` and 24 from `zh_books`; **declined 2026-12-23** — both stay
+   as served.

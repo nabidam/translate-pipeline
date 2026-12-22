@@ -1199,7 +1199,9 @@ Two operational facts:
   (lingua=english conf=1.000)` on `0033_Mécanique des fluides appliquée.pdf`.
   That file is **not the book**: it is a 3-page English *book review* from
   J. Fluid Mech. 413 (2000) saved under the book's name. The quarantine is
-  correct; the source PDF needs re-downloading if that title is wanted.
+  correct; **rejected 2026-12-23 — no re-download**, the quarantine is the
+  terminal state (there is no `REJECTED` in `documentstatus`), so that title
+  stays out of the corpus.
 - `logs/daemon_fr_books.log` and `logs/quick_pipeline.log` carry the same
   lines on this host (`/mnt/g` drvfs); treat `quick_pipeline.log` as
   authoritative, as on `zh_books_pipeline`.
@@ -1452,8 +1454,7 @@ the audit ratios move by at most 0.0066 and the absolute flagged count falls.
 Rollback is one `cp` from the backup. Full report:
 [`CLOSEOUT_FR_BOOKS_2026-12-22.md`](CLOSEOUT_FR_BOOKS_2026-12-22.md).
 
-Remaining for this instance: OCR for the three `no_text_layer` books (973 pages
-combined; copy `zh_books_pipeline`'s OCR block and run
-`scripts/reingest_no_text_layer.py`), and re-downloading
-`0033_Mécanique des fluides appliquée.pdf`. Nothing else is pending — every
-document is terminal.
+Remaining for this instance: **nothing**. The three `no_text_layer` books were
+recovered on 2026-12-22 (2 ingested, 1 correctly quarantined — see "OCR round"
+above), and `0033_Mécanique des fluides appliquée.pdf` is **rejected, not
+re-downloaded** (decision 2026-12-23). Every document is terminal.
