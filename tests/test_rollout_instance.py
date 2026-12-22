@@ -106,6 +106,32 @@ def test_compare_reports_removed_rows_and_domain_delta(tmp_path):
     assert "drop this masthead" not in rollout.comparison_markdown(result)
 
 
+def test_compare_reports_cross_cycle_duplicate_pairs(tmp_path):
+    """A per-cycle clean cannot see duplicates that span cycles; a full pass can."""
+    baseline = tmp_path / "served.csv"
+    candidate = tmp_path / "regen.csv"
+    write_csv(
+        baseline,
+        [
+            ("1:1", "TABLE DES MATIERES", "فهرست", "Physics"),
+            ("1:2", "TABLE DES MATIERES", "فهرست", "Physics"),
+            ("1:3", "different source", "دیگر", "Physics"),
+        ],
+    )
+    write_csv(
+        candidate,
+        [
+            ("1:1", "TABLE DES MATIERES", "فهرست", "Physics"),
+            ("1:3", "different source", "دیگر", "Physics"),
+        ],
+    )
+    result = rollout.compare_csvs(baseline, candidate)
+    assert result["baseline"]["duplicate_pairs"] == 1
+    assert result["candidate"]["duplicate_pairs"] == 0
+    markdown = rollout.comparison_markdown(result)
+    assert "duplicate `(en, fa)` rows: before **1**, after **0**" in markdown
+
+
 def test_backup_records_hashes_and_restores_exactly(tmp_path):
     instance = make_instance(tmp_path)
     deleted = instance / "preprocessed_translations.csv"
@@ -269,6 +295,23 @@ def test_promote_refuses_staging_with_duplicate_ids(tmp_path):
         assert "duplicate id" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("promote accepted duplicate ids")
+
+
+def test_promote_warns_about_duplicate_pairs(tmp_path, capsys):
+    """The staged CSV keeps cross-cycle duplicates; promote must say so."""
+    instance = make_staged_instance(tmp_path)
+    write_csv(
+        instance / "preprocessed_translations.backfill.csv",
+        [
+            ("1:1", "正文" * 40, "متن" * 40, "Physics"),
+            ("1:2", "正文" * 40, "متن" * 40, "Physics"),
+        ],
+    )
+
+    record = rollout.promote_staging(instance)
+
+    assert record["staged"]["preprocessed_path"]["duplicate_pairs"] == 1
+    assert "duplicate" in capsys.readouterr().err
 
 
 def test_promote_leaves_everything_alone_when_a_staging_file_is_missing(tmp_path):

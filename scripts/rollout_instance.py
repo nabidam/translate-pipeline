@@ -44,6 +44,12 @@ C2/C3 are config diffs the operator applies (see the printed checklist).
 Rules this enforces (roadmap §8): back up before any write; regenerate twice
 with the same bytes; compare row count, sha, character totals and per-domain
 counts before a swap; keep only whole-row rejection.
+
+One thing the daemon cannot do, which this tool can: the postprocessor cleans
+one export cycle at a time, so its deduplication only sees that cycle and
+duplicate `(en, fa)` pairs that span cycles stay in the served CSV. `dry-run`
+regenerates the whole file in one pass and reports the count; run it before a
+`promote` if the round took more than one cycle (all of them do).
 """
 
 from __future__ import annotations
@@ -135,11 +141,16 @@ def database_name(env_path: Path) -> str | None:
     return None
 
 
-def csv_stats(path: Path) -> dict[str, Any]:
+def csv_stats(path: Path, *, pairs: bool = False) -> dict[str, Any]:
     """Stream one served CSV: rows, columns, source characters, per-domain rows.
 
     Physical line count is not a row count: every `en`/`fa` field can hold
     newlines, so the only honest number comes from the csv module.
+
+    `pairs=True` also counts rows whose `(en, fa)` pair already appeared earlier
+    in the same file. The daemon cleans one export cycle at a time and its
+    deduplication only sees that cycle, so duplicates that span cycles survive
+    into the served CSV; the count is what a whole-file regeneration removes.
     """
     rows = 0
     chars = 0
@@ -148,6 +159,8 @@ def csv_stats(path: Path) -> dict[str, Any]:
     ids: set[str] = set()
     duplicate_ids = 0
     columns: list[str] = []
+    seen_pairs: set[bytes] = set()
+    duplicate_pairs = 0
     with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         columns = list(reader.fieldnames or [])
@@ -161,6 +174,15 @@ def csv_stats(path: Path) -> dict[str, Any]:
                 if row_id in ids:
                     duplicate_ids += 1
                 ids.add(row_id)
+            if pairs:
+                key = hashlib.blake2b(
+                    f"{row.get('en') or ''}\x00{row.get('fa') or ''}".encode("utf-8"),
+                    digest_size=8,
+                ).digest()
+                if key in seen_pairs:
+                    duplicate_pairs += 1
+                else:
+                    seen_pairs.add(key)
     return {
         "rows": rows,
         "columns": columns,
@@ -169,7 +191,9 @@ def csv_stats(path: Path) -> dict[str, Any]:
         "domains": dict(sorted(domains.items())),
         "unique_ids": len(ids),
         "duplicate_ids": duplicate_ids,
+        "duplicate_pairs": duplicate_pairs if pairs else None,
     }
+
 
 
 def csv_id_set(path: Path) -> set[str]:
@@ -179,8 +203,8 @@ def csv_id_set(path: Path) -> set[str]:
 
 def compare_csvs(baseline: Path, candidate: Path) -> dict[str, Any]:
     """Everything phase 4 step 4 says must be understood before a swap."""
-    before = csv_stats(baseline)
-    after = csv_stats(candidate)
+    before = csv_stats(baseline, pairs=True)
+    after = csv_stats(candidate, pairs=True)
     removed = sorted(csv_id_set(baseline) - csv_id_set(candidate))
     added = sorted(csv_id_set(candidate) - csv_id_set(baseline))
     domains: dict[str, Any] = {}
@@ -223,6 +247,13 @@ def comparison_markdown(result: dict[str, Any]) -> str:
             f"- delta: rows **{result['row_delta']:+,}**, source chars "
             f"**{result['source_chars_delta']:+,}**, removed ids "
             f"**{len(result['removed_ids']):,}**, added ids **{len(result['added_ids']):,}**"
+        ),
+        (
+            f"- duplicate `(en, fa)` rows: before "
+            f"**{before.get('duplicate_pairs') or 0:,}**, after "
+            f"**{after.get('duplicate_pairs') or 0:,}** — the daemon deduplicates "
+            f"one export cycle at a time, so cross-cycle duplicates are only "
+            f"visible to a whole-file regeneration like this one"
         ),
         "",
         "| domain | before | after | delta |",
@@ -580,7 +611,7 @@ def promote_staging(instance: Path, backup_root: Path | None = None) -> dict[str
         path = instance / relative
         if not path.is_file():
             raise SystemExit(f"staging CSV missing: {path}")
-        stats = csv_stats(path)
+        stats = csv_stats(path, pairs=(key == "preprocessed_path"))
         if stats["rows"] == 0:
             raise SystemExit(f"staging CSV is empty: {path}")
         if stats["duplicate_ids"]:
@@ -590,6 +621,17 @@ def promote_staging(instance: Path, backup_root: Path | None = None) -> dict[str
         missing = [name for name in REQUIRED_COLUMNS if name not in stats["columns"]]
         if missing:
             raise SystemExit(f"staging CSV is missing required columns {missing}: {path}")
+        if stats["duplicate_pairs"]:
+            # Not a refusal: a duplicate pair can be legitimate content. But it
+            # is what a whole-file regeneration removes, and the daemon cannot
+            # see it, because it cleans one export cycle at a time.
+            print(
+                f"warning: staged {key} has {stats['duplicate_pairs']:,} duplicate "
+                f"`(en, fa)` rows that a per-cycle clean cannot see; run "
+                f"`dry-run` on this instance and promote its candidate instead "
+                f"if they should be dropped ({path})",
+                file=sys.stderr,
+            )
         staging_stats[key] = {"path": str(path), **stats, "sha256": sha256_file(path)}
 
     stamp = utc_stamp()
