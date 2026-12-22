@@ -510,10 +510,20 @@ it finds no approved work and polls every 600 s.
 
 ## 11. fr_papers, still running
 
-7,327 documents, 347,144 chunks, 200,217 approved, 33,524 `DONE` (16.7%), 0
-`FAILED`, 146,927 rejected. With three daemons on the gateway a cycle is 500
-chunks per ~16 minutes (31 chunks/min); zh_books finished at 09:35 UTC on
-2026-12-22, which frees its share, and the runbook's alone-rate is 60–84
-chunks/min. At the observed rate the remaining 166,693 approved chunks need
-≈ 3.5–4 days. Staging files hold both CSVs untouched until the audit and
-promote, as in §6.
+7,327 documents, 347,144 chunks, 200,217 approved, 35,095 `DONE` (17.5%), 0
+`FAILED`, 146,927 rejected. With three daemons on the gateway a cycle was 500
+chunks per ~16 minutes (31 chunks/min).
+
+After zh_books finished on 2026-12-22T09:35Z the owner raised
+`translate.normal.workers` 8 → 16 on this instance (the only config delta;
+`backup/2026-12-22T094920Z_pre_workers16/config.yaml`). Measured over the ten
+minutes after the restart: 518 chunks `DONE`, **51 chunks/min**, no new
+`api_error` or timeout (the only timeout in the log is 11:25, before the
+change). That is +65% over the shared rate and leaves 165,122 approved chunks,
+≈ 54 hours, so the round is due ≈ 2026-12-24. Whether 24 workers buys more is
+unmeasured; 16 runs without new errors, the change is one line, and the rollback
+is the recorded config copy.
+
+Staging files hold both CSVs untouched until the audit and promote, as in §6.
+The idle zh_papers daemon was stopped on 2026-12-22 (its round is closed), so
+exactly one daemon writes per active instance.

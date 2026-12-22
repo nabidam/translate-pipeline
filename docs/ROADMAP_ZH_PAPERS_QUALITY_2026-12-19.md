@@ -520,9 +520,9 @@ Both audits meet the acceptance bar: every dimension C2 targets improves
 dimension regresses past the 0.02 tolerance. Terminal failures are accepted, not
 requeued — 25 `api_error` on zh_papers and 1,364 `target_tex_invented`-dominated
 failures on zh_books — and appear as row shortfall. zh_papers needed no promote
-(it wrote to the served names). fr has 166,693 approved chunks left at ≈ 31
-chunks/min shared and ≈ 60–84 alone, so its round ends ≈ 3.5–4 days after
-2026-12-22; Phase 5 stays open until its audit and promote land.
+(it wrote to the served names). fr has ≈ 165,100 approved chunks left at 51
+chunks/min after the 2026-12-22 worker bump, so its round ends ≈ 2026-12-24;
+Phase 5 stays open until its audit and promote land.
 
 
 ## 7. Phase 5 — Close-out
