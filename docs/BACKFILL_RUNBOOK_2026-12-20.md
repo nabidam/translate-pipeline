@@ -147,15 +147,23 @@ per instance against the pre-backfill row count and leave those rows out.
 | `appended` far below `received` | served CSV not archived before the reset | stop, archive both CSVs, return `DONE` chunks to `PENDING`, restart |
 | Served CSV shrinking | expected while a backfill runs: it is append-driven and starts from zero | see the rollout report's risk 6 |
 | One document ingests for tens of minutes at 100% CPU, no LLM sockets, translation frozen at the same time | `furniture_line_kind` ran `FURNITURE_CONTACT_RE` before the length cap; `[\w.+-]+@` backtracks over a million-char OCR line (zh_books 0028, fixed in `ca4c6da`) | deploy `HEAD`, restart one daemon. Diagnose with `py-spy record -- …` on a copy, or compare `awk '{print $14+$15}' /proc/<pid>/task/*/stat` twice: one `ingester` thread taking 100 ticks/s while every other thread takes 0 means a GIL-bound ingest, not a slow model |
+| `promote` missing from the instance's CLI (`invalid choice: 'promote'`) | the deployed `scripts/rollout_instance.py` predates `9cddece`; `deploy.sh` does not ship it to already-deployed instances | copy the repo's `scripts/rollout_instance.py` over the instance copy (sha `b52cca79…` at `1ca6f0c`), then run `promote` with the daemon stopped |
+| Row counts disagree between `wc -l`, `awk 'END{print NR-1}'` and the promote record | the CSVs quote multi-line fields, so physical lines ≫ rows | compare logical rows: `csv.DictReader` or `csv_stats` in `rollout_instance.py` (zh_books 2026-12-22: 314,174 physical lines = 12,207 rows) |
+| A promoted corpus has `id`s that the served file did not have and vice versa | the reset restarts document ids, so ids are not stable across a round | compare document counts and hashes, not id overlap (zh_books: 10,309 new ids, 9,607 retired) |
 
 ## 9. Instance specifics
 
 - **`zh_books_pipeline`** — OCR is on in `thin_text` mode with a
   `local_deepseek` quality-gate judge (`:33000`, `mdf-14`,
   `max_tokens: 8192`). The reset cleared `documents`, so every book is
-  re-discovered and re-gated from the OCR cache; the two no-text-layer books
-  quarantine again by design. Confirm `curl -s http://127.0.0.1:50005/health`
-  returns 200 before starting, or every thin-text document fails closed.
+  re-discovered and re-gated from the OCR cache. Round 2 closed on 2026-12-22
+  with 37 of 39 books ingested: one document quarantined as
+  `foreign_language_document` (`han_ratio=0.088`) and one at OCR-gate clean
+  ratio 0.06 against the 0.20 floor, so it is a per-document loss, not a
+  corpus-wide gate failure. The round was promoted at `2026-12-22T093536Z`
+  (`backup/2026-12-22T093536Z_pre_promote/`); the daemon is idle with no
+  approved work left. Confirm `curl -s http://127.0.0.1:50005/health` returns
+  200 before starting, or every thin-text document fails closed.
 - **`fr_papers_pipeline`** — the largest corpus (279,322 chunks before
   normalization). Its OCR is off; the run is translation-bound. Round 3 runs it
   with staging paths (§6), so the published corpus keeps the audited C1 file

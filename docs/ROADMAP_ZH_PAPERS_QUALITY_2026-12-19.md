@@ -504,6 +504,26 @@ document ids, so a pre-backfill served row shadowed the new row with the same id
 both output CSVs (`backup/<UTC>_pre_reset_outputs/`) and the dedup logs what it
 drops.
 
+**Status (2026-12-22).** Two of the three rounds are closed and audited;
+the per-issue tables are in [ROLLOUT_ZH_PAPERS_2026-12-20.md](ROLLOUT_ZH_PAPERS_2026-12-20.md)
+§9–§11.
+
+| | zh_papers | zh_books | fr_papers |
+|---|---|---|---|
+| round | finished 2026-12-22 07:07 local | finished, promoted 2026-12-22T093536Z | running |
+| rows before → after | 24,012 → 24,549 | 11,505 → 12,207 (final 13,253 → 12,465) | staged |
+| audit sum | 2.031 → **1.5354** | 1.5607 → **1.5118** | — |
+| largest regression | `wrong_source_language` +0.0183 | `truncated_sentence` +0.0198 | — |
+
+Both audits meet the acceptance bar: every dimension C2 targets improves
+(zh_papers by 0.0004–0.193, zh_books by 0.0007–0.030), and no non-targeted
+dimension regresses past the 0.02 tolerance. Terminal failures are accepted, not
+requeued — 25 `api_error` on zh_papers and 1,364 `target_tex_invented`-dominated
+failures on zh_books — and appear as row shortfall. zh_papers needed no promote
+(it wrote to the served names). fr has 166,693 approved chunks left at ≈ 31
+chunks/min shared and ≈ 60–84 alone, so its round ends ≈ 3.5–4 days after
+2026-12-22; Phase 5 stays open until its audit and promote land.
+
 
 ## 7. Phase 5 — Close-out
 

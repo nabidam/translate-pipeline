@@ -411,3 +411,109 @@ you care about is not the last one to finish.
    (`scripts/rollout_instance.py promote`, runbook §6).
 4. Update `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` with what shipped and
    what was measured and rejected (roadmap Phase 5).
+
+## 9. zh_papers finished — final audit (2026-12-22)
+
+The round ended at 07:07 local on 2026-12-22: 25,327 `DONE`, 25 `FAILED`, 0
+`SUBMITTING`, 29,017 rejected. The 25 failures are `api_error` after the gateway
+timed out; the owner accepted them on 2026-12-22 instead of a requeue pass, so
+they stay part of the shortfall. The served files are the round output — this
+is the one instance that wrote straight to the published names, so there is
+nothing to promote:
+
+| File | Rows | SHA-256 (16) |
+|---|---:|---|
+| `final_translations.csv` | 25,327 | `f8166289ae301f96` |
+| `preprocessed_translations.csv` | 24,549 | `a5caa31d575297c1` |
+
+The export drops 778 of the 25,327 pairs (3.1%) and the pre-backfill file had
+24,012 rows, so the served corpus grows by 537 rows (+2.2%) despite the drops
+and the 25 failures.
+
+Audit: `scripts/audit_translation_quality.py preprocessed_translations.csv`,
+deterministic pass, 24,549 rows, `source_language: zh`, output in
+`/tmp/opencode/rollout/zh_papers_final/`. 20,015 rows carry at least one flag,
+4,534 are clean under all thirteen.
+
+| Issue | served before | after backfill | delta |
+|---|---:|---:|---:|
+| `truncated_sentence` | 0.5994 | 0.6028 | +0.0034 |
+| `intra_word_linebreak` | 0.3919 | **0.2240** | −0.1679 |
+| `running_header_footer` | 0.3610 | **0.2502** | −0.1108 |
+| `publication_metadata` | 0.1951 | **0.0019** | −0.1932 |
+| `author_info` | 0.0581 | **0.0110** | −0.0471 |
+| `figure_table_caption` | 0.1296 | 0.1303 | +0.0007 |
+| `broken_table` | 0.0535 | 0.0498 | −0.0037 |
+| `too_long_multi_topic` | 0.1710 | 0.1743 | +0.0033 |
+| `too_short` | 0.0115 | 0.0125 | +0.0010 |
+| `ocr_corruption` | 0.0329 | 0.0335 | +0.0006 |
+| `wrong_source_language` | 0.0231 | 0.0414 | +0.0183 |
+| `reference_list` | 0.0030 | 0.0035 | +0.0005 |
+| `furniture_dominated` | 0.0005 | 0.0001 | −0.0004 |
+| `persian_hamza_omission` | 0.0000 | 0.0001 | +0.0001 |
+| `caption_only` / `short_pair` / `table_only` | 0.0000 | 0.0000 | 0.0000 |
+| **sum** | **2.031** | **1.5354** | **−0.4956** |
+
+Acceptance (§6 of the roadmap) is met: the four rules this phase targets fall
+by 0.047–0.193, the largest regression is `wrong_source_language` at +0.0183
+inside the 0.02 tolerance, and it is reporting-only. `truncated_sentence` stays
+at 0.60 because it is corpus-inherent (a third of the chunks end mid-sentence in
+the source) and Phase 1 measured the detector at 0.60 precision on exactly this
+corpus — it must not become a filter.
+
+## 10. zh_books finished and promoted (2026-12-22)
+
+The round is work-exhausted: approved 13,829 = 12,465 `DONE` + 1,364 `FAILED`
+(9.9%), 16,580 rejected. The failure mix stays `target_tex_invented`-dominated
+on the mathematics and physics books; the owner accepted the row loss on
+2026-12-22 rather than a requeue pass. Two documents are quarantined at ingest
+(`foreign_language_document` `han_ratio=0.088`, and one OCR gate at clean ratio
+0.06 against the 0.20 floor), so the corpus is 37 of 39 books.
+
+Audit on the staging CSV (12,207 rows) against the served file (11,505 rows):
+
+| Issue | served before | after backfill | delta |
+|---|---:|---:|---:|
+| `truncated_sentence` | 0.4187 | 0.4385 | +0.0198 |
+| `intra_word_linebreak` | 0.3448 | **0.3239** | −0.0209 |
+| `running_header_footer` | 0.2508 | **0.2210** | −0.0298 |
+| `figure_table_caption` | 0.3161 | 0.3006 | −0.0155 |
+| `ocr_corruption` | 0.0370 | 0.0343 | −0.0027 |
+| `publication_metadata` | 0.0022 | 0.0002 | −0.0020 |
+| `author_info` | 0.0024 | 0.0017 | −0.0007 |
+| `broken_table` | 0.0710 | 0.0736 | +0.0026 |
+| `too_short` | 0.0214 | 0.0229 | +0.0015 |
+| `too_long_multi_topic` | 0.0910 | 0.0895 | −0.0015 |
+| `reference_list` | 0.0015 | 0.0017 | +0.0002 |
+| `wrong_source_language` | 0.0038 | 0.0039 | +0.0001 |
+| `persian_hamza_omission`, `furniture_dominated`, `caption_only`, `short_pair`, `table_only` | 0.0000 | 0.0000 | 0.0000 |
+| **sum** | **1.5607** | **1.5118** | **−0.0489** |
+
+`truncated_sentence` clears the 0.02 bar by 0.0002 only. It is the same
+artefact seen on fr: the footer that used to hide a chunk's last, real sentence
+is gone, so the detector now sees it. Nothing else moves more than 0.003.
+
+Promote ran at `2026-12-22T093536Z` with the daemon stopped:
+
+| | before | after |
+|---|---:|---:|
+| `final_translations.csv` | 13,253 rows, `0b7fffd800945df7` | 12,465 rows, `da4dea44b314e0a8` |
+| `preprocessed_translations.csv` | 11,505 rows, `12b63efa11ff07da` | 12,207 rows, `7c1203eb7d8b1c61` |
+| previous served | — | `backup/2026-12-22T093536Z_pre_promote/` |
+
+The final export loses 788 rows (−5.9%): 1,364 terminal failures plus the
+target-side drops the old chain did not apply. The preprocessed file gains 702
+because the reset restarted document ids, so the corpus is 10,309 new ids and
+9,607 retired ones, not an edit of the old rows. The config points back at the
+served names, and one daemon (pid 875271) is running against the promoted files;
+it finds no approved work and polls every 600 s.
+
+## 11. fr_papers, still running
+
+7,327 documents, 347,144 chunks, 200,217 approved, 33,524 `DONE` (16.7%), 0
+`FAILED`, 146,927 rejected. With three daemons on the gateway a cycle is 500
+chunks per ~16 minutes (31 chunks/min); zh_books finished at 09:35 UTC on
+2026-12-22, which frees its share, and the runbook's alone-rate is 60–84
+chunks/min. At the observed rate the remaining 166,693 approved chunks need
+≈ 3.5–4 days. Staging files hold both CSVs untouched until the audit and
+promote, as in §6.
