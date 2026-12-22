@@ -1318,6 +1318,11 @@ finished 23:01 and no further gate work is queued.
   of its 500-chunk batch sat finished but uncommitted. Any instance deployed
   before this keeps the double retry; no config change is needed to pick the fix
   up, but a restart is required, so `fr_papers` waits for its round to end.
+- **Normal backends commit per result since 2026-12-23 (`worker_extractor`).**
+  `translate_many(on_result=…)` writes each chunk as its request completes, so
+  a stuck request no longer holds the batch; the served CSVs are still appended
+  once per cycle by `_publish_translations`. Same rollout rule: next deploy, no
+  config change, `fr_papers` picks it up after its round.
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
   `.env`, `translate_chunks/` cache, `translate_batches/`, and CSVs.

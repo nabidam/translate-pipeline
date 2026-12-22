@@ -774,28 +774,56 @@ class ExtractorWorker:
             "completed_count": reused_count + len(cached_records),
         }
 
-    def _apply_translation_results(
-        self,
-        *,
-        chunks,
-        source_by_chunk_id,
-        waiting_chunks,
-        missing_text_chunks,
-        results_by_id,
-        label,
-    ):
-        """Commit per-chunk results and fan accepted text out to duplicates."""
-        export_records = []
-        max_retries = self.cfg.get("max_chunk_retries", 3)
-        fail_key = self.cfg.get("fail_key", "__TRANSLATION_FAILED__")
-
+    def _build_waiting_index(self, source_by_chunk_id, waiting_chunks):
+        """Map source hash -> waiting duplicates that this cycle could satisfy."""
         waiting_by_hash = {}
         for w in waiting_chunks:
             h = en_dedup_hash(source_by_chunk_id[w.id])
             waiting_by_hash.setdefault(h, []).append(w)
+        return waiting_by_hash
+
+    def _commit_chunk_results(
+        self,
+        *,
+        chunks,
+        source_by_chunk_id,
+        waiting_by_hash,
+        results_by_id,
+        label,
+        export_records=None,
+    ):
+        """Commit these chunks' outcomes, and their waiting duplicates, at once.
+
+        Split out of ``_apply_translation_results`` so the ``normal`` backend can
+        commit each request as it completes. Before this the whole batch waited
+        for the slowest request: on 2026-12-22 (``fr_papers_pipeline``) a cycle
+        had 16 of 500 chunks in the DB after an hour while 15 workers sat idle,
+        because the only write happened after ``translate_many`` returned.
+
+        Duplicates already satisfied by an earlier flush are skipped, so
+        committing one result at a time is equivalent to committing the batch
+        and a replayed cycle emits no row twice.
+        """
+        if export_records is None:
+            export_records = []
+        if not chunks:
+            return export_records
+
+        max_retries = self.cfg.get("max_chunk_retries", 3)
+        fail_key = self.cfg.get("fail_key", "__TRANSLATION_FAILED__")
+
+        # Only the duplicates whose hash one of *these* chunks can satisfy, so a
+        # per-result call does not scan every waiting chunk in the cycle.
+        wanted_wait_ids = set()
+        for chunk in chunks:
+            en_text = source_by_chunk_id.get(chunk.id)
+            if not en_text:
+                continue
+            for wait_chunk in waiting_by_hash.get(en_dedup_hash(en_text), []):
+                wanted_wait_ids.add(wait_chunk.id)
 
         with self.db.get_session() as session:
-            all_target_ids = [c.id for c in chunks] + [w.id for w in waiting_chunks]
+            all_target_ids = [c.id for c in chunks] + sorted(wanted_wait_ids)
             db_chunks = {
                 c.id: c
                 for c in session.query(Chunk).filter(Chunk.id.in_(all_target_ids)).all()
@@ -824,6 +852,9 @@ class ExtractorWorker:
                     for wait_chunk in waiting_by_hash.get(source_hash, []):
                         db_wait = db_chunks.get(wait_chunk.id)
                         if not db_wait:
+                            continue
+                        if db_wait.status == ChunkStatus.DONE and db_wait.fa_text:
+                            # An earlier flush in this cycle already satisfied it.
                             continue
                         wait_en = source_by_chunk_id.get(wait_chunk.id)
                         wait_val = (
@@ -882,11 +913,24 @@ class ExtractorWorker:
                     )
                     for wait_chunk in waiting_by_hash.get(source_hash, []):
                         db_wait = db_chunks.get(wait_chunk.id)
-                        if db_wait:
-                            db_wait.status = ChunkStatus.PENDING
+                        if not db_wait:
+                            continue
+                        if db_wait.status == ChunkStatus.DONE and db_wait.fa_text:
+                            # Do not undo a duplicate an earlier flush satisfied.
+                            continue
+                        db_wait.status = ChunkStatus.PENDING
 
             session.commit()
 
+        return export_records
+
+    def _publish_translations(self, export_records, missing_text_chunks, label):
+        """Append committed rows to the served dataset, then release deferrals.
+
+        One call per cycle, whatever the number of commits behind it: the
+        postprocess step rewrites the served CSVs, so it stays at the cycle
+        boundary even when the DB writes happen per result.
+        """
         if export_records:
             try:
                 self.postprocessor.process(export_records)
@@ -898,6 +942,28 @@ class ExtractorWorker:
                 )
 
         self._release_deferred_chunks([], missing_text_chunks)
+
+    def _apply_translation_results(
+        self,
+        *,
+        chunks,
+        source_by_chunk_id,
+        waiting_chunks,
+        missing_text_chunks,
+        results_by_id,
+        label,
+    ):
+        """Commit per-chunk results and fan accepted text out to duplicates."""
+        export_records = self._commit_chunk_results(
+            chunks=chunks,
+            source_by_chunk_id=source_by_chunk_id,
+            waiting_by_hash=self._build_waiting_index(
+                source_by_chunk_id, waiting_chunks
+            ),
+            results_by_id=results_by_id,
+            label=label,
+        )
+        self._publish_translations(export_records, missing_text_chunks, label)
         return len(export_records)
 
     def _run_synchronous_cycle(self, cycle, label: str, today):
@@ -1122,8 +1188,60 @@ class ExtractorWorker:
             self.normal_config,
             fail_key=self.cfg.get("fail_key", "__TRANSLATION_FAILED__"),
         )
-        results = translator.translate_many(requests)
+
+        # Commit each request as it lands instead of when the slowest one
+        # returns. `on_result` runs on this thread as futures complete, so the
+        # workers keep translating while the row is written; at most `workers`
+        # results are ever uncommitted. The served CSVs are still written once,
+        # after the batch, in `_publish_translations`.
+        committable = [c for c in chunks if c.id not in unpreparable_ids]
+        chunks_by_id = {c.id: c for c in committable}
+        waiting_by_hash = self._build_waiting_index(source_by_chunk_id, waiting_chunks)
+        export_records = []
+        committed_ids = set()
+
+        def commit_one(result):
+            chunk = chunks_by_id.get(result.chunk_id)
+            if chunk is None:
+                return
+            try:
+                self._commit_chunk_results(
+                    chunks=[chunk],
+                    source_by_chunk_id=source_by_chunk_id,
+                    waiting_by_hash=waiting_by_hash,
+                    results_by_id={result.chunk_id: result},
+                    label="Normal",
+                    export_records=export_records,
+                )
+            except Exception:
+                # Leave it uncommitted: the leftover pass below retries it and
+                # surfaces a real DB failure with the batch's context.
+                logger.exception(
+                    "Normal cycle: per-result commit failed for chunk %s; "
+                    "it will be settled after the batch",
+                    result.chunk_id,
+                )
+                return
+            committed_ids.add(chunk.id)
+
+        results = translator.translate_many(requests, on_result=commit_one)
         results_by_id = {r.chunk_id: r for r in results}
+
+        leftover = [c for c in committable if c.id not in committed_ids]
+        if leftover:
+            logger.warning(
+                "Normal cycle: %d chunk(s) had no per-result commit, settling "
+                "them now",
+                len(leftover),
+            )
+            self._commit_chunk_results(
+                chunks=leftover,
+                source_by_chunk_id=source_by_chunk_id,
+                waiting_by_hash=waiting_by_hash,
+                results_by_id=results_by_id,
+                label="Normal",
+                export_records=export_records,
+            )
 
         if any(r.account_exhausted for r in results):
             self.accounts.pool.mark_exhausted(env, today)
@@ -1133,14 +1251,8 @@ class ExtractorWorker:
                 today,
             )
 
-        export_count = self._apply_translation_results(
-            chunks=[c for c in chunks if c.id not in unpreparable_ids],
-            source_by_chunk_id=source_by_chunk_id,
-            waiting_chunks=waiting_chunks,
-            missing_text_chunks=missing_text_chunks,
-            results_by_id=results_by_id,
-            label="Normal",
-        )
+        self._publish_translations(export_records, missing_text_chunks, "Normal")
+        export_count = len(export_records)
 
         completed_count = export_count + collected["completed_count"]
         logger.info(

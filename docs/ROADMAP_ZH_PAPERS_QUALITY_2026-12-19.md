@@ -19,7 +19,7 @@
 | 3 | OCR `risk` mode in shadow, then a ship/reject decision | task 2 | M |
 | 4 | Instance rollout: cleaners, canary, backfill | task 3 | M |
 | 5 | Close-out: docs, merge, tag | task 3 | S |
-| 6 | Translation-stage operability: one retry layer, per-chunk commit, math-span cap (§7d) | cross-corpus, found during `fr_books` | M |
+| 6 | Translation-stage operability: one retry layer (shipped), per-chunk commit (shipped), math-span cap (§7d) | cross-corpus, found during `fr_books` | M |
 
 **Why this order.**
 
@@ -47,7 +47,7 @@
 **Why 6 is last, and independent.** Phases 0–5 were about what enters the
 corpus; Phase 6 is about what happens to it afterwards, and its three tasks were
 found by accident on `fr_books`, not designed up front. Nothing in 0–5 depends on
-it, and T1 is already in the tree, so it waits for whichever instance deploys
+it, and T1–T2 are already in the tree, so it waits for whichever instance deploys
 next rather than blocking the `fr_papers` round.
 
 A single big-bang merge at the end (all of 0–3 at once) is the alternative. It
@@ -636,12 +636,13 @@ Ordered by evidence, not by size:
    254 on the lighter one (2.4%). Failed chunks carry a median of **74** `$`
    delimiters against 34 in the ones that passed, and the failure repeats
    identically on all four attempts. Fix and acceptance numbers live in §7d.
-7. **One hung request must not freeze a cycle → Phase 6 T1 (shipped) + T2
-   (§7d).** `translate_accounts.py` also handed `max_retries: 3` to the OpenAI
-   SDK, on top of `with_api_retry`'s 3, and `translate_many()` commits only after
-   the last request returns: observed 22:45→23:45 on 2026-12-22 with 16 of 500
-   chunks committed, one open socket and 15 idle workers. T1 bounded the retry
-   count; T2 removes the batch-wide commit.
+7. **One hung request must not freeze a cycle → Phase 6 T1 + T2 (both shipped,
+   §7d).** `translate_accounts.py` also handed `max_retries: 3` to the OpenAI
+   SDK, on top of `with_api_retry`'s 3, and `translate_many()` committed only
+   after the last request returned: observed 22:45→23:45 on 2026-12-22 with 16
+   of 500 chunks committed, one open socket and 15 idle workers. T1 bounded the
+   retry count (worst case 905 s, was ~3,600–4,800 s); T2 writes the DB per
+   completed request, so the same hang now costs one row.
 
 ## 7c. Cross-cycle duplicates (found during the fr_books close-out)
 
@@ -704,22 +705,32 @@ could occupy 4 SDK attempts × 3 wrapper attempts × `timeout: 300` ≈ 60–80 
   deploy, which for `fr_papers` means *after* its round — do not restart it to
   pick this up.
 
-### T2 — commit each result, not the whole batch
+### T2 — commit each result, not the whole batch (SHIPPED 2026-12-23)
 
-`NormalTranslator.translate_many()` returns one list and
-`_apply_translation_results` writes it, so a single hung request keeps up to 499
+`NormalTranslator.translate_many()` returned one list and
+`_apply_translation_results` wrote it, so a single hung request kept up to 499
 finished translations in memory and out of the DB.
 
-- Change: an optional `on_result` callback invokes the commit path as each
-  future completes (bounded buffer: at most `workers` results uncommitted), with
-  the cross-chunk duplicate fan-out preserved.
-- Acceptance: with one request that never returns and 500 locked chunks, **≥95%
-  of the batch is `DONE` in the DB within one cycle interval** and STATS shows
-  progress every cycle; a test doubles the translator so one future hangs and
-  asserts the committed count, plus idempotency on a replayed cycle.
-- Risk to watch: the postprocess export and duplicate fan-out currently assume a
-  batch-wide view, so this is a real refactor of `_apply_translation_results`,
-  not a callback bolted on.
+- Change: `translate_many(requests, on_result=…)` invokes the callback on the
+  batch thread as each future completes, so workers keep translating while the
+  row is written and at most `workers` results are ever uncommitted. The commit
+  body was split out of `_apply_translation_results` into
+  `_commit_chunk_results` (DB writes, duplicate fan-out) plus
+  `_publish_translations` (served-CSV append + deferred release). The normal
+  cycle commits per result and keeps the CSV write at the cycle boundary, so the
+  cleaner still sees one batch, not 500.
+- Duplicate fan-out is preserved and now skips a duplicate already `DONE` from
+  an earlier flush, which also removes a double-export that existed when two
+  canonical chunks shared a hash. One transaction per result instead of one per
+  cycle: ~500 extra commits at `batch_size: 500`, milliseconds each.
+- Acceptance: with 8 locked chunks and one request that never returns, **7 of 8
+  are `DONE` in the DB while the cycle is still blocked**, and the hung one is
+  the only row withheld (`tests/test_per_chunk_commit.py`); the same tests pin
+  callback timing, input-order return, the single-request path, the duplicate
+  idempotency, and that per-result and batch commits emit identical rows. All
+  five fail against the previous code. Full suite **1,052 passed, 8 skipped**.
+- Rollout: same as T1 — repo-level, reaches an instance on its next deploy, so
+  `fr_papers` picks it up after its round.
 
 ### T3 — cap protected math spans per chunk
 

@@ -342,13 +342,25 @@ class NormalTranslator:
         )
 
     def translate_many(
-        self, requests: list[NormalRequest]
+        self,
+        requests: list[NormalRequest],
+        on_result=None,
     ) -> list[NormalTranslationResult]:
-        """Translate requests concurrently, preserving input order."""
+        """Translate requests concurrently, preserving input order.
+
+        ``on_result`` is invoked once per completed request, in completion order,
+        so a caller can persist progress without waiting for the whole batch. It
+        must not raise; the ordered list is still returned for callers that only
+        want the batch.
+        """
         if not requests:
             return []
         if self.config.workers <= 1 or len(requests) == 1:
-            return [self.translate(request) for request in requests]
+            results = [self.translate(request) for request in requests]
+            if on_result is not None:
+                for result in results:
+                    on_result(result)
+            return results
 
         results: dict[int, NormalTranslationResult] = {}
         with concurrent.futures.ThreadPoolExecutor(
@@ -360,5 +372,8 @@ class NormalTranslator:
             }
             for future in concurrent.futures.as_completed(futures):
                 idx = futures[future]
-                results[idx] = future.result()
+                result = future.result()
+                results[idx] = result
+                if on_result is not None:
+                    on_result(result)
         return [results[i] for i in range(len(requests))]
