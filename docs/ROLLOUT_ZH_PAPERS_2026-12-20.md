@@ -527,3 +527,22 @@ is the recorded config copy.
 Staging files hold both CSVs untouched until the audit and promote, as in §6.
 The idle zh_papers daemon was stopped on 2026-12-22 (its round is closed), so
 exactly one daemon writes per active instance.
+
+**Re-measured 2026-12-22 16:20 local.** The 51 chunks/min above is a ten-minute
+sample taken immediately after the worker restart and it includes the restart
+burst. The daemon's own `STATS` lines give 41,960 `DONE` at 16:20 and 6,884
+chunks over the 174 minutes from 13:26 → 16:20, i.e. **39.6 chunks/min**; the
+last four cycles run 36–38. 0 `FAILED`, and no `api_error` since the single
+11:25 timeout (the only other burst was 02:43, before the bump). With 158,257
+approved chunks left the round ends ≈ **2026-12-25 midday**.
+
+Two host observations from the same pass, neither a problem today:
+
+* `fr_books_pipeline` is work-exhausted (27,033 `DONE` + 186 `FAILED` of 27,222
+  approved) and its daemon still polls, so one of the two gateway consumers is
+  about to go quiet. Re-measure fr's rate after it exits before considering
+  `workers: 24`.
+* The `zh_books` daemon (pid 875271) is still up and idle, and two
+  `multiprocessing.forkserver` children from dead fr daemons (pids 131793,
+  299425) are orphaned from 2026-12-21. Harmless; stop them when the round is
+  closed, not during it.
