@@ -1235,28 +1235,54 @@ touching the 39 healthy documents:
 3. Daemon restarted (pid 1131224, 21:11:21). Ingest logs
    `ocr=http://127.0.0.1:50005 mode=thin_text … quality_gate=reject:mdf-14`.
 
-Measured on the first recovered book (`general/0012_Introduction à la
-relativité restreinte.pdf`, 228 pages, 0 extracted chars):
+Measured results (2026-12-22, dots.ocr at `127.0.0.1:50005`):
 
-| quantity | value |
-|---|---|
-| OCR wall time | **1,225 s** = 5.4 s/page (973 pages ≈ 87 min) |
-| text recovered | 547,853 chars ≈ 2,403 chars/page |
-| gate | 36 of 242 chunks rejected (14.9%), clean ratio 0.851 ≥ `min_clean_ratio: 0.2` → document ACTIVE with 206 chunks |
-| downstream | 192 chunks approved and translated in one cycle (164 `DONE`/reused in 2.5 min) |
+| book | pages | OCR wall | s/page | chars OCR'd | gate | outcome |
+|---|---|---|---|---|---|---|
+| `0012_Introduction à la relativité restreinte` | 228 | 1,225 s | 5.4 | 547,853 | 36/242 rejected → clean 0.851 | **COMPLETED**, 206 chunks |
+| `0027_Éléments de géologie` | 395 | 1,144 s | 2.9 | 684,809 (57 embedded) | 318/395 rejected → clean **0.195** | **QUARANTINED** `ocr_quality_gate` |
+| `0047_Modélisation et simulation à base d'agents` | 350 | 2,189 s | 6.3 | 1,102,046 | 165/508 rejected → clean 0.675 | **ACTIVE**, 343 chunks |
+
+Per-page cost runs 2.9–6.3 s because it tracks ink and figure density, not page
+count: the three books together took 4,558 s (4.7 s/page, 76 min), not the 87
+min the first book implied. Two of the three scans are back in the corpus
+(549 pages, 206 + 343 chunks); the third is quarantined for cause.
+
+**Book 2 is a correct quarantine, not a threshold accident.** `0027`'s OCR text
+opens with `Boxoft Image To PDF Demo Purchase from www.Boxoft.com` on every page
+plus a Cyrillic stamp `ЭБ "Научное наследие России"` (a Russian library's
+"Scientific Heritage" mark) — the file is a **demo-tool export of a
+watermarked scan**, so the judge's rejects are real artifacts rather than noise.
+Clean ratio 0.195 against a 0.20 floor is not a reason to lower
+`min_clean_ratio`: a clean copy of the book has to be downloaded. The cached OCR
+text stays usable (`--reason-prefix ocr_quality_gate` retries without re-OCR) if
+a repair pass is ever wanted.
+
+**Book 1's translation stage lost 12% of its chunks to math placeholders.** Of
+the 206 chunks: 167 `DONE`, 14 `PENDING`, **25 `FAILED`** — every one reached
+attempt 4 with `placeholder_reordered` (identical failure on all four attempts,
+so no flakiness to retry away). The split is math density: failed chunks carry a
+median of **74** `$` delimiters (mean 72, max 114) against 34 for the chunks that
+passed. At ~37 protected spans the model regroups the placeholder sequence and
+the math-contract check rejects the output. Nothing is corrupted — the chunk is
+marked `__TRANSLATION_FAILED__` — but that content is missing from the corpus.
 
 One non-fatal gate error: `OCR quality gate verdict unparseable … :70` — the
 mdf-14 judge's reasoning ate the verdict on a single chunk. It does not
 quarantine (that needs an *unreachable* judge); the chunk fell to the retry
-path. `ocr_gate_rejects.jsonl` (36 lines) and `ocr_store/<sha>.jsonl` hold the
-rejected texts, so a later `mode: repair` pass needs no re-OCR.
+path. `ocr_gate_rejects.jsonl` carries one line per rejection (chunk head, the
+judge's `issues`, its `summary`) and `translate_chunks/ocr_store/<sha>.jsonl`
+holds the full original OCR text, so a later `mode: repair` pass needs no
+re-OCR. Book 1's first rejections are the copyright page and running heads —
+split words (`dans les établis-`) and reading order, exactly what a two-column
+scan produces.
 
 **Cost visible on the neighbour.** `fr_papers_pipeline` ran 41.6 chunks/min in
-the cycle before OCR began and **32.7/min across 21:12→21:44** (1,033 chunks in
-1,894 s) — the 8 gate workers plus the new books' translation share the same
-33000 gateway. At that rate the 149,953 remaining approved chunks need ≈ 76 h,
-so that round ends ≈ **2026-12-26 00:00**, not 12-25 midday. The dip lasts only
-while a book is being judged.
+the cycle before OCR began and **31.4/min across 21:12→22:35** (2,581 chunks in
+4,937 s), bottoming at **21.6/min** in the cycle that overlapped book 3's
+high-resolution OCR. The 8 gate workers plus the page uploads share the same
+33000 gateway as that round's translation, so the dip is real but bounded: OCR
+finished 23:01 and no further gate work is queued.
 
 ### Deploy notes
 

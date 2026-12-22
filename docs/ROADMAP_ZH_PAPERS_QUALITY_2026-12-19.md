@@ -567,12 +567,13 @@ the gateway: re-measure before touching `workers` again.
 
 **The freed slot is spent again (2026-12-22).** `fr_books`' three scanned books
 went through OCR that evening (see `docs/PROD_INSTANCES.md` §7, "OCR round"), so
-8 OCR-gate judge workers now share the 33000 gateway while a book is judged.
-Measured over 21:12→21:44 the papers round ran **32.7 chunks/min** against 41.6
-in the cycle before OCR started, which moves its finish to ≈ **2026-12-26
-00:00**. Nothing to fix — the dip ends when the last scan is judged (~87 min of
-OCR total) — but any ETA quoted from here on must say which of the two numbers it
-assumes.
+8 OCR-gate judge workers plus high-resolution page uploads shared the 33000
+gateway for 1h50m. Measured across 21:12→22:35 the papers round ran **31.4
+chunks/min** (2,581 chunks in 4,937 s) against 39.6 baseline, with the worst
+cycle at **21.6/min** while the third book was being OCR'd. That would move the
+finish to ≈ **2026-12-26 04:00** if it held; OCR ended at 23:01, so the next two
+cycles decide whether the rate returns to ~39/min or settles lower. Any ETA
+quoted from here on must say which number it assumes.
 
 ## 7b. What we would do next (from the negative results)
 
@@ -606,6 +607,14 @@ Ordered by evidence, not by size:
    endpoint was reachable from the host. The harness path exists, so re-scoring
    is a rerun, and any future rule should start there rather than repeat the
    deviation.
+6. **Math-dense chunks and placeholder order.** Measured accidentally on
+   `fr_books`' OCR'd book (2026-12-22): 25 of 206 chunks died at attempt 4 with
+   `placeholder_reordered`, and the split is math density — median **74** `$`
+   delimiters in the failed chunks against 34 in the ones that passed, with the
+   identical failure on all four attempts. The math contract is right to reject;
+   the fix is upstream — cap protected spans per chunk (split at ingestion) or
+   re-order placeholders by first appearance before validating — and it is worth
+   doing because the loss is 12% of a math-heavy book, not a rounding error.
 
 ## 7c. Cross-cycle duplicates (found during the fr_books close-out)
 

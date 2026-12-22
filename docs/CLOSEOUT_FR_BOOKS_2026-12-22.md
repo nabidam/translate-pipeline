@@ -231,21 +231,23 @@ Artifacts from this close-out on the pod host:
 
 ## 9. Open items for this instance
 
-1. **OCR for three books — started 2026-12-22.** Docs 6, 13 and 26 are
+1. **OCR for three books — ran 2026-12-22 21:11→23:01.** Docs 6, 13 and 26 are
    `no_text_layer` over 973 pages combined. `source.ocr` is now on (config shape
    copied from `zh_books_pipeline`: `mode: thin_text`,
    `quality_gate.config: local_deepseek`, `min_clean_ratio: 0.2`,
    `local_deepseek.max_tokens: 8192`), and the three rows were deleted with
-   `scripts/reingest_no_text_layer.py --apply` so the ingester re-discovers the
-   PDFs and sends them through dots.ocr. Run state lives in
-   `docs/PROD_INSTANCES.md` §7; the cost is one OCR pass plus 8 gate workers on
-   the 33000 gateway, which `fr_papers_pipeline` is also saturating.
+   `scripts/reingest_no_text_layer.py --apply` so the ingester re-discovered the
+   PDFs and sent them through dots.ocr. Results per book, including the
+   `placeholder_reordered` losses and the correct `ocr_quality_gate` quarantine
+   of the Boxoft-watermarked geology scan, are in `docs/PROD_INSTANCES.md` §7
+   ("OCR round"). The cost was one OCR pass (4,558 s of GPU) plus 8 gate workers
+   on the 33000 gateway, which `fr_papers_pipeline` is also saturating.
 2. **Doc 17's language verdict** — re-check the lingua windows before accepting
    a French fluid-mechanics book as English.
-3. **No duplicate work left.** The corpus was 39 books / 22,863 rows and every
-   document terminal when this round closed. The OCR round re-adds the three
-   scans (41 documents at 2026-12-22 21:56, still growing), so that count is the
-   round-1 baseline and not the served state.
+3. **No duplicate work left in round 1.** The corpus was 39 books / 22,863 rows
+   and every document terminal when this round closed. The OCR round brings it
+   to **43 documents**: 41 COMPLETED/ACTIVE (0012 and 0047 recovered) and 2
+   quarantined (doc 17 foreign-language, 0027 watermarked scan).
 4. **Promote-time regeneration is now the rule for fr_papers.** Its staging file
    already carries 905 duplicate pairs (2.14%) at 42,196 rows and grows with
    every cycle, so `dry-run` before `promote` — not `promote` alone — is what
