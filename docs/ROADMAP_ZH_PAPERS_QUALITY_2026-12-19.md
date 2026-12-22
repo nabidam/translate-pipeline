@@ -585,8 +585,11 @@ returns a list that is only written *after every* request returns. The cycle
 therefore reports 0 chunks/min for over an hour while its workers sit idle (1
 established socket, 15 workers waiting). That cycle resolved at 23:49:30 with
 **all 500 chunks committed** — 64 min instead of 13 — so the stall costs
-throughput, not data, and it is invisible until it happens again. Net: 53,359
-`DONE` of 200,217 approved at 23:49 (26.6%), 146,858 left, ≈ 63 h at 39/min.
+throughput, not data, and it is invisible until it happens again. Recovery is
+confirmed: the next two cycles ran 30.6 and **37.2 chunks/min** (509 chunks in
+821 s), so the gateway was never the problem. State at 2026-12-23 00:17:
+**54,370 `DONE` of 200,217 approved** (27.2%), 145,847 left ≈ **65 h at
+37.2/min → 2026-12-25 ≈ 17:30**, assuming no further hour-long stalls.
 
 ## 7b. What we would do next (from the negative results)
 
