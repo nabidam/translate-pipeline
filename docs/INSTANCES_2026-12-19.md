@@ -65,3 +65,56 @@ the served file's SHA-256.
 `--no-sha` skips hashing the largest served files; `--db-container` adds the
 document/chunk counts through `docker exec ... psql`. Both are optional, and
 nothing in `inventory` writes outside `--out-dir`.
+
+## 4. Snapshot 2026-12-22, after the Phase-4 rounds
+
+Regenerated with the §3 command (`2026-12-22T130230Z`), now **10 instances** —
+`fr_books_pipeline` exists since 2026-12-21. §1 stays as the Phase-0 snapshot
+the rollout was planned against; this is the state after it.
+
+| instance | src→tgt | DB | normalize | OCR | served rows | source chars | sha | docs/chunks | newest backup |
+|---|---|---|---|---|---:|---:|---|---|---|
+| `books_pipeline` | en→fa | `books_pipeline_db` | off | off | 231,224 | 594,776,955 | `285c87e5e0a7` | 566/1,989,012 | — |
+| `fr_books_pipeline` | fr→fa | `fr_books_db` | on | off | 23,181 | 20,589,137 | `19db2de30a21` | 43/42,666 | — |
+| `fr_papers_pipeline` | fr→fa | `fr_papers_db` | on | off | 157,539 | 223,838,934 | `79fee5f1a976` | 7,327/347,144 | `2026-12-22T094920Z_pre_workers16` |
+| `quick_pipeline` | en→fa | `quick_pipeline_db` | off | off | 117,312 | 111,489,244 | `4faaef5136a3` | 562/182,674 | — |
+| `ru_books_pipeline` | ru→fa | `ru_books_db` | off | on (thin_text) | 27,337 | 53,677,664 | `5df820c8716a` | 149/516,566 | — |
+| `ru_papers_pipeline` | ru→fa | `ru_papers_db` | off | off | 149,631 | 163,352,035 | `393755162825` | 66,142/4,873,145 | — |
+| `stds_pipeline` | en→fa | `stds_pipeline_db` | off | off | 266,864 | 232,561,493 | `33933baba27e` | 857/464,421 | — |
+| `zh_books_pipeline` | zh→fa | `zh_books_db` | on | on (thin_text) | 12,207 | 5,836,235 | `7c1203eb7d8b` | 39/30,409 | `2026-12-22T093536Z_pre_promote` |
+| `zh_papers_canary_pipeline` | zh→fa | `zh_papers_canary_db` | on | off | 0 | 0 | — | 10/451 | — |
+| `zh_papers_pipeline` | zh→fa | `zh_papers_db` | on | off | 24,549 | 17,087,171 | `a5caa31d5752` | 2,841/54,369 | `2026-12-21T163128Z_pre_gateway_repoint` |
+
+Rows and shas are the served `preprocessed_translations.csv`; §1's counting
+notes apply unchanged.
+
+### 4.1 What the rollout changed
+
+| | before (§1) | after |
+|---|---|---|
+| `zh_papers` served rows / sha | 24,012 / `9c4eefc102b7` | **24,549** / `a5caa31d5752` |
+| `zh_books` served rows / sha | 11,505 / `12b63efa11ff` | **12,207** / `7c1203eb7d8b` (promoted 2026-12-22T093536Z) |
+| `fr_papers` chunk table | 279,322 | 347,144 (reset + re-ingest) |
+| `fr_books` | did not exist | 43 PDFs → 39 active, 42,666 chunks, first round finished |
+| code | mixed | `fr_papers`, `zh_papers`, `zh_books` on the Phase-4 chain; the other seven untouched |
+
+Two things a reader must not misread:
+
+1. **`fr_papers` served files are still the pre-backfill C1 output.** Its round
+   writes to `final_translations.backfill.csv` and
+   `preprocessed_translations.backfill.csv` (115 MB / 113 MB at 2026-12-22
+   16:20) and is promoted only after its audit. `sha 79fee5f1a976` is the
+   audited C1 file, not round output.
+2. **`fr_books` has no backup directory.** Its first round wrote straight to the
+   served names on a fresh corpus with no prior file to lose, which is why the
+   rollout rule (back up before a write) had nothing to archive — but it also
+   means a rollback there is "re-ingest and re-translate", not a `cp`. Record a
+   backup before any config change on that instance.
+
+### 4.2 Config warnings are unchanged
+
+The six instances with their own `preprocess_translations.yaml` still lack the
+phase-2 blocks (`books`, `quick`, `ru_books`, `ru_papers`, `stds`,
+`zh_papers_canary`), so a repo-only change is still a no-op on them — and they
+are the same six that have no judged sample for the masthead/author predicates
+(roadmap §7b.2).
