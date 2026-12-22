@@ -1458,7 +1458,7 @@ jq -r '.hamza_top_forms[] | @tsv' \
 
 ## 15. Status and next step
 
-### Done
+### Done in this review, before the roadmap
 
 1. **Issue 13, hamza** — `PERSIAN_CHAR_MAP` no longer folds `ئ/ؤ/أ`; the export
    was regenerated from the untouched raw file and swapped in (§5.6). Audit
@@ -1495,24 +1495,97 @@ jq -r '.hamza_top_forms[] | @tsv' \
    at 0.25 and 0.47 at 0.35 because the judge flips on the same masthead rows.
    Both stay reporting-only; a repeated-header strip or a re-ingest is the fix.
 
+### Shipped after this review: the roadmap's phases 1–4
+
+This review stopped at export-side cleaners. Four phases then moved the same
+predicates **upstream** — ingestion and pre-translation — so the defects are
+never translated at all. Roadmap and per-phase status:
+[`ROADMAP_ZH_PAPERS_QUALITY_2026-12-19.md`](ROADMAP_ZH_PAPERS_QUALITY_2026-12-19.md).
+
+| Phase | What shipped | Evidence |
+|---|---|---|
+| 1 | `normalize_document_text` — reflow plus page-furniture drop at ingestion, on both OCR arms, behind `source.normalize.enabled` (repo default **off**, enabled per instance). Two splitter bugs fixed: Latin fallback and the section split no longer cut inside a word | [canary](CANARY_ZH_PAPERS_NORMALIZE_2026-12-20.md) |
+| 2 | Six narrow `source_gate` rules, one commit and one judged sample each; `publication_metadata` and `author_info` additionally became `filters.*`, which is what removes the rows the gate never saw | [gate rules](GATE_RULES_ZH_PAPERS_2026-12-20.md) |
+| 3 | OCR `mode: risk` with `shadow`, a structural trigger and digital fallback; evaluated and **deliberately not shipped** | [experiment](EXPERIMENT_OCR_RISK_MODE_2026-12-20.md) |
+| 4 | Rollout to `fr_papers`, `zh_papers`, `zh_books` and the corpus backfill, with a proven rollback per instance | [rollout](ROLLOUT_ZH_PAPERS_2026-12-20.md) |
+
+The gate rules run after the existing 17, so no existing rejection changed
+attribution. Judged precision on the gate's own flags (50 per rule, Wilson 95%):
+
+| Rule | Flags | Chars | Precision |
+|---|---:|---:|---|
+| `furniture_dominated` | 547 | 0.023% | 0.960 (0.865–0.989) |
+| `caption_only` | 651 | 0.065% | 1.000 (0.929–1.000) |
+| `short_pair` | 1,109 | 0.017% | 1.000 (0.929–1.000) |
+| `table_only` | 86 | 0.023% | 1.000 (0.929–1.000) |
+| `publication_metadata` | 205 | 0.002% | 0.980 (0.895–0.996) |
+| `author_info` | 58 | 0.013% | 1.000 (0.929–1.000) |
+
+Cleaned digital gate pass 0.869 → 0.856; total character share 0.143%. The
+served-corpus result of the backfills (rollout §9–§11):
+
+| Issue | zh_papers before → after | zh_books before → after |
+|---|---|---|
+| `intra_word_linebreak` | 0.3919 → **0.2240** | 0.3448 → **0.3239** |
+| `running_header_footer` | 0.3610 → **0.2502** | 0.2508 → **0.2210** |
+| `publication_metadata` | 0.1951 → **0.0019** | 0.0022 → 0.0002 |
+| `author_info` | 0.0581 → **0.0110** | 0.0024 → 0.0017 |
+| `figure_table_caption` | 0.1296 → 0.1303 | 0.3161 → **0.3006** |
+| `wrong_source_language` | 0.0231 → 0.0414 (+0.0183) | 0.0038 → 0.0039 |
+| **13-issue sum** | **2.031 → 1.5354** | **1.5607 → 1.5118** |
+
+`fr_papers` is the third round and was still translating at this writing; its
+audit lands with the rest of Phase 5.
+
+### Measured and not shipped
+
+Every band below produced a number that failed the shipping bar, and each is
+recorded so it is not re-proposed as new. Sources: §12 and §7 of this document,
+gate rules §"measured and not shipped", risk-mode report §5.
+
+| Candidate | Measured | Why it did not ship |
+|---|---|---|
+| `wrong_source_language` (broad) | 0.10 (4/40) | flag is a foreign masthead inside Chinese prose, i.e. issue 1 |
+| Lost glyphs outside Thai | 0.06 (2/36) | flagged characters are legitimate Greek/PUA formula symbols |
+| Thai share ≥ 0.25 / ≥ 0.35 | 0.85 / 0.47 | the judge flips on the same Thai masthead row between bands |
+| `ocr_corruption` (broad) | 0.38 (15/40) | no narrow band separates damaged from legitimate symbols; `ocr_quality_gate` already covers OCR text |
+| `too_long_multi_topic` | 0.10 | majority of flags are coherent long chunks |
+| `figure_table_caption` (broad) | 0.36 | a caption *inside* body text is legitimate; only caption-only ships |
+| `broken_table` (broad) | 0.70 | only the prose-free cell band reaches 1.00 |
+| `short_pair` at 20 chars | 0.75 | the 10-character floor is the safe one |
+| Furniture share 0.35 / 0.57 | 0.35 / 0.57 | only "no content line at all" reaches 1.00 |
+| OCR `risk` band | precision 0.38, selects 43% | no band under 15% both separates and catches the worst digital decile |
+| `truncated_sentence` as a filter | 0.60 | dropping mid-sentence chunks deletes content; a splitter problem |
+
+The last row is the one that still shows up in every served audit at ≈ 0.60.
+It is corpus-inherent (about a third of the chunks end mid-sentence in the
+source PDF) and the phase-1 normalizer cannot fix it for documents that are
+already translated.
+
 ### Order of the remaining work
 
 | # | Work | Issues | Why this order |
 |---|---|---|---|
-| 1 | Foreign headers / lost glyphs | 1, 12 | measured, no stable band (§12); needs a header strip or re-ingest, not another drop |
-| — | Table shape rule | 8 | done at 1.00 precision for the pure-cell band only (§11); the broad rule measured 0.70 and is reporting-only |
-| — | Whole-row drop on furniture | 4, 5, 6 | done at 1.00 precision for the pure-furniture band only (§9); the wider bands measured 0.35 and 0.57 and were rejected |
-| — | Caption-only and thin-source drops | 9, 10 | done, each its own swap (§10); the wider bands measured 0.36, 0.74 and 0.75 and were rejected |
-| — | Not fixed by design | 11 | precision 0.10; keep reporting, do not filter |
-| — | Chunk-level, needs re-ingest | 2 (residual) | a re-split changes ids and orphans translations |
+| 1 | Audit and promote the `fr_papers` round | all | it is the last open Phase-4 item and it is running: ≈ 158k approved chunks left at ≈ 39/min |
+| 2 | Per-language judged sample for `publication_metadata` / `author_info` | 4, 5, 6 | six instances (`books`, `quick`, `ru_papers`, `ru_books`, `stds`, `zh_papers_canary`) still run the old chain; C1 cannot reach them until the predicates are judged on their language |
+| 3 | Sentence-aware split at ingestion | 2 residual, `truncated_sentence` | the only remaining large number (≈ 0.60) and the only fix that does not delete text; applies to new documents only, because a re-split changes ids and orphans translations |
+| 4 | Foreign headers / lost glyphs | 1, 12 | still measured at 0.06–0.85 with no stable band (§12); needs a masthead strip that keeps `en`/`fa` in sync, or a re-ingest |
+| 5 | OCR `risk` mode | — | closed as a negative result; re-open only with a structural trigger, not a threshold on today's metrics |
 
-Every step re-runs the cleaning on the raw export, the 17-detector audit and the
-precision harness on the affected issues, and is compared against the previous
-served file (kept under `backup/`) before it touches the served file.
+Completed items are in "Shipped after this review" above; the rejected bands are
+in "Measured and not shipped" and must not be re-proposed without a new judged
+sample. Every remaining step re-runs the cleaning on the raw export, the
+17-detector audit and the precision harness on the affected issues, and is
+compared against the previous served file (kept under `backup/`) before it
+touches the served file.
 
-The file served as of this writing: **24,044 rows**, SHA-256
-`6b333b7c3581d06faf992cac4f1d3a94ee690a92807ffb0f02b7e34cb456ded4`, produced
-by `0b4ef8e` (§11.5). Rollback for the last swap is a single `cp` from
+The file `zh_papers_pipeline` serves as of 2026-12-22: **24,549 rows**,
+SHA-256 `a5caa31d575297c1…` (`final_translations.csv` 25,327 rows,
+`f8166289ae301f96…`), the output of its backfill round (§9 of the rollout
+report). The round wrote straight to the served names, so there is no promote
+to point at: the pre-backfill 24,044-row file and its DB dump are in
+`backup/2026-12-20T110610Z_pre_backfill/`, and the last export-side swap is
+still reversible with one `cp` from
 `backup/2026-12-17T123129Z_pre_table_only/`.
 
 ## 16. A related artifact outside this corpus: `<mark>` markup
