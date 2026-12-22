@@ -231,15 +231,21 @@ Artifacts from this close-out on the pod host:
 
 ## 9. Open items for this instance
 
-1. **OCR for three books** — docs 6, 13 and 26 are `no_text_layer` over 973 pages
-   combined. The config shape to copy is `zh_books_pipeline`'s
-   (`mode: thin_text`, `quality_gate.config: local_deepseek`,
-   `min_clean_ratio: 0.2`, `local_deepseek.max_tokens: 8192`), then
-   `scripts/reingest_no_text_layer.py`. That is a new round with its own cost.
+1. **OCR for three books — started 2026-12-22.** Docs 6, 13 and 26 are
+   `no_text_layer` over 973 pages combined. `source.ocr` is now on (config shape
+   copied from `zh_books_pipeline`: `mode: thin_text`,
+   `quality_gate.config: local_deepseek`, `min_clean_ratio: 0.2`,
+   `local_deepseek.max_tokens: 8192`), and the three rows were deleted with
+   `scripts/reingest_no_text_layer.py --apply` so the ingester re-discovers the
+   PDFs and sends them through dots.ocr. Run state lives in
+   `docs/PROD_INSTANCES.md` §7; the cost is one OCR pass plus 8 gate workers on
+   the 33000 gateway, which `fr_papers_pipeline` is also saturating.
 2. **Doc 17's language verdict** — re-check the lingua windows before accepting
    a French fluid-mechanics book as English.
-3. **No duplicate work left.** The corpus is 39 books / 22,863 rows and every
-   document is terminal.
+3. **No duplicate work left.** The corpus was 39 books / 22,863 rows and every
+   document terminal when this round closed. The OCR round re-adds the three
+   scans (41 documents at 2026-12-22 21:56, still growing), so that count is the
+   round-1 baseline and not the served state.
 4. **Promote-time regeneration is now the rule for fr_papers.** Its staging file
    already carries 905 duplicate pairs (2.14%) at 42,196 rows and grows with
    every cycle, so `dry-run` before `promote` — not `promote` alone — is what

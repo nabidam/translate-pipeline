@@ -562,8 +562,17 @@ straight after the worker restart and it includes the restart burst. Re-derived
 from the daemon's own `STATS` lines, 13:26 → 16:20 local is 6,884 chunks in 174
 minutes = **39.6 chunks/min**, and the last four cycles run 36–38/min. With
 158,257 approved chunks left at that rate the round ends ≈ **2026-12-25 midday**,
-not 12-24. `fr_books` has reached work-exhaustion, which removes one daemon from
+not 12-24. `fr_books` had reached work-exhaustion, which removed one daemon from
 the gateway: re-measure before touching `workers` again.
+
+**The freed slot is spent again (2026-12-22).** `fr_books`' three scanned books
+went through OCR that evening (see `docs/PROD_INSTANCES.md` §7, "OCR round"), so
+8 OCR-gate judge workers now share the 33000 gateway while a book is judged.
+Measured over 21:12→21:44 the papers round ran **32.7 chunks/min** against 41.6
+in the cycle before OCR started, which moves its finish to ≈ **2026-12-26
+00:00**. Nothing to fix — the dip ends when the last scan is judged (~87 min of
+OCR total) — but any ETA quoted from here on must say which of the two numbers it
+assumes.
 
 ## 7b. What we would do next (from the negative results)
 

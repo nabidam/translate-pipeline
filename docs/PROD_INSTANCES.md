@@ -1146,13 +1146,22 @@ French counterpart of `fr_papers_pipeline`.
   `fr_papers_pipeline`)
 - approval: `llm.enabled: false`, `source_gate.enabled: true`;
   `math_protection.enabled: true`
-- `source.ocr` left **disabled** (decision 2026-12-21): the 50005 service was
-  up at the time, but the first ingest had to show how many books actually lack
-  a text layer before paying GPU time. Scans quarantine as `no_text_layer` and
-  are recoverable with `scripts/reingest_no_text_layer.py` after OCR is enabled
-  — the config shape to copy is `zh_books_pipeline`'s (`mode: thin_text`,
-  `quality_gate.config: local_deepseek`, `min_clean_ratio: 0.2`,
-  `local_deepseek.max_tokens: 8192`).
+- `source.ocr` **enabled 2026-12-22** (`mode: thin_text`, `base_url:
+  http://127.0.0.1:50005`, `timeout_seconds: 6000` per stream-line gap). The
+  2026-12-21 decision left it off until the first ingest showed the damage: 3
+  of 43 books are pure scans (`no_text_layer`, 0/0/57 chars over 228/395/350
+  pages), so the fallback pays for itself over 973 pages. The gate is
+  fail-closed and on: `quality_gate: {enabled: true, mode: reject, config:
+  local_deepseek, workers: 8, min_clean_ratio: 0.2, reject_log:
+  ocr_gate_rejects.jsonl}`. `local_deepseek` already existed in this
+  `config.yaml` pointing at the 33000 gateway with `model: mdf-14` and
+  `max_tokens: 8192` (a reasoning model needs the 8192 verdict budget; the
+  default 512 is eaten by reasoning and every chunk comes back
+  `judge_unparseable`). Pre-change config kept as `config.yaml.pre-ocr.bak`;
+  DB+corpus backup `backup/2026-12-22T173605Z_pre_ocr_thin_text`.
+  Verified by constructing `PdfIngesterWorker` on the instance venv:
+  `ocr_enabled=True mode=thin_text gate_enabled=True judge=mdf-14
+  workers=8 min_clean_ratio=0.2`.
 - `domain_clean_limits` inherited from the repo, but the only domain in use is
   uncapped `general`, so no cap binds.
 
@@ -1210,6 +1219,44 @@ Restart / follow-up routine:
 3. After translation, run `./.venv/bin/python rebuild_dataset_metrics.py
    --apply` (normal-mode cycles update the aggregate incrementally, which is
    what produced the doubling on the French papers instance).
+
+### OCR round (2026-12-22, `thin_text` enabled)
+
+Round 1 closed with three pure scans quarantined. They were recovered without
+touching the 39 healthy documents:
+
+1. Backup first: `backup/2026-12-22T173605Z_pre_ocr_thin_text` (config, corpus
+   CSVs, chunks, batches, DB dump 9.9 MB). Original config kept as
+   `config.yaml.pre-ocr.bak`.
+2. `scripts/reingest_no_text_layer.py` dry-run, then `--apply`: 3 document rows
+   deleted (0 skipped — none carried chunks). The daemon must be *stopped* for
+   the restart, and its forkserver children (`pgrep -af forkserver`) die with
+   it; a killed parent leaves them polling.
+3. Daemon restarted (pid 1131224, 21:11:21). Ingest logs
+   `ocr=http://127.0.0.1:50005 mode=thin_text … quality_gate=reject:mdf-14`.
+
+Measured on the first recovered book (`general/0012_Introduction à la
+relativité restreinte.pdf`, 228 pages, 0 extracted chars):
+
+| quantity | value |
+|---|---|
+| OCR wall time | **1,225 s** = 5.4 s/page (973 pages ≈ 87 min) |
+| text recovered | 547,853 chars ≈ 2,403 chars/page |
+| gate | 36 of 242 chunks rejected (14.9%), clean ratio 0.851 ≥ `min_clean_ratio: 0.2` → document ACTIVE with 206 chunks |
+| downstream | 192 chunks approved and translated in one cycle (164 `DONE`/reused in 2.5 min) |
+
+One non-fatal gate error: `OCR quality gate verdict unparseable … :70` — the
+mdf-14 judge's reasoning ate the verdict on a single chunk. It does not
+quarantine (that needs an *unreachable* judge); the chunk fell to the retry
+path. `ocr_gate_rejects.jsonl` (36 lines) and `ocr_store/<sha>.jsonl` hold the
+rejected texts, so a later `mode: repair` pass needs no re-OCR.
+
+**Cost visible on the neighbour.** `fr_papers_pipeline` ran 41.6 chunks/min in
+the cycle before OCR began and **32.7/min across 21:12→21:44** (1,033 chunks in
+1,894 s) — the 8 gate workers plus the new books' translation share the same
+33000 gateway. At that rate the 149,953 remaining approved chunks need ≈ 76 h,
+so that round ends ≈ **2026-12-26 00:00**, not 12-25 midday. The dip lasts only
+while a book is being judged.
 
 ### Deploy notes
 
