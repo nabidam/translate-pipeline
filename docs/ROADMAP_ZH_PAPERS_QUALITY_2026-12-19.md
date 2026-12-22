@@ -534,6 +534,70 @@ Phase 5 stays open until its audit and promote land.
 - Tag the rollout commit; record the instance state in `docs/INSTANCES_2026-12-19.md`.
 - Write the "what we would do next" list from the shadow-mode negative results.
 
+**Status (2026-12-22), partially closed while `fr_papers` still runs.** Nothing
+in this phase touches an instance, so it was split rather than waited on:
+
+* `feat/zh-papers-ingest-normalization` fast-forwarded onto `main`
+  (`73fca12..844a7d6`, 44 commits, 40 files, +7,336/−176) and was pushed. `main`
+  was 0 ahead at the merge, and delaying it only makes the next phase a
+  three-way merge. The six untouched instances inherit this code on their *next*
+  deploy; every new flag defaults off, so that is inert.
+* Tag `zh-quality-phase4` on `844a7d6` — the code, not the corpus; `fr_papers`
+  is still writing its round.
+* Suite on `main`: `1040 passed, 8 skipped` (excluding the known
+  `tests/test_catalog_export.py` failures).
+* `docs/QUALITY_REVIEW_ZH_PAPERS_2026-12-16.md` §15 now carries three new
+  sections: what phases 1–4 shipped with their judged numbers, the consolidated
+  **measured and not shipped** table, and a re-ordered remaining-work list.
+* `docs/INSTANCES_2026-12-19.md` §4 is a fresh read-only inventory
+  (`2026-12-22T130230Z`, 10 instances) with the promoted rows and shas and the
+  two things not to misread (fr's served files are still pre-backfill; fr_books
+  has no backup to roll back to).
+* Still open, and genuinely blocked on the round: the `fr_papers` audit, its
+  promote, the `INSTANCES` row for it, and the fr column of the quality review's
+  before/after table.
+
+**Corrected measurement.** The 51 chunks/min in §6 was a ten-minute sample taken
+straight after the worker restart and it includes the restart burst. Re-derived
+from the daemon's own `STATS` lines, 13:26 → 16:20 local is 6,884 chunks in 174
+minutes = **39.6 chunks/min**, and the last four cycles run 36–38/min. With
+158,257 approved chunks left at that rate the round ends ≈ **2026-12-25 midday**,
+not 12-24. `fr_books` has reached work-exhaustion, which removes one daemon from
+the gateway: re-measure before touching `workers` again.
+
+## 7b. What we would do next (from the negative results)
+
+Ordered by evidence, not by size:
+
+1. **Sentence-aware splitting at ingestion.** `truncated_sentence` is the one
+   dimension no phase moved (0.60 on zh_papers, 0.44 on zh_books, and it is the
+   same artefact on fr). Its detector precision is 0.60 because it is real: a
+   third of the chunks end mid-sentence in the source. The splitter already
+   prefers clause → space → cap; the next step is to prove or drop the
+   sentence-boundary preference, with the canary's `chunks ending at sentence
+   punctuation 0.398 → 0.486` as the baseline. New documents only — a re-split
+   changes ids and orphans existing translations.
+2. **One judged sample per language for the two masthead/author predicates.**
+   `publication_metadata` scored 0.980 and `author_info` 1.000 on their own
+   judged flags (1.00 / 0.96 as detectors); `books`, `quick`, `ru_papers`,
+   `ru_books`, `stds` and the canary instance still run the old chain because
+   that sample does not transfer. Fifty
+   flags per language is the whole cost of bringing six corpora onto C1.
+3. **Foreign-header strip, not another drop.** Issues 1 and 12 have no stable
+   band (0.06–0.85; the judge flips on the same row). The repeated-line index
+   built in Phase 1 already sees the masthead; the open question is a strip that
+   keeps `en`/`fa` in sync, which §9.2 of the quality review currently forbids
+   for good reason.
+4. **OCR `risk` stays closed** unless someone builds a structural trigger. The
+   measured band selected 43% of documents at 0.38 precision, and the only band
+   under 15% (single-character-line share 0.10, precision 0.75) catches none of
+   the worst digital decile. Re-proposing thresholds on today's metrics is not a
+   new experiment.
+5. **Judge endpoint.** The Phase-2 samples were scored by hand because no judge
+   endpoint was reachable from the host. The harness path exists, so re-scoring
+   is a rerun, and any future rule should start there rather than repeat the
+   deviation.
+
 ## 8. Rules that apply to every phase
 
 These come from how the earlier work was reviewed; they are not style
