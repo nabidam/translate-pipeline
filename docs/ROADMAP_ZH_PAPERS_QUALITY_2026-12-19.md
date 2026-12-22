@@ -570,10 +570,10 @@ went through OCR that evening (see `docs/PROD_INSTANCES.md` §7, "OCR round"), s
 8 OCR-gate judge workers plus high-resolution page uploads shared the 33000
 gateway for 1h50m. Measured across 21:12→22:35 the papers round ran **31.4
 chunks/min** (2,581 chunks in 4,937 s) against 39.6 baseline, with the worst
-cycle at **21.6/min** while the third book was being OCR'd. That would move the
-finish to ≈ **2026-12-26 04:00** if it held; OCR ended at 23:01, so the next two
-cycles decide whether the rate returns to ~39/min or settles lower. Any ETA
-quoted from here on must say which number it assumes.
+cycle at **21.6/min** while the third book was being OCR'd. That move alone would
+have put the finish at 2026-12-26 04:00, but OCR ended at 23:01 and `fr_books`
+is work-exhausted again (41 COMPLETED, 2 QUARANTINED, no approved chunks left),
+so the dip is over. Any ETA quoted from here on must say which number it assumes.
 
 **One hung request froze a whole cycle (found 2026-12-22 23:45).** The 22:45
 cycle locked its 500 chunks, then committed 16 by 23:45: 499 results were
@@ -583,8 +583,10 @@ SDK *and* the same 3 used by `with_api_retry`, so one poison chunk can occupy
 300 s × 4 SDK attempts × 3 wrapper attempts ≈ 80 min, and `translate_many()`
 returns a list that is only written *after every* request returns. The cycle
 therefore reports 0 chunks/min for over an hour while its workers sit idle (1
-established socket, 15 workers waiting). Nothing is lost — the retries end and
-the cycle commits — but the ETA math above assumes cycles that finish.
+established socket, 15 workers waiting). That cycle resolved at 23:49:30 with
+**all 500 chunks committed** — 64 min instead of 13 — so the stall costs
+throughput, not data, and it is invisible until it happens again. Net: 53,359
+`DONE` of 200,217 approved at 23:49 (26.6%), 146,858 left, ≈ 63 h at 39/min.
 
 ## 7b. What we would do next (from the negative results)
 
