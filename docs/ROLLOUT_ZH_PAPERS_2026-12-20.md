@@ -538,11 +538,22 @@ approved chunks left the round ends ≈ **2026-12-25 midday**.
 
 Two host observations from the same pass, neither a problem today:
 
-* `fr_books_pipeline` is work-exhausted (27,033 `DONE` + 186 `FAILED` of 27,222
-  approved) and its daemon still polls, so one of the two gateway consumers is
-  about to go quiet. Re-measure fr's rate after it exits before considering
-  `workers: 24`.
+* `fr_books_pipeline` is work-exhausted (27,033 `DONE` + 189 `FAILED` of 27,222
+  approved, closed out in
+  [`CLOSEOUT_FR_BOOKS_2026-12-22.md`](CLOSEOUT_FR_BOOKS_2026-12-22.md)) and its
+  daemon still polls, so one of the two gateway consumers is about to go quiet.
+  Re-measure fr's rate after it exits before considering `workers: 24`.
 * The `zh_books` daemon (pid 875271) is still up and idle, and two
   `multiprocessing.forkserver` children from dead fr daemons (pids 131793,
   299425) are orphaned from 2026-12-21. Harmless; stop them when the round is
   closed, not during it.
+
+**The promote for this round must be a regeneration, not a copy.** Its staging
+served CSV carried 905 exact duplicate `(en, fa)` pairs (2.14%) at 42,196 rows
+and grows with every cycle, because the postprocessor deduplicates one export
+cycle at a time. The fr_books close-out measured the same leak on the closed
+corpora (311 pairs on its own served file, 79 on `zh_papers`, 24 on `zh_books`)
+and added a `promote` warning plus a duplicate line in `dry-run`'s comparison
+(`7f4ec18`). So: `dry-run` on the staging input, then promote the regenerated
+candidate — see [`CLOSEOUT_FR_BOOKS_2026-12-22.md`](CLOSEOUT_FR_BOOKS_2026-12-22.md)
+§5 and roadmap §7c.

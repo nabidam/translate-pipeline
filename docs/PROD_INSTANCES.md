@@ -1341,3 +1341,35 @@ REMOTE
 ```
 
 Log tails: `logs/quick_pipeline.log` in each instance dir (rotating, 10 MB × 10).
+
+### Round 1 result and close-out (2026-12-22)
+
+Work-exhausted: **27,033 `DONE` + 189 `FAILED` of 27,222 approved**, 0 pending
+approved, daemon (pid 196392) idle on a 600 s poll. The 189 failures all sit at
+`attempt = 4` and all store the model's own `__TRANSLATION_FAILED__` marker;
+their sources are tiny formula fragments (median 36 chars, 94% under 120), so
+they cost almost no served rows.
+
+The round wrote straight to the served names, so the close-out was a whole-file
+regeneration rather than a promote: backup
+`backup/2026-12-22T162344Z_pre_closeout_baseline/` (DB dump, both CSVs, both
+configs, chunk cache, batches), then `dry-run`-equivalent regeneration, then
+`rollout_instance.py swap` at `2026-12-22T163533Z`.
+
+| | before | after |
+|---|---|---|
+| served rows | 23,181 | 22,863 |
+| sha256 | `19db2de30a21…` | `3a6312b867be…` |
+| exact duplicate `(en, fa)` pairs | 311 | 0 |
+| 17-detector sum | 1.2693 | 1.2707 |
+
+The 318-row drop is 311 cross-cycle duplicate pairs plus 8 doc-context rejects;
+the audit ratios move by at most 0.0066 and the absolute flagged count falls.
+Rollback is one `cp` from the backup. Full report:
+[`CLOSEOUT_FR_BOOKS_2026-12-22.md`](CLOSEOUT_FR_BOOKS_2026-12-22.md).
+
+Remaining for this instance: OCR for the three `no_text_layer` books (973 pages
+combined; copy `zh_books_pipeline`'s OCR block and run
+`scripts/reingest_no_text_layer.py`), and re-downloading
+`0033_Mécanique des fluides appliquée.pdf`. Nothing else is pending — every
+document is terminal.

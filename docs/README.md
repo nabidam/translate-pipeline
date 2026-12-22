@@ -58,6 +58,18 @@ operations topics.
   with Wilson intervals, the gate pass on the cleaned 30-document arm, why
   exposure does not move, and `reference_list` measured and left alone.
   Tooling: [`scripts/measure_gate_rules.py`](../scripts/measure_gate_rules.py).
+- [Phase-4 rollout on three instances (Dec 20–22, 2026)](ROLLOUT_ZH_PAPERS_2026-12-20.md):
+  the backup/swap/promote procedure, the three staged backfill rounds with their
+  before/after audits, the gateway rename and its quarantine, the measured
+  throughput, and the append-dedup bug found mid-rollout.
+- [Instance inventory and Phase-4 state (Dec 19, 2026)](INSTANCES_2026-12-19.md):
+  the read-only inventory the rollout was planned against, a 2026-12-22
+  re-snapshot after the rounds, and the configs a repo change does not reach.
+- [`fr_books` round 1 close-out (Dec 22, 2026)](CLOSEOUT_FR_BOOKS_2026-12-22.md):
+  the first French-books round (27,222 approved, 189 formula-fragment failures),
+  what the 15% export rejection actually is, and the whole-file regeneration that
+  removed 311 cross-cycle duplicate rows — with the before/after 17-detector
+  audit, deterministic regeneration proof, and rollback.
 
 ## Design records
 

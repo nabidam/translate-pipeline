@@ -598,6 +598,38 @@ Ordered by evidence, not by size:
    is a rerun, and any future rule should start there rather than repeat the
    deviation.
 
+## 7c. Cross-cycle duplicates (found during the fr_books close-out)
+
+The daemon postprocesses one export cycle at a time and the cleaner's
+deduplication state is per call, so `duplicate_exact_pair` and
+`duplicate_normalized_pair` only compare rows inside the current batch. Every
+corpus built over many cycles kept the duplicates that span cycles:
+
+| corpus | rows | exact duplicate `(en, fa)` rows |
+|---|---:|---:|
+| `fr_books` served (before its close-out) | 23,181 | 311 (1.34%) |
+| `zh_papers` served | 24,549 | 79 (0.32%) |
+| `zh_books` served | 12,207 | 24 (0.20%) |
+| `fr_papers` staging (mid-round) | 42,196 | 905 (2.14%) |
+
+A whole-file regeneration removes them and is deterministic (two passes on
+`fr_books` produced identical bytes). Work:
+
+1. **`fr_papers`: regenerate before promote, not after.** Its staging file grows
+   ~900 duplicates and rising; promoting it as-is ships them. This is the one
+   instance where the ordering cannot be fixed later without redoing the served
+   file.
+2. **`zh_papers` (−79) and `zh_books` (−24):** cheap separate decisions, each a
+   backup + regeneration + swap on a closed corpus.
+3. **Tooling is in place** (`7f4ec18`): `csv_stats(pairs=True)`, the duplicate
+   line in `dry-run`'s comparison, and a `promote` warning. Do not re-derive the
+   number by hand.
+4. **Open design question, not urgent:** the per-cycle cleaner could dedupe
+   against the served file instead of only the batch, which would make the
+   regeneration unnecessary. It is a code change to `TranslationPostprocessor`,
+   not a config flag, and it needs its own test that a cross-cycle duplicate is
+   rejected while a replayed cycle stays idempotent.
+
 ## 8. Rules that apply to every phase
 
 These come from how the earlier work was reviewed; they are not style
