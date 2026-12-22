@@ -575,6 +575,17 @@ finish to ≈ **2026-12-26 04:00** if it held; OCR ended at 23:01, so the next t
 cycles decide whether the rate returns to ~39/min or settles lower. Any ETA
 quoted from here on must say which number it assumes.
 
+**One hung request froze a whole cycle (found 2026-12-22 23:45).** The 22:45
+cycle locked its 500 chunks, then committed 16 by 23:45: 499 results were
+finished and held in memory while a single request (`1772:17`) retried. Three
+settings multiply there — `timeout: 300`, `max_retries: 3` handed to the OpenAI
+SDK *and* the same 3 used by `with_api_retry`, so one poison chunk can occupy
+300 s × 4 SDK attempts × 3 wrapper attempts ≈ 80 min, and `translate_many()`
+returns a list that is only written *after every* request returns. The cycle
+therefore reports 0 chunks/min for over an hour while its workers sit idle (1
+established socket, 15 workers waiting). Nothing is lost — the retries end and
+the cycle commits — but the ETA math above assumes cycles that finish.
+
 ## 7b. What we would do next (from the negative results)
 
 Ordered by evidence, not by size:
@@ -614,7 +625,17 @@ Ordered by evidence, not by size:
    identical failure on all four attempts. The math contract is right to reject;
    the fix is upstream — cap protected spans per chunk (split at ingestion) or
    re-order placeholders by first appearance before validating — and it is worth
-   doing because the loss is 12% of a math-heavy book, not a rounding error.
+   doing because the loss is 12% of a math-heavy book (25 of 192 approved
+   chunks), against 2.4% on the lighter-typography book in the same round.
+7. **One hung request should not freeze a cycle.** `translate_accounts.py` passes
+   `max_retries: 3` into the OpenAI client, and `with_api_retry` applies its own
+   3 attempts on top, so a single 300 s timeout can become ~80 minutes before the
+   chunk is declared failed. Because `translate_many()` returns one list that is
+   written only after the last request returns, that hour is invisible in the DB
+   and the whole 500-chunk batch waits (observed 22:45→23:45 on 2026-12-22: 16 of
+   500 committed, 1 open socket, 15 idle workers). Two independent fixes: pass
+   `max_retries=0` to the SDK and let the wrapper own the policy, and persist each
+   result as it arrives instead of at the end of the batch.
 
 ## 7c. Cross-cycle duplicates (found during the fr_books close-out)
 

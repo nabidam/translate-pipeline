@@ -1239,14 +1239,23 @@ Measured results (2026-12-22, dots.ocr at `127.0.0.1:50005`):
 
 | book | pages | OCR wall | s/page | chars OCR'd | gate | outcome |
 |---|---|---|---|---|---|---|
-| `0012_Introduction à la relativité restreinte` | 228 | 1,225 s | 5.4 | 547,853 | 36/242 rejected → clean 0.851 | **COMPLETED**, 206 chunks |
+| `0012_Introduction à la relativité restreinte` | 228 | 1,225 s | 5.4 | 547,853 | 36/242 rejected → clean 0.851 | **COMPLETED** 206 chunks: 167 DONE, 25 FAILED, 14 rejected at approval |
 | `0027_Éléments de géologie` | 395 | 1,144 s | 2.9 | 684,809 (57 embedded) | 318/395 rejected → clean **0.195** | **QUARANTINED** `ocr_quality_gate` |
-| `0047_Modélisation et simulation à base d'agents` | 350 | 2,189 s | 6.3 | 1,102,046 | 165/508 rejected → clean 0.675 | **ACTIVE**, 343 chunks |
+| `0047_Modélisation et simulation à base d'agents` | 350 | 2,189 s | 6.3 | 1,102,046 | 165/508 rejected → clean 0.675 | **COMPLETED** 343 chunks: 248 DONE, 6 FAILED, 89 rejected at approval |
 
 Per-page cost runs 2.9–6.3 s because it tracks ink and figure density, not page
-count: the three books together took 4,558 s (4.7 s/page, 76 min), not the 87
-min the first book implied. Two of the three scans are back in the corpus
-(549 pages, 206 + 343 chunks); the third is quarantined for cause.
+count: the three books together took 4,558 s (4.7 s/page, 76 min). Two of the
+three scans are back in the corpus (549 pages, 549 chunks, 415 translated); the
+third is quarantined for cause. The OCR round ends with the corpus at **43
+documents: 41 COMPLETED + 2 QUARANTINED and no approved work left**, so the
+instance is work-exhausted again and its 8 workers are off the gateway.
+
+The approval stage is the other half of the OCR cost: **14 of 206 chunks (6.8%)
+on book 1 and 89 of 343 (25.9%) on book 3** were rejected as source (the same
+`source_gate` rules that reject 36% of the born-digital corpus). Scanned
+agent-modelling text is noisier than a typeset textbook, so the recoverable
+fraction is lower — but the gate is doing its job, not misfiring: it drops what
+the OCR mangled instead of translating it.
 
 **Book 2 is a correct quarantine, not a threshold accident.** `0027`'s OCR text
 opens with `Boxoft Image To PDF Demo Purchase from www.Boxoft.com` on every page
@@ -1258,14 +1267,16 @@ Clean ratio 0.195 against a 0.20 floor is not a reason to lower
 text stays usable (`--reason-prefix ocr_quality_gate` retries without re-OCR) if
 a repair pass is ever wanted.
 
-**Book 1's translation stage lost 12% of its chunks to math placeholders.** Of
-the 206 chunks: 167 `DONE`, 14 `PENDING`, **25 `FAILED`** — every one reached
-attempt 4 with `placeholder_reordered` (identical failure on all four attempts,
-so no flakiness to retry away). The split is math density: failed chunks carry a
-median of **74** `$` delimiters (mean 72, max 114) against 34 for the chunks that
-passed. At ~37 protected spans the model regroups the placeholder sequence and
-the math-contract check rejects the output. Nothing is corrupted — the chunk is
-marked `__TRANSLATION_FAILED__` — but that content is missing from the corpus.
+**Book 1's translation stage lost 12% of its approved chunks to math
+placeholders.** Of the 192 approved chunks: 167 `DONE`, **25 `FAILED`** — every
+one reached attempt 4 with `placeholder_reordered` (identical failure on all
+four attempts, so no flakiness to retry away). The split is math density: failed
+chunks carry a median of **74** `$` delimiters (mean 72, max 114) against 34 for
+the chunks that passed. At ~37 protected spans the model regroups the placeholder
+sequence and the math-contract check rejects the output. Nothing is corrupted —
+the chunk is marked `__TRANSLATION_FAILED__` — but that content is missing from
+the corpus. Book 3 shows the same class at a much lower rate: **6 of 254**
+approved chunks (2.4%), consistent with its lighter typesetting.
 
 One non-fatal gate error: `OCR quality gate verdict unparseable … :70` — the
 mdf-14 judge's reasoning ate the verdict on a single chunk. It does not

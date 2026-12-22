@@ -246,8 +246,9 @@ Artifacts from this close-out on the pod host:
    a French fluid-mechanics book as English.
 3. **No duplicate work left in round 1.** The corpus was 39 books / 22,863 rows
    and every document terminal when this round closed. The OCR round brings it
-   to **43 documents**: 41 COMPLETED/ACTIVE (0012 and 0047 recovered) and 2
-   quarantined (doc 17 foreign-language, 0027 watermarked scan).
+   to **43 documents**: 41 COMPLETED (0012 and 0047 recovered, 415 chunks
+   translated) and 2 quarantined (doc 17 foreign-language, 0027 watermarked
+   scan).
 4. **Promote-time regeneration is now the rule for fr_papers.** Its staging file
    already carries 905 duplicate pairs (2.14%) at 42,196 rows and grows with
    every cycle, so `dry-run` before `promote` — not `promote` alone — is what
