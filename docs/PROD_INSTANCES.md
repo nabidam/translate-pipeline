@@ -813,6 +813,30 @@ generated; the mapping JSON carries the subfield).
   further translation, because normal-mode cycles update the aggregate
   incrementally (that is what produced the doubling above).
 
+### Phase 6 deploy (2026-12-23 16:34)
+
+- Stop was clean: `kill -TERM` on pid 882563 (26.5 h old), no `SUBMITTING`
+  chunks and no open `translation_requests`. Two orphan fork-server pairs
+  (131793/131823 from 46 h earlier, 299425/299456 from 42 h) had parents that no
+  longer existed and were killed — they held no work, but they were why a plain
+  `pgrep main.py` looked like three daemons.
+- Code: five modules copied from `main` @ `121f9d9` — `math_protection.py`,
+  `normal_translator.py`, `translate_accounts.py`, `worker_extractor.py`,
+  `worker_syncer.py`. Everything else was already byte-identical
+  (`main.py`, `models.py`, `translate_text.py`, `translate_batch.py`, all 34
+  modules were diffed), so no schema change and no migration.
+- `config.yaml` and `.env` untouched. Backup of all 34 modules + both:
+  `backup/pre-phase6-code-2026-12-23.tar.gz`.
+- Started with the command the old daemon used (`setsid nohup .venv/bin/python
+  main.py >> logs/quick_pipeline.log 2>&1 < /dev/null &`), so stdout keeps going
+  to the rotated log. The duplicate lines in that file are the file handler and
+  the redirected stdout, not two daemons.
+- Result: five cycles after the restart (16:38 511, 16:48 496, 16:54 512, 17:05
+  507, 17:17 530) moved `DONE` 81,493 → 83,538 in 39.4 min = **52.0 chunks/min**,
+  against the 27.2/min average that the two ~1 h stalls had produced. No errors,
+  and `PENDING + DONE` stayed 347,144. `allow_inline_reorder` is **not** enabled
+  here; T4 was measured on `fr_books` text.
+
 ### Before restarting the daemon
 
 1. Confirm the two OpenAI keys and whether KEY_1 should be re-enabled.
@@ -1306,6 +1330,26 @@ finished 23:01 and no further gate work is queued.
   the host; rebuild with `uv sync --python 3.14` if byte-for-byte parity with
   the other instances matters.
 
+### Phase 6 deploy (2026-12-23 16:40, `allow_inline_reorder` ON)
+
+- First instance to run the T4 rule, and the corpus it was measured on: doc 44
+  (`0012`) and doc 46 (`0047`) are both this instance's books.
+- Code: the same five modules as `fr_papers_pipeline` plus
+  `preprocess_translations.py` (the furniture cap-first fix that is already on
+  `main`). Backup `backup/pre-phase6-code-2026-12-23.tar.gz`; config backup
+  `backup/config.yaml.pre-inline-reorder.bak`.
+- Config: `translate.math_protection.allow_inline_reorder: true`. Verified on the
+  instance's own venv, not just by eye:
+  `{'enabled': True, 'contract_version': 1, 'dryrun_failure_sample_limit': 20,
+  'allow_inline_reorder': True}`.
+- Restart changed no corpus state: `DONE` 27,448 · `FAILED` 220 · `PENDING`
+  15,547 (all rejected) · approved 27,668, idle at `Next poll in 60s`. The flag
+  has no work to exercise until the next ingest or a requeue of the 220 failed
+  chunks, so the first real evidence is that round.
+- The restart replaced one idle daemon (pid 1131224, 18.7 h) and its fork
+  servers with exactly one; `fr_books` never had the duplicate-daemon problem
+  `fr_papers` did.
+
 ---
 
 ## 8. Cross-Instance Notes
@@ -1340,10 +1384,12 @@ finished 23:01 and no further gate work is queued.
   every other rule is unchanged. This is the fix for `placeholder_reordered`,
   which was rejecting *correct* translations: 36 → 6 rejects across 549 chunks of
   two `fr_books` documents, with 30 of 30 reorder failures recovered and 131 of
-  131 moved spans inline. Numbers in §7d T4 of the roadmap. Rollout is two steps
-  and neither is free: deploy, then add the key to that instance's `config.yaml`
-  (`math_protection` block). Measure on the instance's own corpus first — both
-  samples are French, and the mechanism is word order.
+  131 moved spans inline. Numbers in §7d T4 of the roadmap.
+  **Live on `fr_books_pipeline` since 2026-12-23 16:40** (its own two documents
+  are the sample); **deployed but off on `fr_papers_pipeline`**, since T4 has
+  not been measured on papers text. Do not enable it on an instance by analogy:
+  measure with `math_contract_canary.py --dump --dump-raw` plus
+  `scripts/score_math_reorder_rule.py` on that corpus first.
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
   `.env`, `translate_chunks/` cache, `translate_batches/`, and CSVs.

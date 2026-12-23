@@ -598,6 +598,27 @@ confirmed: the next two cycles ran 30.6 and **37.2 chunks/min** (509 chunks in
 **54,370 `DONE` of 200,217 approved** (27.2%), 145,847 left ≈ **65 h at
 37.2/min → 2026-12-25 ≈ 17:30**, assuming no further hour-long stalls.
 
+**Round re-baselined and restarted on the fix (2026-12-23 16:49).** The
+37.2/min above did not hold. Read-only counts: `DONE` 54,370 at 00:17 and 80,982
+at 16:33 = **27.2 chunks/min over 15.3 h**, because two ~1 h stalls
+(10:30→11:44, 14:27→15:41) each swallowed about four cycles — the 22:45 defect
+repeating, unbounded, because the instance ran code without T1. At that average
+the 120k approved chunks left put the finish at **2026-12-26 ≈18:00**, not 12-25
+17:30. The fix that mattered was the code, not the queue: the daemon was stopped
+at 16:34 with `TERM` (nothing left `SUBMITTING`, no open `translation_requests`),
+`main` @ `121f9d9` was deployed as five copied modules (T1, T2, T4), and it was
+started again. Two orphaned fork-server pairs (46 h and 42 h old, parents gone)
+from earlier restarts were killed; each database now has exactly one daemon.
+
+Post-restart, five cycles (16:38 511, 16:48 496, 16:54 512, 17:05 507, 17:17
+530) took `DONE` from 81,493 to 83,538 in 39.4 min = **52.0 chunks/min**, with
+cycles now spaced ~12 min (≈43/min sustained); zero `ERROR`/tracebacks, and
+`PENDING + DONE` stayed 347,144, so the restart lost nothing. One poisoned chunk
+now costs ≤905 s instead of 60–80 min. Remaining at 17:18: **116,679 approved**.
+ETA **2026-12-25 ≈07:00 at 52/min**, ≈14:30 at the 43/min cycle rate. Quote the
+rate with any date. `allow_inline_reorder` stays **off** on this instance: T4 was
+measured on `fr_books` documents, not on papers.
+
 ## 7b. What we would do next (from the negative results)
 
 Ordered by evidence, not by size:
@@ -868,6 +889,8 @@ were spread across the whole chunk and no knob bound them.
   on that instance's own corpus first: the two samples here are French books, and
   the mechanism is word-order driven, so a language whose math sits in a fixed
   slot may recover less (it cannot recover less than zero).
+  **Live on `fr_books_pipeline` 2026-12-23 16:40** (the sample corpus);
+  **deployed and off on `fr_papers_pipeline` 16:34** — papers text is unmeasured.
 - Tooling: `scripts/localize_math_rejects.py` (bisect to the failing sentence,
   now reporting the candidate the validator saw) and
   `scripts/score_math_reorder_rule.py` (score a rule offline against a
