@@ -1323,6 +1323,15 @@ finished 23:01 and no further gate work is queued.
   a stuck request no longer holds the batch; the served CSVs are still appended
   once per cycle by `_publish_translations`. Same rollout rule: next deploy, no
   config change, `fr_papers` picks it up after its round.
+- **Capping protected spans per chunk was measured and rejected (2026-12-23).**
+  The round-1 band table (85.7% reject above 40 spans) made a cap look right; a
+  paired A/B on the same text moved failures 28 → 28 for +38% requests, and the
+  failures just moved between requests (7 whole-chunk failures cured, 21 kept a
+  failing child, 2 new ones appeared). Re-sampling the identical request is not the
+  lever either: 135 byte-identical pairs disagreed once, and a second sample
+  recovers 4 of 28 failures at +26% requests. Nothing shipped for either; use
+  `scripts/math_contract_canary.py` to re-test a chunking or retry idea before
+  building it into an instance.
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
   `.env`, `translate_chunks/` cache, `translate_batches/`, and CSVs.

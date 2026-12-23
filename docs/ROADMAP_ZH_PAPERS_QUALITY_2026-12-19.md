@@ -19,7 +19,7 @@
 | 3 | OCR `risk` mode in shadow, then a ship/reject decision | task 2 | M |
 | 4 | Instance rollout: cleaners, canary, backfill | task 3 | M |
 | 5 | Close-out: docs, merge, tag | task 3 | S |
-| 6 | Translation-stage operability: one retry layer (shipped), per-chunk commit (shipped), math-span cap (§7d) | cross-corpus, found during `fr_books` | M |
+| 6 | Translation-stage operability: one retry layer, per-chunk commit, math-span cap (§7d — T1/T2 shipped, T3 measured and rejected) | cross-corpus, found during `fr_books` | M |
 
 **Why this order.**
 
@@ -630,12 +630,17 @@ Ordered by evidence, not by size:
    endpoint was reachable from the host. The harness path exists, so re-scoring
    is a rerun, and any future rule should start there rather than repeat the
    deviation.
-6. **Math-dense chunks and placeholder order → Phase 6 T3 (§7d).** Found on
-   `fr_books`' OCR'd books (2026-12-22): 25 of 192 approved chunks died at
-   attempt 4 with `placeholder_reordered` on the math-heavy book (12.1%) and 6 of
-   254 on the lighter one (2.4%). Failed chunks carry a median of **74** `$`
-   delimiters against 34 in the ones that passed, and the failure repeats
-   identically on all four attempts. Fix and acceptance numbers live in §7d.
+6. **Math-dense chunks and placeholder order → Phase 6 T3, rejected (§7d).**
+   Found on `fr_books`' OCR'd books (2026-12-22): 25 of 192 approved chunks died
+   with `placeholder_reordered` on the math-heavy book (12.1%) and 6 of 254 on the
+   lighter one (2.4%), identically on all four attempts. The band table that made a
+   span cap look right did not survive a paired A/B: capping protected spans per
+   chunk moved failures 28 → 28 for +38% requests, and re-sampling the same request
+   recovers only 4 of 28 at +26%. The reject is stable per chunk text (1 of 135
+   byte-identical pairs disagreed), so the lever is the *content*, not the chunking:
+   the next step is diagnosing which sentence inside the stable failures reorders.
+   Numbers, the reverted implementations and the canary that measured them live in
+   §7d.
 7. **One hung request must not freeze a cycle → Phase 6 T1 + T2 (both shipped,
    §7d).** `translate_accounts.py` also handed `max_retries: 3` to the OpenAI
    SDK, on top of `with_api_retry`'s 3, and `translate_many()` committed only
@@ -732,20 +737,65 @@ finished translations in memory and out of the DB.
 - Rollout: same as T1 — repo-level, reaches an instance on its next deploy, so
   `fr_papers` picks it up after its round.
 
-### T3 — cap protected math spans per chunk
+### T3 — cap protected math spans per chunk (REJECTED by measurement, 2026-12-23)
 
-Chunks with ~37 protected spans come back with placeholders reordered and are
-rejected at attempt 4; failed chunks carry a median of 74 `$` delimiters against
-34 in the ones that pass.
+Nothing shipped. The hypothesis does not survive a paired A/B, and the phase's
+acceptance bar is not reachable by any chunking change — the reason is worth
+writing down because it is the opposite of what the round-1 table suggested.
 
-- Change: cap protected spans (or total math characters) per chunk at ingestion
-  and split the remainder, so no chunk reaches the density where the contract
-  fails. Ingestion-only, so it applies to **new documents** — a re-split changes
-  ids and orphans translations.
-- Acceptance: `placeholder_reordered` ≤ **5%** of approved chunks on the two
-  recovered `fr_books` books (from 12.1% and 2.4%), with the source-gate reject
-  rate moving by **≤1 point** (a cap that only produces untranslatable
-  fragments is not a win); measured on a fresh ingest, not on a re-split.
+**What was measured.** The same document text (book 0012 recovered from the chunk
+cache, so both arms ingest exactly what the round ingested), same model, prompt and
+contract, two chunkings, three samples per chunk, results index-aligned:
+
+| arm | chunks | failed (1 sample) | rate | requests to 1 sample |
+|---|---|---|---|---|
+| today's chunking | 206 | 28 | 13.6% | 206 |
+| protected spans ≤ 20 | 285 | 28 | 9.8% | 285 (+38%) |
+
+- **Absolute failures did not move** (28 → 28) for **+38% requests**. Only the
+  per-chunk rate falls, because there are more, smaller chunks.
+- The 28 failures land on 23 source chunks after splitting: **7 whole-chunk
+  failures had every child pass, 21 kept at least one failing child, and 2 whole
+  chunks that passed now have a failing child**. So a cap redistributes failures
+  between requests; it does not remove them.
+- The chunk-level band table is real (0 spans never fails; 41–45 spans failed 6 of
+  8 here) but it is a *level* effect, not a lever: per span the risk is roughly
+  constant, so any split just trades one big risk for several small ones.
+
+**Why there is no cheap lever underneath it.** The verdict is stable per chunk
+text, not a coin flip: 135 byte-identical request pairs (the chunks the cap did not
+split) disagreed **once** (1%). That confirms the round-1 observation that a
+failing chunk fails on all four attempts, and it rules out "just retry it":
+
+| samples per chunk | still failing |
+|---|---|
+| 1 | 28 / 206 |
+| 2 | 25 / 206 |
+| 3 | 24 / 206 |
+
+Re-sampling recovers 4 of 28 at **+26% requests** on that book, and the round's own
+cross-cycle log agrees (32 → 29 → 28 → 28 `placeholder_reordered` over attempts
+1–4). A `contract_retries` knob was implemented, measured at that 11% recovery, and
+**reverted** — it does not pay for itself.
+
+- What shipped instead, because the measurement needed it and both are reusable:
+  `scripts/measure_math_span_density.py` (read-only band/cap sweep over a chunk
+  cache + status CSV) and `scripts/math_contract_canary.py` (paired A/B through the
+  real gateway: `--caps` for a chunking sweep, `--attempts` for a re-sampling
+  curve, `--dump` for per-chunk rows). The canary had a result-ordering bug on its
+  first run (`as_completed` order zipped against request order, which invented a
+  22/135 "disagreement" rate); its results are index-aligned now, and every number
+  above comes from the fixed version.
+- What is left to try, and it is not a chunking change: **diagnose the 28 stable
+  chunks**. Find the sentence inside each one whose placeholders come back
+  reordered (split the chunk in half and re-send each half — the failure localises),
+  then characterise those spans (inline vs display, inside a list, adjacent to a
+  superscript, inside a table cell). A rule that removes *those constructs from
+  protection* or translates them by placement would be a real fix; another sample
+  or another split is not.
+- Do not re-run the cap experiment without reading this section: it was tried at
+  20 (and swept offline at 15/25/30), it costs 38% more requests, and it buys
+  nothing.
 
 ### Out of scope
 
