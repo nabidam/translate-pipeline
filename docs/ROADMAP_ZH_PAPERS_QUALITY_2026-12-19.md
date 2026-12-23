@@ -610,14 +610,18 @@ at 16:34 with `TERM` (nothing left `SUBMITTING`, no open `translation_requests`)
 started again. Two orphaned fork-server pairs (46 h and 42 h old, parents gone)
 from earlier restarts were killed; each database now has exactly one daemon.
 
-Post-restart, five cycles (16:38 511, 16:48 496, 16:54 512, 17:05 507, 17:17
-530) took `DONE` from 81,493 to 83,538 in 39.4 min = **52.0 chunks/min**, with
-cycles now spaced ~12 min (≈43/min sustained); zero `ERROR`/tracebacks, and
-`PENDING + DONE` stayed 347,144, so the restart lost nothing. One poisoned chunk
-now costs ≤905 s instead of 60–80 min. Remaining at 17:18: **116,679 approved**.
-ETA **2026-12-25 ≈07:00 at 52/min**, ≈14:30 at the 43/min cycle rate. Quote the
-rate with any date. `allow_inline_reorder` stays **off** on this instance: T4 was
-measured on `fr_books` documents, not on papers.
+Post-restart it burst first — five cycles (16:38…17:17) took `DONE` 81,493 →
+83,538 in 39.4 min, 52.0/min — and that is not the steady state. Twenty-seven
+cycles to 23:12 (14,841…94,841) give **13,859 chunks in 398 min = 34.8/min**,
+median cycle gap 14.5 min, worst gap 28 min. Four gaps ran over 18 min and cost
+~39 min in total, which is the T1 change visible in the log: the worst stall is
+now half an hour, not the 60–80 min freezes the old code produced. Zero
+`ERROR`/tracebacks, and `PENDING + DONE` stayed 347,144, so the restart lost
+nothing. Remaining at 23:12: **105,376 approved**. ETA **2026-12-26 ≈03:30 at
+34.8/min**, ≈12-25 22:40 at the 500-per-13.5-min cycle rate. Quote the rate with
+any date — three different ones have applied to this round in one day.
+`allow_inline_reorder` stays **off** on this instance: T4 was measured on
+`fr_books` documents, not on papers.
 
 ## 7b. What we would do next (from the negative results)
 

@@ -831,10 +831,11 @@ generated; the mapping JSON carries the subfield).
   main.py >> logs/quick_pipeline.log 2>&1 < /dev/null &`), so stdout keeps going
   to the rotated log. The duplicate lines in that file are the file handler and
   the redirected stdout, not two daemons.
-- Result: five cycles after the restart (16:38 511, 16:48 496, 16:54 512, 17:05
-  507, 17:17 530) moved `DONE` 81,493 → 83,538 in 39.4 min = **52.0 chunks/min**,
-  against the 27.2/min average that the two ~1 h stalls had produced. No errors,
-  and `PENDING + DONE` stayed 347,144. `allow_inline_reorder` is **not** enabled
+- Result: 27 cycles to 23:12 moved `DONE` 80,982 → 94,841 = **34.8 chunks/min**
+  (13,859 in 398 min), median cycle gap 14.5 min, worst 28 min — the first five
+  cycles ran at 52/min but that was a burst. Four gaps over 18 min cost ~39 min
+  total, versus the 60–80 min freezes before the restart. No errors, and
+  `PENDING + DONE` stayed 347,144. `allow_inline_reorder` is **not** enabled
   here; T4 was measured on `fr_books` text.
 
 ### Before restarting the daemon
