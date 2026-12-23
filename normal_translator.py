@@ -74,6 +74,9 @@ class NormalRequest:
     line: dict
     protection_mode: str
     manifest: ManifestV1 | None
+    # Accept inline placeholders in target order (display ones stay pinned).
+    # Off unless the instance opts in.
+    allow_reorder: bool = False
 
 
 @dataclass
@@ -101,6 +104,7 @@ def build_normal_request(
     math_protection: bool,
     contract_version: int = 1,
     domain_context: str | None = None,
+    allow_reorder: bool = False,
 ) -> NormalRequest:
     """Build the same line the batch builder would have written.
 
@@ -130,6 +134,7 @@ def build_normal_request(
             line=line,
             protection_mode=mask_result.mode.value,
             manifest=mask_result.manifest,
+            allow_reorder=allow_reorder,
         )
     line = build_batch_line(
         corpus_id,
@@ -271,7 +276,9 @@ def translate_normal_request(
     fa = fa.replace("\x00", "")
 
     if request.manifest is not None:
-        validation = validate_protected(fa, request.manifest)
+        validation = validate_protected(
+            fa, request.manifest, allow_reorder=request.allow_reorder
+        )
         if not validation.accepted:
             return _failure(
                 request,
@@ -280,7 +287,9 @@ def translate_normal_request(
                 usage=usage,
             )
         try:
-            restored = restore(fa, request.manifest)
+            restored = restore(
+                fa, request.manifest, allow_reorder=request.allow_reorder
+            )
         except MathProtectionError:
             return _failure(
                 request,

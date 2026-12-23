@@ -1332,6 +1332,18 @@ finished 23:01 and no further gate work is queued.
   recovers 4 of 28 failures at +26% requests. Nothing shipped for either; use
   `scripts/math_contract_canary.py` to re-test a chunking or retry idea before
   building it into an instance.
+- **The math contract accepts inline reorder as an opt-in since 2026-12-23
+  (`math_protection`, `normal_translator`, `worker_syncer`).**
+  `translate.math_protection.allow_inline_reorder` (default `false`) lets an
+  inline `$…$` / `\(…\)` placeholder change places with another inline
+  placeholder; display spans (`$$…$$`, `\[…\]`, environments) stay pinned and
+  every other rule is unchanged. This is the fix for `placeholder_reordered`,
+  which was rejecting *correct* translations: 36 → 6 rejects across 549 chunks of
+  two `fr_books` documents, with 30 of 30 reorder failures recovered and 131 of
+  131 moved spans inline. Numbers in §7d T4 of the roadmap. Rollout is two steps
+  and neither is free: deploy, then add the key to that instance's `config.yaml`
+  (`math_protection` block). Measure on the instance's own corpus first — both
+  samples are French, and the mechanism is word order.
 - **Same host, same Postgres server, separate databases.** No shared state
   beyond the host. Each instance keeps its own `config.yaml` (protected),
   `.env`, `translate_chunks/` cache, `translate_batches/`, and CSVs.

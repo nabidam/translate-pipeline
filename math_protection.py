@@ -148,6 +148,15 @@ def _is_numeric_single_dollar(candidate: str) -> bool:
     return _SINGLE_DOLLAR_MATH_SIGNAL_RE.search(content) is None
 
 
+def _is_display_raw(candidate: str) -> bool:
+    """True for a span that fills its own line: ``$$…$$``, ``\\[…\\]``, an environment.
+
+    These are the ones whose position in the paragraph carries meaning, so they
+    are the ones the reorder rule still pins (see ``validate_protected``).
+    """
+    return candidate.startswith(("$$", "\\[", "\\begin{"))
+
+
 def _is_parser_valid(candidate: str) -> bool:
     try:
         nodes, position, length = LatexWalker(
@@ -335,10 +344,60 @@ def _discovered_raw_sequence(value: str) -> tuple[str, ...]:
     return tuple(span.raw for span in spans)
 
 
+def _restoration_matches(
+    restored: str, expected_raw: tuple[str, ...], allow_reorder: bool
+) -> bool:
+    """Compare restored raw spans to the manifest's, in source order by default.
+
+    With ``allow_reorder`` the comparison is by occurrence instead: a translator
+    that moves an inline placeholder has moved that same raw span to a new
+    position in the sentence, and the guarantee that survives is one occurrence
+    each. Order is only a proxy for "nothing was dropped, duplicated or
+    invented", and the count and multiset checks above already prove that
+    directly.
+    """
+    observed = _discovered_raw_sequence(restored)
+    if observed == expected_raw:
+        return True
+    return allow_reorder and sorted(observed) == sorted(expected_raw)
+
+
+def _display_slots_kept(
+    observed: tuple[str, ...],
+    expected: tuple[str, ...],
+    manifest: ManifestV1,
+) -> bool:
+    """Whether every display placeholder is still where a display placeholder was.
+
+    Compared position by position, so an inline placeholder may swap with another
+    inline placeholder but nothing may move across a display construct: the
+    candidate's display slots have to be the source's display slots.
+    """
+    display = {
+        span.placeholder for span in manifest.spans if _is_display_raw(span.raw)
+    }
+    return [token in display for token in observed] == [
+        token in display for token in expected
+    ]
+
+
 def validate_protected(
-    candidate_fa: str, manifest: ManifestV1 | None
+    candidate_fa: str,
+    manifest: ManifestV1 | None,
+    *,
+    allow_reorder: bool = False,
 ) -> ValidationResult:
-    """Validate a provider candidate against one immutable Manifest v1."""
+    """Validate a provider candidate against one immutable Manifest v1.
+
+    ``allow_reorder`` lifts the order rule between *inline* placeholders: target
+    word order may move a symbol within its sentence, and refusing that rejects
+    correct translations. Display placeholders (``$$…$$``, ``\\[…\\]``, an
+    environment) stay pinned: an inline placeholder may swap with another inline
+    placeholder, but nothing may cross a display construct, because its position
+    in the paragraph is meaningful. Every other rule still applies, so each
+    placeholder must appear exactly once, unaltered, and restore to the span it
+    was masked from.
+    """
     if not isinstance(candidate_fa, str):
         raise TypeError("candidate_fa must be str")
     if manifest is None:
@@ -366,7 +425,9 @@ def validate_protected(
         return _rejection("placeholder_missing", len(expected), observed_count)
     if any(counts[token] > 1 for token in expected):
         return _rejection("placeholder_duplicate", len(expected), observed_count)
-    if exact != expected:
+    if exact != expected and not (
+        allow_reorder and _display_slots_kept(exact, expected, manifest)
+    ):
         return _rejection("placeholder_reordered", len(expected), observed_count)
 
     without_placeholders = candidate_fa
@@ -378,7 +439,7 @@ def validate_protected(
 
     restored = _restored_text(candidate_fa, manifest)
     expected_raw = tuple(span.raw for span in manifest.spans)
-    if _discovered_raw_sequence(restored) != expected_raw:
+    if not _restoration_matches(restored, expected_raw, allow_reorder):
         return _rejection("restoration_mismatch", len(expected), observed_count)
     return ValidationResult(
         accepted=True,
@@ -388,14 +449,21 @@ def validate_protected(
     )
 
 
-def restore(validated_candidate_fa: str, manifest: ManifestV1) -> str:
+def restore(
+    validated_candidate_fa: str,
+    manifest: ManifestV1,
+    *,
+    allow_reorder: bool = False,
+) -> str:
     """Restore exact raw spans after protected validation has succeeded."""
-    result = validate_protected(validated_candidate_fa, manifest)
+    result = validate_protected(
+        validated_candidate_fa, manifest, allow_reorder=allow_reorder
+    )
     if not result.accepted:
         raise MathProtectionError(result.reason or "restoration_mismatch")
     restored = _restored_text(validated_candidate_fa, manifest)
     expected_raw = tuple(span.raw for span in manifest.spans)
-    if _discovered_raw_sequence(restored) != expected_raw:
+    if not _restoration_matches(restored, expected_raw, allow_reorder):
         raise MathProtectionError("restoration_mismatch")
     return restored
 

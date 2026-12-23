@@ -331,6 +331,76 @@ def test_reordered_placeholder_precedes_target_tex():
     assert result == ValidationResult(False, "placeholder_reordered", 2, 2)
 
 
+def _inline_pair_result() -> MaskResult:
+    return mask(r"soit $a$ et $b$ ici")
+
+
+def test_inline_reorder_is_rejected_by_default():
+    masked = _inline_pair_result()
+    assert masked.manifest is not None
+    first, second = (span.placeholder for span in masked.manifest.spans)
+    candidate = f"soit {second} et {first} ici"
+    assert validate_protected(candidate, masked.manifest) == ValidationResult(
+        False, "placeholder_reordered", 2, 2
+    )
+
+
+def test_inline_reorder_is_accepted_and_restored_in_place_when_enabled():
+    masked = _inline_pair_result()
+    assert masked.manifest is not None
+    first, second = (span.placeholder for span in masked.manifest.spans)
+    candidate = f"soit {second} et {first} ici"
+    assert validate_protected(
+        candidate, masked.manifest, allow_reorder=True
+    ) == ValidationResult(True, None, 2, 2)
+    assert restore(candidate, masked.manifest, allow_reorder=True) == "soit $b$ et $a$ ici"
+
+
+def test_display_placeholder_stays_pinned_even_when_reorder_enabled():
+    masked = _protected_two_span_result()
+    assert masked.manifest is not None
+    first, second = (span.placeholder for span in masked.manifest.spans)
+    result = validate_protected(
+        f"نتیجه {second} سپس {first}.", masked.manifest, allow_reorder=True
+    )
+    assert result == ValidationResult(False, "placeholder_reordered", 2, 2)
+    with pytest.raises(MathProtectionError, match="placeholder_reordered"):
+        restore(f"نتیجه {second} سپس {first}.", masked.manifest, allow_reorder=True)
+
+
+def test_reorder_enabled_keeps_every_other_rule():
+    masked = _inline_pair_result()
+    assert masked.manifest is not None
+    first, second = (span.placeholder for span in masked.manifest.spans)
+    assert (
+        validate_protected(second, masked.manifest, allow_reorder=True).reason
+        == "placeholder_missing"
+    )
+    assert (
+        validate_protected(
+            second + first + first, masked.manifest, allow_reorder=True
+        ).reason
+        == "placeholder_duplicate"
+    )
+    assert (
+        validate_protected(
+            second + first + r" \(z\)", masked.manifest, allow_reorder=True
+        ).reason
+        == "target_tex_invented"
+    )
+
+
+def test_reorder_enabled_still_requires_the_same_raw_spans():
+    masked = _inline_pair_result()
+    assert masked.manifest is not None
+    first, second = (span.placeholder for span in masked.manifest.spans)
+    # Wrapping a placeholder in delimiters would restore a *different* span.
+    candidate = f"soit ${first}$ et {second} ici"
+    assert validate_protected(
+        candidate, masked.manifest, allow_reorder=True
+    ).reason == ("restoration_mismatch")
+
+
 def test_target_tex_invented_rejects_before_restoration():
     masked = mask(r"\(x\)")
     assert masked.manifest is not None

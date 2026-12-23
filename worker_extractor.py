@@ -37,6 +37,7 @@ def resolve_math_protection_config(cfg: dict) -> dict:
     enabled = configured.get("enabled", False)
     contract_version = configured.get("contract_version", 1)
     sample_limit = configured.get("dryrun_failure_sample_limit", 20)
+    allow_inline_reorder = configured.get("allow_inline_reorder", False)
     if not isinstance(enabled, bool):
         raise ValueError("translate.math_protection.enabled must be a boolean")
     if (
@@ -45,6 +46,10 @@ def resolve_math_protection_config(cfg: dict) -> dict:
     ):
         raise ValueError(
             "translate.math_protection.contract_version must be an integer"
+        )
+    if not isinstance(allow_inline_reorder, bool):
+        raise ValueError(
+            "translate.math_protection.allow_inline_reorder must be a boolean"
         )
     if enabled and contract_version != 1:
         raise ValueError(
@@ -64,6 +69,7 @@ def resolve_math_protection_config(cfg: dict) -> dict:
         "enabled": enabled,
         "contract_version": contract_version,
         "dryrun_failure_sample_limit": sample_limit,
+        "allow_inline_reorder": allow_inline_reorder,
     }
 
 
@@ -1113,6 +1119,7 @@ class ExtractorWorker:
                         self.system_prompt,
                         math_protection=self.math_protection["enabled"],
                         contract_version=self.math_protection["contract_version"],
+                        allow_reorder=self.math_protection["allow_inline_reorder"],
                         domain_context=(
                             build_domain_context(chunk.domain, chunk.subfield)
                             if self.include_domain_context

@@ -31,6 +31,7 @@ import concurrent.futures
 from translate_batch import with_api_retry
 from chunk_cache import cache_path, load_chunk_texts
 from operator_output import EventKey, OutcomeLabel, format_record
+from worker_extractor import resolve_math_protection_config
 
 logger = logging.getLogger("worker_syncer")
 
@@ -108,6 +109,9 @@ class SyncerWorker:
     def __init__(self, db: DBManager, cfg: dict, accounts: Accounts):
         self.db = db
         self.cfg = cfg
+        self.allow_reorder = resolve_math_protection_config(cfg)[
+            "allow_inline_reorder"
+        ]
         self.accounts = accounts
         self.postprocessor = TranslationPostprocessor(cfg, db)
 
@@ -424,7 +428,9 @@ class SyncerWorker:
                                     reason=reason,
                                 )
                                 continue
-                            validation = validate_protected(fa, manifest)
+                            validation = validate_protected(
+                                fa, manifest, allow_reorder=self.allow_reorder
+                            )
                             if not validation.accepted:
                                 self._apply_request_failure(
                                     session,
@@ -438,7 +444,9 @@ class SyncerWorker:
                                 )
                                 continue
                             try:
-                                canonical_fa = restore(fa, manifest)
+                                canonical_fa = restore(
+                                    fa, manifest, allow_reorder=self.allow_reorder
+                                )
                             except MathProtectionError:
                                 self._apply_request_failure(
                                     session,

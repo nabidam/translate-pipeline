@@ -115,6 +115,43 @@ def test_translate_sends_exact_batch_body_and_restores_math():
     assert client.chat.completions.calls == [request.line["body"]]
 
 
+def test_translate_accepts_inline_reorder_only_when_requested():
+    source = r"Le rapport est $a$ et $b$ ici."
+    opt_in = build_normal_request(
+        7,
+        "5",
+        3,
+        source,
+        "test-model",
+        "system prompt",
+        math_protection=True,
+        allow_reorder=True,
+    )
+    assert opt_in.allow_reorder is True
+    first, second = (span.placeholder for span in opt_in.manifest.spans)
+
+    def respond(kwargs):
+        return json.dumps({"fa": f"نسبت {second} و {first} است."}, ensure_ascii=False)
+
+    client = _client(respond)
+    result = translate_normal_request(client, opt_in)
+    assert result.success
+    assert result.fa_text == "نسبت $b$ و $a$ است."
+
+    strict = build_normal_request(
+        7,
+        "5",
+        3,
+        source,
+        "test-model",
+        "system prompt",
+        math_protection=True,
+    )
+    strict_result = translate_normal_request(_client(respond), strict)
+    assert not strict_result.success
+    assert strict_result.error_reason == "placeholder_reordered"
+
+
 def test_translate_rejects_corrupted_placeholder():
     source = r"The relation is \(E = mc^2\)."
     request = build_normal_request(

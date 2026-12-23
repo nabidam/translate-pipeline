@@ -19,7 +19,7 @@
 | 3 | OCR `risk` mode in shadow, then a ship/reject decision | task 2 | M |
 | 4 | Instance rollout: cleaners, canary, backfill | task 3 | M |
 | 5 | Close-out: docs, merge, tag | task 3 | S |
-| 6 | Translation-stage operability: one retry layer, per-chunk commit, math-span cap (§7d — T1/T2 shipped, T3 measured and rejected) | cross-corpus, found during `fr_books` | M |
+| 6 | Translation-stage operability: one retry layer, per-chunk commit, math-span cap, inline reorder (§7d — T1/T2/T4 shipped, T3 measured and rejected) | cross-corpus, found during `fr_books` | M |
 
 **Why this order.**
 
@@ -630,17 +630,17 @@ Ordered by evidence, not by size:
    endpoint was reachable from the host. The harness path exists, so re-scoring
    is a rerun, and any future rule should start there rather than repeat the
    deviation.
-6. **Math-dense chunks and placeholder order → Phase 6 T3, rejected (§7d).**
-   Found on `fr_books`' OCR'd books (2026-12-22): 25 of 192 approved chunks died
-   with `placeholder_reordered` on the math-heavy book (12.1%) and 6 of 254 on the
-   lighter one (2.4%), identically on all four attempts. The band table that made a
-   span cap look right did not survive a paired A/B: capping protected spans per
-   chunk moved failures 28 → 28 for +38% requests, and re-sampling the same request
-   recovers only 4 of 28 at +26%. The reject is stable per chunk text (1 of 135
-   byte-identical pairs disagreed), so the lever is the *content*, not the chunking:
-   the next step is diagnosing which sentence inside the stable failures reorders.
-   Numbers, the reverted implementations and the canary that measured them live in
-   §7d.
+6. **Math-dense chunks and placeholder order → Phase 6 T3 (rejected) and T4
+   (shipped), §7d.** Found on `fr_books`' OCR'd books (2026-12-22): 25 of 192
+   approved chunks died with `placeholder_reordered` on the math-heavy book
+   (12.1%) and 6 of 254 on the lighter one (2.4%), identically on all four
+   attempts. The band table that made a span cap look right did not survive a
+   paired A/B (28 → 28 failures for +38% requests) and re-sampling recovers only
+   4 of 28 at +26%, so the lever was the *content*: the rejects were correct
+   translations whose inline symbols had moved to Persian word order. T4 accepts
+   that reorder for inline placeholders and keeps display ones pinned, which
+   removes `placeholder_reordered` on both books (36 → 6 rejects, all of the
+   remainder a different reason). Numbers for both tasks live in §7d.
 7. **One hung request must not freeze a cycle → Phase 6 T1 + T2 (both shipped,
    §7d).** `translate_accounts.py` also handed `max_retries: 3` to the OpenAI
    SDK, on top of `with_api_retry`'s 3, and `translate_many()` committed only
@@ -792,10 +792,93 @@ cross-cycle log agrees (32 → 29 → 28 → 28 `placeholder_reordered` over att
   then characterise those spans (inline vs display, inside a list, adjacent to a
   superscript, inside a table cell). A rule that removes *those constructs from
   protection* or translates them by placement would be a real fix; another sample
-  or another split is not.
+  or another split is not. **Done: that diagnosis is T4 below, and the answer was
+  "inline symbols following target word order", not a construct.**
 - Do not re-run the cap experiment without reading this section: it was tried at
   20 (and swept offline at 15/25/30), it costs 38% more requests, and it buys
   nothing.
+
+### T4 — inline placeholders follow target word order (SHIPPED 2026-12-23)
+
+T3 closed with one instruction: diagnose the stable chunks, because the trigger
+is inside the sentence. This is that diagnosis and the rule it produced. It
+removes `placeholder_reordered` completely on both books that were measured.
+
+**Diagnosis.** `scripts/localize_math_rejects.py` sends a failing chunk, cuts it
+at the sentence boundary nearest the middle, re-sends both halves, and follows
+the failing half until one sentence is left. It found what T3's density tables
+could not: the rejects are *correct translations*. The validator required the
+placeholders in source order, and Persian word order moves them:
+
+| source | candidate | what the model did |
+|---|---|---|
+| `Notons $e_y$ le vecteur unitaire radial au point $O$` | `… نقطه $O$ … $e_y$ …` | fronted the locative, so `$e_y$` arrives after `$O$` |
+| `la force exercée sur la charge $q$` | `… $q$ … نیروی … ` | verb-final clause moved the object first |
+
+Nothing is dropped, duplicated or invented; only the order differs, and the
+order is exactly what "translate into Persian" is allowed to change. 25 of the
+26 rejects on doc 44 and 5 of the 5 on doc 46 were this shape.
+
+**What shipped.** One rule: `validate_protected(..., allow_reorder=True)` accepts
+a candidate in which **inline** placeholders have changed places, and keeps every
+other check (each placeholder exactly once, unaltered, no invented TeX, restores
+to the span it masked). Display placeholders (`$$…$$`, `\[…\]`, an environment)
+stay pinned: an inline placeholder may swap with another inline placeholder, but
+nothing may cross a display construct, because its position in the paragraph is
+meaningful. `restore()` re-validates under the same flag and compares the
+restored raw spans by occurrence rather than by position.
+
+- Opt-in, repo default **off**: `translate.math_protection.allow_inline_reorder`
+  (`false` everywhere in this repo; validated as a boolean). No instance changes
+  behaviour until its config says so.
+- Reaches both translation paths: `normal_translator.translate_normal_request`
+  carries the flag on the request, and `worker_syncer` resolves it from the
+  current config, so a batch-API replay validates under the same rule.
+
+**Measured** (same model, prompt and contract; one sample per chunk; rule scored
+offline against the stored candidates with `scripts/score_math_reorder_rule.py`,
+so both arms see byte-identical responses):
+
+| book | chunks | rejected by shipped rule | after T4 | reorder failures recovered |
+|---|---|---:|---:|---:|
+| doc 44 = `0012` (math-heavy) | 206 | 26 (12.6%) | **1 (0.5%)** | 25 of 25 |
+| doc 46 = `0047` (lighter) | 343 | 10 (2.9%) | **5 (1.5%)** | 5 of 5 |
+| both | 549 | 36 (6.6%) | **6 (1.1%)** | **30 of 30** |
+
+The rule touched no other reason: doc 46's remaining rejects are
+`placeholder_altered`, `target_tex_invented`, `restoration_mismatch` and two
+`provider_output_invalid`, and doc 44's one is `target_tex_invented`.
+
+**Why it is not a loose rule.** Over 549 chunks and 131 moved placeholders, every
+single moved span was inline (117 on doc 44, 14 on doc 46), the largest
+displacement was 4 positions, and **no display placeholder moved and no
+placeholder crossed a display slot** - the guard the rule keeps was never the
+thing being asked for. That is the opposite of the T3 result, where the failures
+were spread across the whole chunk and no knob bound them.
+
+- Acceptance: `tests/test_math_protection.py` pins default rejection, acceptance
+  with the flag, `restore()` placing raw spans at their new positions, the
+  display pin (including that it rejects through `restore()`), and that missing,
+  duplicate, invented and restoration rules all still fire with the flag on;
+  `tests/test_normal_translator.py` pins the same through the real request path;
+  `tests/test_math_journey.py` pins the config default and the boolean check.
+  Full suite **1,076 passed, 8 skipped** (two pre-existing
+  `tests/test_catalog_export.py` failures from a `duckdb` API change, unrelated).
+- Rollout: deploy, then flip `allow_inline_reorder: true` per instance. Measure
+  on that instance's own corpus first: the two samples here are French books, and
+  the mechanism is word-order driven, so a language whose math sits in a fixed
+  slot may recover less (it cannot recover less than zero).
+- Tooling: `scripts/localize_math_rejects.py` (bisect to the failing sentence,
+  now reporting the candidate the validator saw) and
+  `scripts/score_math_reorder_rule.py` (score a rule offline against a
+  `--dump --dump-raw` sample). `math_contract_canary.py` lost its dead `--caps`
+  sweep when the splitter knob was reverted, and now counts spans via `mask()`.
+
+**What it does not fix.** `target_tex_invented`, `placeholder_altered`,
+`restoration_mismatch`, and `provider_output_invalid` (still the dominant
+`zh_papers` failure: 973 in one round) are untouched. Do not read the table above
+as "math rejects are solved": it says the order rule was wrong, and that the
+remaining reasons are the ones to measure next.
 
 ### Out of scope
 

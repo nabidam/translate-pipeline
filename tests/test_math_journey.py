@@ -535,7 +535,15 @@ def test_effective_config_defaults_safe_and_rejects_unknown_enabled_version():
         "enabled": False,
         "contract_version": 1,
         "dryrun_failure_sample_limit": 20,
+        "allow_inline_reorder": False,
     }
+    with pytest.raises(
+        ValueError,
+        match="allow_inline_reorder must be a boolean",
+    ):
+        resolve_math_protection_config(
+            {"math_protection": {"allow_inline_reorder": "yes"}}
+        )
     with pytest.raises(
         ValueError,
         match="unsupported enabled math protection contract version: 2",
