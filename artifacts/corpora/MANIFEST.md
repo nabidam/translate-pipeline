@@ -139,3 +139,22 @@ sources are genuinely French.
 - zh_books and fr_books each still hold rejected and failed chunks (zh_books: 16,580 rejected +
   1,364 `FAILED`; fr_books: 15,547 rejected + 220 `FAILED`). Those never reached the export and are
   not part of any review of these CSVs.
+
+## Training sets built from these exports
+
+`scripts/build_mt_corpus.py` rebuilds a trainable corpus from `final_translations.csv` in one
+whole-corpus pass and applies the short-Han rule (see §3b of the review results). Outputs are
+git-ignored under `artifacts/corpora/mt/<instance>/` (`train.csv`, `drops.csv`, `report.json`):
+
+| instance | train rows | retained | drops |
+|---|---:|---:|---:|
+| zh_papers | 22,092 | 87.23% | 2,373 |
+| zh_books | 11,636 | 93.35% | 549 |
+| fr_books | 23,258 | 84.73% | 0 |
+
+Run again with:
+
+```
+.venv-local/bin/python scripts/build_mt_corpus.py artifacts/corpora/<instance>/final_translations.csv \
+  --lang <zh|fr> --out-dir artifacts/corpora/mt/<instance>
+```

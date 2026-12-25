@@ -55,6 +55,48 @@ the manifest, and re-verified independently here:
 - Also true and previously unstated: `source_sha256` is empty `""` on all 65,240 `final` rows, so
   cross-instance dedup cannot be done by PDF hash from these files.
 
+## 3b. Why the served file still holds rows that R1–R4 remove
+
+Measured on the three exports, splitting every rule's drops by whether the row is still present in
+`preprocessed_translations.csv`:
+
+| rule | zh_papers drops / survivors | zh_books | fr_books |
+|---|---|---|---|
+| R1 exact duplicate pair | 92 / **80** | 140 / **24** | 1,289 / **1** |
+| R2 low Persian ratio | 635 / **0** | 92 / **0** | 3,112 / **0** |
+| R3 furniture dominated | 56 / **6** | 2 / 0 | 235 / 0 |
+| R4 short residual Han | 3,000 / **2,361** | 737 / **649** | 0 / 0 |
+
+Three separate causes, no single bug:
+
+1. **The served file is filtered one batch at a time, not one corpus at a time.**
+   `translation_postprocess.TranslationPostprocessor.process()` writes the raw row, then calls
+   `preprocess_module.preprocess()` on **just the new batch** and appends what survives
+   ([translation_postprocess.py:76](/mnt/data/projects/quick_pipeline/translation_postprocess.py:76)).
+   Two corpus-level checks therefore only ever see one cycle: the exact-pair `seen` set
+   (`dedup_reason`) and the repeated-line index (`build_repetition_index`,
+   [preprocess_translations.py:2375](/mnt/data/projects/quick_pipeline/preprocess_translations.py:2375)).
+   A header repeated once per cycle never reaches the repetition threshold, and a pair duplicated
+   across two cycles never collides. That is all of R1 (105 pairs) and R3 (6 rows).
+2. **It is append-only and deduplicated by `id`.**
+   `_append_rows` refuses a row whose `id` is already in the file
+   ([translation_postprocess.py:110](/mnt/data/projects/quick_pipeline/translation_postprocess.py:110)) and nothing ever re-examines a written row. A row exported before a filter or threshold change stays forever, which is why the file is not reproducible from the current config.
+3. **The residual-Han gate has a threshold, not a bug.** `reject_language` rejects a Han run only
+   when it exceeds `max_target_han_span` (12), plus a source-attested accumulation rule
+   ([preprocess_translations.py:2154](/mnt/data/projects/quick_pipeline/preprocess_translations.py:2154)).
+   Everything shorter passes by design. Measured: of 3,302 `preprocessed` zh_papers rows that contain
+   Han in `fa`, the shipped gate rejects **0**. With `max_target_han_span` lowered to 2 it rejects
+   1,357 (41.1%), and for zh_books 452 of 1,337 (33.8%). The name exemption
+   (`max_target_han_name_chars`, 6) accounts for only 80 and 3 rows respectively — the threshold is
+   the binding constraint, not the exemption.
+
+R2 is a special case and worth stating plainly: `reject_language` already implements exactly that
+predicate (Persian ratio < 0.25, < 0.20 for short pairs), so **0** of its drops survive. It cleans the
+raw export, it is not evidence that the served file is dirty.
+
+The honest summary: `preprocessed_translations.csv` is "filtered per cycle", not "filtered as a
+corpus". It is not a defective file, it is a file whose filters never had the corpus in view.
+
 ## 4. Faithfulness (the axis no detector covers)
 
 40 stratified rows per instance, seed 20261225, deterministic judgement only — the LLM judge endpoint
@@ -116,19 +158,53 @@ Worth fixing separately, they inflate the audit and would mislead the next measu
 
 ## 8. Next actions, in order
 
-1. **Fix the root cause, not just the output**: lower `max_target_han_span` (12 → ~2) and add the
-   unquoted-Han rule to `preprocess_translations.py`, quoting-aware. That is a real code change and
-   needs the usual protocol: one attributable change, measured on the instance's own corpus, regenerate
-   rather than copy. R4 is the data-side stopgap until then — it removes the same rows without a
-   pipeline change.
-2. **Ship R1–R4 + `canonicalize_row`** as the corpus build step, so the exported training set is
-   ~57k rows with known residual defect rates instead of 65k raw.
-3. **Normalize, don't drop**: `ي`/`ك`/`ة` folding and broken `می `/`نمی ` ZWNJ (27 / 1 / 2 rows) are
+1. **The corpus builder exists: [`scripts/build_mt_corpus.py`](/mnt/data/projects/quick_pipeline/scripts/build_mt_corpus.py).**
+   It rebuilds the training set from the raw `final_translations.csv` in one whole-corpus pass, which
+   fixes causes 1 and 2 of §3b by construction (the dedup set and the repetition index now see every
+   row), and then applies the short-Han rule the pipeline does not have. It writes `train.csv`,
+   `drops.csv` and `report.json`, never modifies its input, and has 8 tests in
+   `tests/test_build_mt_corpus.py`. Run:
+
+   ```
+   .venv-local/bin/python scripts/build_mt_corpus.py \
+     artifacts/corpora/<instance>/final_translations.csv \
+     --lang <zh|fr> --out-dir artifacts/corpora/mt/<instance>
+   ```
+
+   Measured on the 2026-12-25 exports with `--han-min 2`:
+
+   | instance | input | after shipped filters | after short-Han rule | retained |
+   |---|---:|---:|---:|---:|
+   | zh_papers | 25,327 | 24,465 | 22,092 | 87.23% |
+   | zh_books | 12,465 | 12,185 | 11,636 | 93.35% |
+   | fr_books | 27,448 | 23,258 | 23,258 | 84.73% |
+
+   57,000 rows total, and every zh_papers faithfulness evidence id plus `23:298` in zh_books lands in
+   `drops.csv` with the offending Han run recorded.
+
+   Retention is 13–132 rows lower than the reviewer's R1–R4 figures because the builder runs the
+   **full shipped filter set**, not the reviewer's minimal three or four rules. `--skip-filter` covers
+   that gap: on fr_books, `--skip-filter artifacts --skip-filter short_text` recovers 104 rows (23,362
+   instead of 23,258), which makes the reviewer's objection about C++/HTML blocks and a unit
+   calculation actionable without editing the shared config.
+
+   `--han-min` is a knob, not a constant: ≥2 removes 2,373 zh_papers rows, ≥3 removes 840, ≥4 removes
+   540, ≥6 removes 96. 2 is the value the reviewer validated as 10/10 genuine; 3 is the conservative
+   choice that still kills `控制系统`-class leaks while keeping short quoted names.
+2. **Fix the root cause too**: lower `max_target_han_span` (12 → ~2–3), and teach the source-attested
+   exemption that an untranslated common word is also "present in the source". That is a code change
+   to `preprocess_translations.py` and needs the usual protocol: one attributable change, measured on
+   the instance's own corpus, regenerate rather than copy. The builder is the data-side stopgap until
+   then.
+3. **Fix cause 1 at the source as well**: have the incremental postprocessor carry its dedup set and
+   repetition index across batches, or regenerate the served file periodically. Otherwise every future
+   ingest reintroduces cross-cycle duplicates and per-batch furniture misses.
+4. **Normalize, don't drop**: `ي`/`ك`/`ة` folding and broken `می `/`نمی ` ZWNJ (27 / 1 / 2 rows) are
    lossless repairs — `canonicalize_row` already does this.
-4. **Fix the four detector bugs** in §7 before the next audit, or the next comparison is against noisy
+5. **Fix the four detector bugs** in §7 before the next audit, or the next comparison is against noisy
    instrument readings.
-5. **fr_papers** when its round closes (~2026-12-26 morning): same intake, same review, same rules.
-6. Not in scope and unchanged: 220 fr_books `FAILED` chunks, 1,364 zh_books `FAILED`, rejected volume.
+6. **fr_papers** when its round closes: same intake, same review, then the same builder command.
+7. Not in scope and unchanged: 220 fr_books `FAILED` chunks, 1,364 zh_books `FAILED`, rejected volume.
 
 ## 9. Confidence
 
