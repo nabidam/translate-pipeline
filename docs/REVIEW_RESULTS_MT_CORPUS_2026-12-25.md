@@ -1,0 +1,139 @@
+# Independent review results — MT fine-tune candidate corpora (2026-12-25)
+
+Outcome of the review run against the prompt in
+[`REVIEW_PROMPT_MT_CORPUS_2026-12-25.md`](REVIEW_PROMPT_MT_CORPUS_2026-12-25.md).
+Reviewer was an independent read-only agent; raw deliverables are under `artifacts/review/2026-12-25/`
+(`SUMMARY.md`, `per_instance/*.md`, per-instance `audit/`) and are git-ignored as review output.
+
+Inputs: `zh_papers` 25,327 · `zh_books` 12,465 · `fr_books` 27,448 final rows, pulled and sha-verified
+on 2026-12-25 (`artifacts/corpora/MANIFEST.md`). `fr_papers` excluded — its round was still running.
+
+## 1. Verdict
+
+**Conditionally ready.** All three corpora are usable as fine-tune input, none as exported. Each needs
+a deterministic filter pass first; no corpus needs re-translation or re-ingestion.
+
+| instance | verdict | retained after rules | ready? | residual defect on retained (sampled) |
+|---|---|---:|---|---|
+| zh_papers | keep-with-rules (`canonicalize_row` + R1–R4) | 22,215 (87.7%) | conditionally | 11.4% (8.6% excluding one `ێ`) |
+| zh_books | keep-with-rules (`canonicalize_row` + R1–R4) | 11,649 (93.5%) | conditionally | 10.3% (7.7% after `ي` folding) |
+| fr_books | keep-with-rules (`canonicalize_row` + R1–R3) | 23,390 (85.2%) | conditionally | 8.3% |
+
+~57,254 retained rows total across the two directions (`zh→fa` 33,864, `fr→fa` 23,390).
+
+## 2. What the review confirmed
+
+- All 6 sha256s and parsed row counts match the intake manifest.
+- `main` @ `27bf3ec`; no Python file under `scripts/` differs from the commit, so the audit code run is
+  the committed code.
+- All 51 deterministic audit counts (17 issues × 3 corpora) and the three clean-row counts
+  (4,554 / 3,672 / 7,270) reproduce the baseline to the exact integer. No regression, no drift.
+- 0 duplicate `id`s, 0 empty `en`, 0 empty `fa`.
+- 0 shared `en`, 0 shared `(en, fa)`, 0 shared 15-char first lines across the three corpora.
+- The hamza fix held: 1 required-form hit left in zh_papers, 0 in the other two.
+
+## 3. Correction the review forced — `final` is raw, `preprocessed` is filtered
+
+The intake manifest claimed `preprocessed_translations.csv` was an older snapshot and that the
+final-only rows were later translations. **That was wrong, and the review refuted it.** Corrected in
+the manifest, and re-verified independently here:
+
+- Every shared `preprocessed` row equals `preprocess_translations.canonicalize_row(final_row, cfg)`,
+  i.e. `preprocessed` is the normalized/filtered export and `final` is un-normalized.
+- The `final`-only rows are **not** later translations; they are overwhelmingly rows the preprocess
+  filters reject. Independent re-run (first-matching-filter, no dedup pass):
+  zh_papers 731/778 rejected (`reject_language` 722) · zh_books 243/258 (`reject_language` 223) ·
+  fr_books 3,710/4,189 (`reject_language` 3,103, `reject_foreign_language` 479).
+  The reviewer's full pipeline including dedup gives 778/778, 256/258 and 4,189/4,189; the remaining
+  zh_books pair (`34:47`, `40:24`) is a genuine export-window residue.
+- Consequence: `final_translations.csv` is the unfiltered DB export and must never be trained on
+  directly. Every count in the deterministic audit was measured on raw `final`, which is why it looked
+  catastrophic (82% of zh_papers flagged) — thousands of those rows are already removed by preprocess.
+- Provenance claim that did hold: `final` row count equals each instance's `DONE` chunk count
+  (25,327 / 12,465 / 27,448), re-queried on the host. The reviewer could not reach the DBs; this
+  closes its first open doubt.
+- Also true and previously unstated: `source_sha256` is empty `""` on all 65,240 `final` rows, so
+  cross-instance dedup cannot be done by PDF hash from these files.
+
+## 4. Faithfulness (the axis no detector covers)
+
+40 stratified rows per instance, seed 20261225, deterministic judgement only — the LLM judge endpoint
+`http://127.0.0.1:40004/v1/models` returned `401 Unauthorized`, so no judge ran anywhere in this review.
+
+| instance | defects | rate (95% Wilson) | dominant class |
+|---|---:|---|---|
+| zh_papers | 9/40 | 22.5% (12.3–37.5%) | untranslated Chinese/foreign word leaked into `fa` (6/40) |
+| zh_books | 5/40 | 12.5% (5.5–26.1%) | untranslated Chinese term or OCR-garbled diagram CJK (3/40) |
+| fr_books | 3/40 | 7.5% (2.6–19.9%) | lexical/technical mistranslation, English word leak |
+
+zh_papers is the weak corpus, and its weakness is one specific mechanism: **short unquoted Han runs in
+`fa`**. `filters.language_validation.max_target_han_span` is 12, so 2–11 character leaks pass. Measured
+on `preprocessed`: 2,969 zh_papers rows and 942 zh_books rows still carry a 2–11 Han run in `fa`
+(crude count, includes legitimate quoted glosses; R4 removes 2,972 / 670 of the `final` rows after
+stripping quotes, math and URLs). fr_books has none (5 rows).
+
+## 5. Rules worth shipping
+
+Applied after `canonicalize_row(row, cfg)`. All deterministic, no LLM at apply time.
+
+| id | predicate | drops zh_papers / zh_books / fr_books |
+|---|---|---|
+| R1_dup_exact | `(en, fa)` pair already seen | 92 / 140 / 1,289 |
+| R2_low_persian | Persian-script char ratio < 0.20 (short pairs) else < 0.25 | 73 / 16 / 3,112 |
+| R3_furniture_dom | `reject_furniture_dominated` (`max_content_line_chars: 0`) | 56 / 2 / 235 |
+| R4_residual_han | `zh` only: existing ≥12-Han rule **or** ≥2 contiguous Han in `fa` after stripping math spans, URLs and quoted/parenthesised glosses | 2,972 / 670 / 0 |
+| union | | 3,112 / 816 / 4,058 |
+
+Explicitly **not** shipped, with reason:
+
+- The 12 broad audit detectors (`truncated_sentence`, `intra_word_linebreak`, `running_header_footer`,
+  `figure_table_caption`, `broken_table`, `too_long_multi_topic`, `wrong_source_language`,
+  `ocr_corruption`, `too_short`, `author_info`, `publication_metadata`, `reference_list`): shipping
+  them would discard 69–81% of healthy rows. Their measured precision at n=5 is mostly 0/5–3/5, and
+  several are layout traits, not defects.
+- `reject_repetition`, `short_low_alpha_ratio`, `markup_like`: sampled hits were valid statistical
+  prose, C++/HTML code and a unit calculation; 0/120 faithfulness samples showed a repetition loop.
+- Any LLM drop rule: ~57k judge calls, uncalibrated, not library-ready.
+
+## 6. Merge decision
+
+Do not pool the three corpora unlabelled. Train `zh→fa` and `fr→fa` separately, or tag source and
+domain. Evidence: 0 document/pair overlap, expansion ratio p50 3.12 / 2.80 (zh) vs 0.84 (fr), different
+domain and register mix, and zh_papers' defect rate is 3× fr_books' — pooling without R4 would spread
+its Chinese-copy bias into the French batches.
+
+## 7. Instrument defects the review found in our own tooling
+
+Worth fixing separately, they inflate the audit and would mislead the next measurement:
+
+- `SYMBOL_RUN_RE` flags markdown headings (`####`) and ellipses (`..., `) as `ocr_corruption`.
+- `PUBLICATION_LINE_RE` matches "accepted" inside "point accepted mutation" (zh_books `47:112`).
+- `NUMBERED_HEADING_RE` reads decimal measurements (`0.00128 m`) as section headings (fr_books `22:374`).
+- `BIO_ROLE_RE` fires on prose about doctorates/teaching (`教授`, zh_papers `963:15`).
+- `detect_wrong_source_language` returns early unless `--source-language zh`; for fr it reports 0 by
+  construction. The review worked around it with `preprocess_translations.reject_foreign_language` over
+  all 27,448 rows: 0 flagged, so the French sources are genuinely French.
+
+## 8. Next actions, in order
+
+1. **Fix the root cause, not just the output**: lower `max_target_han_span` (12 → ~2) and add the
+   unquoted-Han rule to `preprocess_translations.py`, quoting-aware. That is a real code change and
+   needs the usual protocol: one attributable change, measured on the instance's own corpus, regenerate
+   rather than copy. R4 is the data-side stopgap until then — it removes the same rows without a
+   pipeline change.
+2. **Ship R1–R4 + `canonicalize_row`** as the corpus build step, so the exported training set is
+   ~57k rows with known residual defect rates instead of 65k raw.
+3. **Normalize, don't drop**: `ي`/`ك`/`ة` folding and broken `می `/`نمی ` ZWNJ (27 / 1 / 2 rows) are
+   lossless repairs — `canonicalize_row` already does this.
+4. **Fix the four detector bugs** in §7 before the next audit, or the next comparison is against noisy
+   instrument readings.
+5. **fr_papers** when its round closes (~2026-12-26 morning): same intake, same review, same rules.
+6. Not in scope and unchanged: 220 fr_books `FAILED` chunks, 1,364 zh_books `FAILED`, rejected volume.
+
+## 9. Confidence
+
+The verdicts rest on n=5 detector samples and n=40 faithfulness samples per instance; faithfulness
+carries ±10–14 percentage points at 95%, detector precision much more. Deterministic counts are exact
+and reproducible. No LLM judgement was used anywhere, so "mistranslation" classes are human-agent
+assessment, not measured model error. The one thing that would sharpen this most is a working judge
+endpoint — it was unauthorized for the entire review.

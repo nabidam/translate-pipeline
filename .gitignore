@@ -43,3 +43,7 @@ books/
 # office temp lock files
 .*~lock.*#
 
+
+# pulled corpora and their audit outputs (hundreds of MB, never committed)
+artifacts/corpora/*/
+artifacts/review/*/
