@@ -511,25 +511,28 @@ document ids, so a pre-backfill served row shadowed the new row with the same id
 both output CSVs (`backup/<UTC>_pre_reset_outputs/`) and the dedup logs what it
 drops.
 
-**Status (2026-12-22).** Two of the three rounds are closed and audited;
+**Status (2026-12-26).** All three rounds are closed and audited;
 the per-issue tables are in [ROLLOUT_ZH_PAPERS_2026-12-20.md](ROLLOUT_ZH_PAPERS_2026-12-20.md)
 §9–§11.
 
 | | zh_papers | zh_books | fr_papers |
 |---|---|---|---|
-| round | finished 2026-12-22 07:07 local | finished, promoted 2026-12-22T093536Z | running |
-| rows before → after | 24,012 → 24,549 | 11,505 → 12,207 (final 13,253 → 12,465) | staged |
-| audit sum | 2.031 → **1.5354** | 1.5607 → **1.5118** | — |
-| largest regression | `wrong_source_language` +0.0183 | `truncated_sentence` +0.0198 | — |
+| round | finished 2026-12-22 07:07 local | finished, promoted 2026-12-22T093536Z | finished, promoted 2026-12-26T145646Z |
+| rows before → after | 24,012 → 24,549 | 11,505 → 12,207 (final 13,253 → 12,465) | 157,539 → **171,510** (final 186,125 → 196,995) |
+| audit sum | 2.031 → **1.5354** | 1.5607 → **1.5118** | 1.5450 → **1.2219** |
+| largest regression | `wrong_source_language` +0.0183 | `truncated_sentence` +0.0198 | `too_short` +0.0072 |
 
-Both audits meet the acceptance bar: every dimension C2 targets improves
-(zh_papers by 0.0004–0.193, zh_books by 0.0007–0.030), and no non-targeted
-dimension regresses past the 0.02 tolerance. Terminal failures are accepted, not
-requeued — 25 `api_error` on zh_papers and 1,364 `target_tex_invented`-dominated
-failures on zh_books — and appear as row shortfall. zh_papers needed no promote
-(it wrote to the served names). fr has ≈ 165,100 approved chunks left at 51
-chunks/min after the 2026-12-22 worker bump, so its round ends ≈ 2026-12-24;
-Phase 5 stays open until its audit and promote land.
+All three audits meet the acceptance bar: every dimension C2 targets improves
+(zh_papers by 0.0004–0.193, zh_books by 0.0007–0.030, fr by 0.0001–0.176), and no
+non-targeted dimension regresses past the 0.02 tolerance. Terminal failures are
+accepted, not requeued — 25 `api_error` on zh_papers, 1,364
+`target_tex_invented`-dominated failures on zh_books, and 3,218 on fr (1.61 %) —
+and appear as row shortfall. zh_papers needed no promote (it wrote to the served
+names); zh_books and fr were promoted, fr by whole-file regeneration rather than
+copy (§7c). fr's tail failure has one cause worth its own task: the model's
+`__TRANSLATION_FAILED__` refusal key is still classified `provider_output_invalid`,
+so untranslatable junk chunks burn four provider calls each. Phase 5 is the
+remaining work.
 
 
 ## 7. Phase 5 — Close-out
@@ -691,10 +694,14 @@ corpus built over many cycles kept the duplicates that span cycles:
 A whole-file regeneration removes them and is deterministic (two passes on
 `fr_books` produced identical bytes). Work:
 
-1. **`fr_papers`: regenerate before promote, not after.** Its staging file grows
-   ~900 duplicates and rising; promoting it as-is ships them. This is the one
-   instance where the ordering cannot be fixed later without redoing the served
-   file.
+1. **`fr_papers`: regenerate before promote, not after — done 2026-12-26.**
+   Its staging file grew to 173,784 rows with cross-cycle duplicates; promoting
+   it as-is would have shipped them. `dry-run --input
+   final_translations.backfill.csv` produced a 171,510-row candidate
+   (`c3f28f090d91…`, `duplicate_pairs=0`) that replaced the staging file before
+   `promote`. 2,274 rows went: 1,827 duplicate pairs, 511 whole-file rule
+   decisions, and 64 recovered rows the per-cycle pass had rejected. See
+   ROLLOUT §12.
 2. **`zh_papers` (−79) and `zh_books` (−24): declined 2026-12-23.** Both keep
    serving the files they have; the duplicates are known rows, not corruption,
    and the served shas in `docs/INSTANCES_2026-12-19.md` stay valid. Re-open only

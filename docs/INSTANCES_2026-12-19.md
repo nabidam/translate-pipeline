@@ -76,7 +76,7 @@ the rollout was planned against; this is the state after it.
 |---|---|---|---|---|---:|---:|---|---|---|
 | `books_pipeline` | en→fa | `books_pipeline_db` | off | off | 231,224 | 594,776,955 | `285c87e5e0a7` | 566/1,989,012 | — |
 | `fr_books_pipeline` | fr→fa | `fr_books_db` | on | off | 22,863 | 20,575,731 | `3a6312b867be` | 43/42,666 | `2026-12-22T162344Z_pre_closeout_baseline` |
-| `fr_papers_pipeline` | fr→fa | `fr_papers_db` | on | off | 157,539 | 223,838,934 | `79fee5f1a976` | 7,327/347,144 | `2026-12-22T094920Z_pre_workers16` |
+| `fr_papers_pipeline` | fr→fa | `fr_papers_db` | on | off | 171,510 | 224,403,762 | `c3f28f090d91` | 7,327/347,144 | `2026-12-26T141134Z_pre_closeout_baseline` |
 | `quick_pipeline` | en→fa | `quick_pipeline_db` | off | off | 117,312 | 111,489,244 | `4faaef5136a3` | 562/182,674 | — |
 | `ru_books_pipeline` | ru→fa | `ru_books_db` | off | on (thin_text) | 27,337 | 53,677,664 | `5df820c8716a` | 149/516,566 | — |
 | `ru_papers_pipeline` | ru→fa | `ru_papers_db` | off | off | 149,631 | 163,352,035 | `393755162825` | 66,142/4,873,145 | — |
@@ -100,11 +100,14 @@ notes apply unchanged.
 
 Two things a reader must not misread:
 
-1. **`fr_papers` served files are still the pre-backfill C1 output.** Its round
-   writes to `final_translations.backfill.csv` and
-   `preprocessed_translations.backfill.csv` (115 MB / 113 MB at 2026-12-22
-   16:20) and is promoted only after its audit. `sha 79fee5f1a976` is the
-   audited C1 file, not round output.
+1. **`fr_papers` was promoted 2026-12-26T145646Z.** Its round wrote to
+   `*.backfill.csv` until the audit and was then promoted by whole-file
+   regeneration, not by copying the staging file: served
+   `preprocessed_translations.csv` went 157,539 → 171,510 rows
+   (`79fee5f1a976` → `c3f28f090d91`, `duplicate_pairs=0`) and
+   `final_translations.csv` 186,125 → 196,995 rows (`fa7a53dfc400` →
+   `7ad9763d3ea8`). The pre-promote served files are in
+   `backup/2026-12-26T145646Z_pre_promote/`.
 2. **`fr_books` had no backup before its close-out.** Its first round wrote
    straight to the served names on a fresh corpus with no prior file to lose, so
    the rollout rule (back up before a write) had nothing to archive. The

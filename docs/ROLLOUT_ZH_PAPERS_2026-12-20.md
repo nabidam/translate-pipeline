@@ -557,3 +557,66 @@ and added a `promote` warning plus a duplicate line in `dry-run`'s comparison
 (`7f4ec18`). So: `dry-run` on the staging input, then promote the regenerated
 candidate — see [`CLOSEOUT_FR_BOOKS_2026-12-22.md`](CLOSEOUT_FR_BOOKS_2026-12-22.md)
 §5 and roadmap §7c.
+
+## 12. fr_papers finished and promoted (2026-12-26)
+
+7,327 documents, 347,144 chunks, 200,217 approved. **196,999 `DONE`**,
+**3,218 `FAILED`** (1.61 %, terminal, no requeue), 146,927 rejected. The daemon
+(pid 625147) was stopped 2026-12-26T14:11:13Z and the round promoted
+2026-12-26T14:56:46Z.
+
+**Why the tail failed.** Not the gateway: the last approved documents carry junk
+source chunks (doc 7069 chunk 580 is 21 bytes of OCR debris, `;K\nL $\n;;(K\nL $+K\nL $`).
+Replaying the exact body three times returned `{"fa":"__TRANSLATION_FAILED__"}`,
+HTTP 200, `finish=stop`, zero reasoning tokens — the model correctly emits the
+prompt's refusal key, and `normal_translator.py` treats that key as
+`provider_output_invalid`, so each such chunk burns four attempts before it is
+marked `FAILED`. Control probes in the same window (32/32 concurrent synthetic
+requests, the 3,984-char real chunk) all succeeded with
+`reasoning_effort: none`. Treating the refusal key as a terminal disposition is a
+one-line change worth its own task; it would have saved ≈ 9,600 calls today.
+
+**Promoted by regeneration, per §11 and roadmap §7c.** The staged
+`preprocessed_translations.backfill.csv` (173,784 rows) was not copied over the
+served name. `dry-run --input final_translations.backfill.csv` produced a
+171,510-row candidate, which then replaced the staging file before `promote`:
+
+| file | before (served) | after (promoted) |
+|---|---|---|
+| `final_translations.csv` | 186,125 rows / 574,516,786 B / `fa7a53dfc400…` | **196,995 rows** / 574,165,914 B / `7ad9763d3ea8…` |
+| `preprocessed_translations.csv` | 157,539 rows / 555,172,460 B / `79fee5f1a976…` | **171,510 rows** / 558,580,230 B / `c3f28f090d91…` |
+
+The 2,274-row difference from the staging file is 1,827 cross-cycle duplicate
+pairs, 511 whole-file rule decisions, and 64 rows the per-cycle pass had rejected
+that the whole-file pass accepts (all 64 present in the raw corpus). The promoted
+file has `duplicate_ids=0`, `duplicate_pairs=0`. Four `DONE` chunks were never
+exported (`no_en`): 5864:50, 5915:60, 6808:10, 7003:7 — so 196,995 rows for
+196,999 `DONE`.
+
+| issue | served before | promoted | delta |
+|---|---:|---:|---:|
+| `running_header_footer` | 0.3427 | 0.1665 | −0.1762 |
+| `truncated_sentence` | 0.6041 | 0.5592 | −0.0449 |
+| `intra_word_linebreak` | 0.2310 | 0.1923 | −0.0387 |
+| `broken_table` | 0.0782 | 0.0614 | −0.0168 |
+| `figure_table_caption` | 0.1394 | 0.1236 | −0.0158 |
+| `publication_metadata` | 0.0156 | 0.0032 | −0.0124 |
+| `author_info` | 0.0126 | 0.0010 | −0.0116 |
+| `ocr_corruption` | 0.0582 | 0.0506 | −0.0076 |
+| `too_long_multi_topic` | 0.0208 | 0.0160 | −0.0048 |
+| `reference_list` | 0.0031 | 0.0021 | −0.0010 |
+| `furniture_dominated` | 0.0006 | 0.0002 | −0.0004 |
+| `persian_hamza_omission` | 0.0001 | 0.0000 | −0.0001 |
+| `too_short` | 0.0386 | 0.0458 | **+0.0072** |
+| unchanged at 0.0000 | `wrong_source_language`, `caption_only`, `short_pair`, `table_only` | | 0.0000 |
+
+Sum **1.5450 → 1.2219 (−0.3231)**; clean rows 25,396 (16.1 %) → 40,008 (23.3 %).
+The only regression is `too_short`, inside the 0.02 bar.
+
+Backups: `backup/2026-12-26T141134Z_pre_closeout_baseline/` (DB dump 111,604,168 B
+in 12.9 s, both CSVs, both configs, 7,008 chunk files, 408 batch files, and
+`staging_preprocessed_per_cycle.csv` 561,361,089 B / `78bec67a1abe…`), and
+`backup/2026-12-26T145646Z_pre_promote/` for the replaced served CSVs. Rollback
+drill: exact, 157,539 rows, **2.28 s**. Config diff is the two postprocess paths
+only. The deployed `scripts/rollout_instance.py` was the stale copy without
+`promote` again; the repo copy (`504e41d…`) was installed first.
