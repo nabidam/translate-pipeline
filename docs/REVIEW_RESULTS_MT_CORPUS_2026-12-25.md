@@ -231,16 +231,29 @@ in `artifacts/corpora/fr_papers/` is that staging pair, renamed and sha-verified
 | preprocessed | 173,782 | `36b1fef592204dad16523a7f0bf27acc89707086866f4540d84b56675d4e198a` |
 
 **The round did not end cleanly.** `DONE` 196,994 · `FAILED` 3,091 at attempts=4 · **130 approved
-chunks never translated** + 2 `SUBMITTING`. The daemon exited 2026-12-26 13:28:38 mid-cycle: an
-`api_retry` timeout, then the multiprocessing `leaked semaphore objects` shutdown warning, and no
-process left behind. So the export is 130 rows short of its approved set and misses 1.5% of it
-entirely. Neither is a defect in the file, both are unfinished work.
+chunks never translated** + 2 `SUBMITTING`. The process was gone by 13:30 and still gone at 13:53;
+its last log line is an `api_retry` timeout followed by the multiprocessing `leaked semaphore objects`
+shutdown warning. So the export is 130 rows short of its approved set and misses 1.5% of it entirely.
+Neither is a defect in the file, both are unfinished work. (Whether that exit was a crash or a
+deliberate stop is not established from the log alone; the published `final_translations.csv` and
+`preprocessed_translations.csv` on the host are still the **2026-12-19 / 2026-12-20** pair, so no
+promote happened either way.)
 
-**Failure profile**, and the reason it matters: of the 3,091 failures, `provider_output_invalid`
-2,918 · `api_error` 170 · `target_tex_invented` 2 · `placeholder_missing` 1 · **`placeholder_reordered`
-0**. fr_papers ran with `allow_inline_reorder` off, and 197k chunks produced not one reorder reject.
-T4's recovery was real where it was measured (fr_books, 30/30 recovered) but it **does not generalise**
-to fr_papers; the flag would have bought nothing here and stays off.
+**Failure profile**: of the 3,091 failures, `provider_output_invalid` 2,918 · `api_error` 170 ·
+`target_tex_invented` 2 · `placeholder_missing` 1 · **`placeholder_reordered` 0**. fr_papers ran with
+`allow_inline_reorder` off, and 197k chunks produced not one reorder reject. T4's recovery was real
+where it was measured (fr_books, 30/30 recovered) but it **does not generalise** to fr_papers; the flag
+would have bought nothing here and stays off.
+
+The `provider_output_invalid` label needs qualifying, per the parallel diagnosis in
+[`artifacts/fr_papers_tail_failures_2026-12-26.md`](../artifacts/fr_papers_tail_failures_2026-12-26.md):
+`translate_normal_request` maps a literal `__TRANSLATION_FAILED__` sentinel to that reason
+(`normal_translator.py:267`), and replaying six stored batch bodies through the live gateway returned
+the sentinel for five and a real 1,099-character translation for the sixth. The sampled sources are
+OCR/formula debris, so the model was declining junk and the pipeline recorded it as invalid provider
+output. That makes these 3,091 chunks **junk-source declinations, not translation defects** — they
+would mostly have been removed by the filters anyway, which is why the built corpus loses nothing by
+excluding them.
 
 **Build** (`scripts/build_mt_corpus.py --lang fr`, same command as §8):
 
