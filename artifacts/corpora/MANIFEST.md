@@ -182,3 +182,25 @@ Run again with:
 .venv-local/bin/python scripts/build_mt_corpus.py artifacts/corpora/<instance>/final_translations.csv \
   --lang <zh|fr> --out-dir artifacts/corpora/mt/<instance>
 ```
+
+## Canonical clean corpora (shipped to the instances)
+
+The builder output is delivered into each instance directory on the host as
+`mt_corpus_clean.csv` plus a `mt_corpus_clean.sha256` sidecar. It is a **new** file: it never
+overwrites `final_translations.csv`, `preprocessed_translations.csv`, or the `*.backfill.csv` staging
+pair, so a promote decision stays separate from corpus delivery.
+
+| instance | instance path | rows | sha256 |
+|---|---|---:|---|
+| zh_papers | `/mnt/g/Translator/projects/abaspour_test/zh_papers_pipeline/mt_corpus_clean.csv` | 22,092 | `22ba169e1101ffc5bf0c2129a2bf1e37303b36cdd9628e42c0b9de3a98d5af74` |
+| zh_books | `/mnt/g/Translator/projects/abaspour_test/zh_books_pipeline/mt_corpus_clean.csv` | 11,636 | `671bdc44c240cbf1e63aed2a5a75dcb40bf06e7e82d86a6875144ffc0208e298` |
+| fr_books | `/mnt/g/Translator/projects/abaspour_test/fr_books_pipeline/mt_corpus_clean.csv` | 23,258 | `a88ab745b90d614cd37e8cfa34e77a11daaa13d937275a84ae20fd4caa8ee204` |
+| fr_papers | `/mnt/g/Translator/projects/abaspour_test/fr_papers_pipeline/mt_corpus_clean.csv` | 171,508 | `e3cf36eabd3a1a19b2ddd409fc612b2dd5b4421b9a3f6141d9930c62fe3c1df3` |
+
+Schema of every file: `id,en,fa,domain,source_sha256` (the `source_sha256` column is empty, as in the
+raw exports). Rows already have the shipped filters and the R1–R3 rules applied corpus-wide; R4
+(short residual Han in `fa`) is applied for the two zh corpora and is vacuous for the two fr corpora,
+whose drops file is empty.
+
+Each file is the same one available locally under `artifacts/corpora/mt/<instance>/train.csv`, where
+`drops.csv` and `report.json` record what was removed and why.
