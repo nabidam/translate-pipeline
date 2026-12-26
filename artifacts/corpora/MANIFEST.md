@@ -20,6 +20,8 @@ Short version: `final_translations.csv` is the **raw** export, `preprocessed_tra
 | zh_books | preprocessed_translations.csv | 12,207 | 7 | 40M | `7c1203eb7d8b1c618e21ab45c7a2af8e39baf871f10c4cf5d592503d099c5b82` | 2026-12-22 10:15 |
 | fr_books | final_translations.csv | 27,448 | 5 | 52M | `48a93e6d2ddb0b6b5b3a04833994a96131d059a39f0176a6ac6f5b9dcc37d552` | 2026-12-22 23:18 |
 | fr_books | preprocessed_translations.csv | 23,259 | 7 | 52M | `b32127a91302901a8fd689ada11c7add83054581bda5ed39fad8ff6f9215debe` | 2026-12-22 23:01 |
+| fr_papers | final_translations.csv | 196,990 | 5 | 548M | `c26fae54b20ed7b41107ebeae79bb07e134033c6d24401eb988058aedc124286` | 2026-12-26 13:12 |
+| fr_papers | preprocessed_translations.csv | 173,782 | 7 | 536M | `36b1fef592204dad16523a7f0bf27acc89707086866f4540d84b56675d4e198a` | 2026-12-26 13:12 |
 
 Row counts are CSV records (parsed, `utf-8-sig`), not `wc -l` — `en`/`fa` contain embedded newlines.
 
@@ -29,6 +31,26 @@ Schemas:
 - `preprocessed_translations.csv`: `id, en, fa, domain, math_parse_status, math_span_count, math_match_status`
 
 `id` is `<document_id>:<chunk_idx>`; `en` is the source (Chinese or French), `fa` the Persian target.
+
+### fr_papers: staging provenance (added 2026-12-26)
+
+fr_papers was re-ingested with restarted document ids, so its round wrote to **staging** files
+(`final_translations.backfill.csv`, `preprocessed_translations.backfill.csv`) rather than over the
+published 2026-12-19 pair; the instance config `postprocess.export_path` still points at the staging
+name. There is no promote yet — the published `final_translations.csv` on the host is the old corpus.
+The local copies here are that staging pair, renamed to the plain names for uniformity:
+
+- local `final_translations.csv` = host `final_translations.backfill.csv` (sha above)
+- local `preprocessed_translations.csv` = host `preprocessed_translations.backfill.csv` (sha above)
+
+Round state when pulled (2026-12-26 13:30): `DONE` 196,994 · `FAILED` 3,091 at attempts=4 · `PENDING`
+147,057 of which 146,927 rejected, i.e. **130 approved chunks still untranslated** plus 2 `SUBMITTING`.
+The daemon **exited at 13:28:38** mid-cycle (last log line: an `api_retry` timeout, then the
+multiprocessing `leaked semaphore objects` shutdown warning); no `fr_papers_pipeline/main.py` process
+was running when checked. The export is therefore frozen at 196,990 rows, which is 130 rows short of
+its approved set and excludes the 3,091 exhausted-retry chunks (1.5%). Neither gap is a defect in the
+pulled file; both are unfinished work.
+
 
 ## Provenance checks
 
@@ -151,6 +173,8 @@ git-ignored under `artifacts/corpora/mt/<instance>/` (`train.csv`, `drops.csv`, 
 | zh_papers | 22,092 | 87.23% | 2,373 |
 | zh_books | 11,636 | 93.35% | 549 |
 | fr_books | 23,258 | 84.73% | 0 |
+| fr_papers | 171,508 | 87.06% | 0 |
+| **total** | **228,494** | — | **2,922** |
 
 Run again with:
 

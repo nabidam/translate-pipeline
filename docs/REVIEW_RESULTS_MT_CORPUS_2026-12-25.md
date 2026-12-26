@@ -213,3 +213,59 @@ carries ±10–14 percentage points at 95%, detector precision much more. Determ
 and reproducible. No LLM judgement was used anywhere, so "mistranslation" classes are human-agent
 assessment, not measured model error. The one thing that would sharpen this most is a working judge
 endpoint — it was unauthorized for the entire review.
+
+## 10. fr_papers — added 2026-12-26, NOT independently reviewed
+
+The fourth corpus joined after its round closed. Read this section as **intake plus build**, not as a
+review: no adversarial pass was run on it, no faithfulness sample exists, and none of the §4 rates
+apply to it.
+
+**Provenance.** Re-ingested with restarted document ids, so the round wrote to staging files
+(`*.backfill.csv`); the instance config still points at the staging name and **no promote has
+happened** — the published `final_translations.csv` on the host is the old 2026-12-19 corpus. The copy
+in `artifacts/corpora/fr_papers/` is that staging pair, renamed and sha-verified:
+
+| file | rows | sha256 |
+|---|---:|---|
+| final | 196,990 | `c26fae54b20ed7b41107ebeae79bb07e134033c6d24401eb988058aedc124286` |
+| preprocessed | 173,782 | `36b1fef592204dad16523a7f0bf27acc89707086866f4540d84b56675d4e198a` |
+
+**The round did not end cleanly.** `DONE` 196,994 · `FAILED` 3,091 at attempts=4 · **130 approved
+chunks never translated** + 2 `SUBMITTING`. The daemon exited 2026-12-26 13:28:38 mid-cycle: an
+`api_retry` timeout, then the multiprocessing `leaked semaphore objects` shutdown warning, and no
+process left behind. So the export is 130 rows short of its approved set and misses 1.5% of it
+entirely. Neither is a defect in the file, both are unfinished work.
+
+**Failure profile**, and the reason it matters: of the 3,091 failures, `provider_output_invalid`
+2,918 · `api_error` 170 · `target_tex_invented` 2 · `placeholder_missing` 1 · **`placeholder_reordered`
+0**. fr_papers ran with `allow_inline_reorder` off, and 197k chunks produced not one reorder reject.
+T4's recovery was real where it was measured (fr_books, 30/30 recovered) but it **does not generalise**
+to fr_papers; the flag would have bought nothing here and stays off.
+
+**Build** (`scripts/build_mt_corpus.py --lang fr`, same command as §8):
+
+| stage | rows |
+|---|---:|
+| input | 196,990 |
+| shipped filters | 171,508 (−25,482) |
+| short-Han rule | not applicable (fr) |
+| **train** | **171,508 (87.06%)** |
+
+Rejection mix: `low_persian_script_signal` 15,202 · `furniture_dominated` 5,178 ·
+`duplicate_exact_pair` **4,091** · `duplicate_normalized_pair` 312 · `ngram_repetition` 173.
+
+The 4,091 exact duplicate pairs are the cross-cycle duplicates the roadmap §7c flagged for fr_papers,
+and the whole-corpus pass is what removed them — the incremental served file could not, for the reason
+in §3b. That is the single strongest justification for rebuilding rather than promoting the staging
+file as-is.
+
+Built corpus: 171,508 rows, 11 domains (Earth and Environmental Sciences 43,069 · Mathematics 36,422 ·
+Computer Science 30,119 · Life Sciences 19,705 · Physics 17,186 · Chemical Sciences 14,442 · Mechanical
+Engineering 6,536 · Interdisciplinary 1,830 · Materials Science 1,507 · Electrical 549 · Energy 143).
+`en == fa` down to 1 row, length ratio p50 0.82 — consistent with fr_books' 0.84, so the French source
+and Persian target proportions behave the same across the two fr corpora.
+
+**What is missing before this is as trustworthy as the other three:** an independent review of the
+same kind (§2–§6), especially the faithfulness sample — `low_persian_script_signal` rejecting 7.7% of
+rows is high enough that either fr_papers carries unusually much formulas/code, or the threshold is
+wrong for it, and only a sample can tell which.
